@@ -15,9 +15,13 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-sim` | Backends behind a `Backend` trait (state vector first); expectation values |
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
+| `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
 | `bindings/python` | PyO3 module `qcore`, built with maturin (outside the Cargo workspace) |
+| `tools/` | Aer fixture generator, Q-Core vs Aer benchmark |
 
-See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones.
+See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones, and
+[docs/benchmarks/m3-statevector.md](docs/benchmarks/m3-statevector.md) for the
+current timing baseline against Aer.
 
 ## Build
 
@@ -61,4 +65,27 @@ edges = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
 ansatz = qcore.qaoa_maxcut(4, edges, reps=1)      # parameters: [γ0, β0]
 cut = qcore.maxcut_observable(4, edges)           # [(label, coeff), ...]
 print(qcore.expectation(ansatz.bind([0.6, 0.35]), cut))
+```
+
+### Running Qiskit circuits on Q-Core
+
+Transpile to Q-Core's gate set, export with `qiskit.qasm3.dumps`, parse with
+`qcore.from_qasm3`:
+
+```python
+from qiskit import qasm3, transpile
+from qiskit.circuit.random import random_circuit
+import qcore
+
+basis = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg",
+         "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"]
+qc = transpile(random_circuit(5, 10, seed=1), basis_gates=basis)
+circuit = qcore.from_qasm3(qasm3.dumps(qc))
+print(qcore.statevector(circuit)[:4], circuit.to_qasm3()[:60])
+```
+
+## Benchmark
+
+```bash
+.venv-fixtures/bin/python -I tools/bench_vs_aer.py --out docs/benchmarks/m3-statevector.md
 ```

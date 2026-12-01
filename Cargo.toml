@@ -5,6 +5,7 @@ members = [
     "crates/qcore-sim",
     "crates/qcore-rt",
     "crates/qcore-algo",
+    "crates/qcore-qasm",
 ]
 # The PyO3 bindings link against Python; they build with maturin from their own manifest.
 exclude = ["bindings/python"]

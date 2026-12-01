@@ -31,6 +31,10 @@ First consumer: **algorithms**, because their results are mathematically checkab
 9. **Python bindings live outside the Cargo workspace** (`bindings/python`, built
    with maturin) so `cargo test --workspace` never links libpython. Observables
    cross the boundary as `(label, coeff)` lists.
+10. **OpenQASM 3 is the interchange format,** limited to what `qiskit.qasm3.dumps`
+    emits for Q-Core's gate set (`qcore-qasm`). Registers are flattened in
+    declaration order; anything outside the subset fails with a line and column
+    rather than being approximated. Global phase is not carried.
 
 ## Milestones
 
@@ -38,14 +42,18 @@ First consumer: **algorithms**, because their results are mathematically checkab
 |---|---|---|---|
 | M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) | Done — #1, PR #2 |
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
-| M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7 |
-| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Next |
+| M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
+| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
 | Later | Session API, Stabilizer backend, noise models | — | — |
 
 Known follow-ups: no CI yet; every shot re-simulates the whole circuit
 (sampling once for terminal-only measurements would make large shot counts cheap);
 expectation values are exact only — no shot-based estimator yet; the Python
-module returns plain lists (no NumPy arrays) and has no type stubs.
+module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
+subset has no parameters (`input`), custom `gate` definitions or `ctrl @`
+modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
+exported; the state-vector backend is single-threaded and unoptimised
+(see `docs/benchmarks/m3-statevector.md`).
 
 ## Non-goals (for now)
 

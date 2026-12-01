@@ -6,7 +6,9 @@ simulated with AerSimulator(method="statevector"), and written to:
 
 - fixtures/aer/m1_statevectors.json — M1 algorithm state vectors;
 - fixtures/aer/m2_variational.json  — QAOA state vectors and cut expectations,
-  plus Pauli expectation values from qiskit.quantum_info.Statevector.
+  plus Pauli expectation values from qiskit.quantum_info.Statevector;
+- fixtures/aer/m3_qasm.json         — Qiskit circuits transpiled to Q-Core's
+  basis, exported with qiskit.qasm3.dumps, with their Aer state vectors.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -19,14 +21,16 @@ import pathlib
 
 import qiskit
 import qiskit_aer
-from qiskit import QuantumCircuit, transpile
+from qiskit import QuantumCircuit, qasm3, transpile
 from qiskit.circuit.library import QFTGate, grover_operator, qaoa_ansatz
+from qiskit.circuit.random import random_circuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit_aer import AerSimulator
 
 FIXTURES = pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "aer"
 OUT = FIXTURES / "m1_statevectors.json"
 OUT_M2 = FIXTURES / "m2_variational.json"
+OUT_M3 = FIXTURES / "m3_qasm.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -142,6 +146,7 @@ def main():
     OUT.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} cases to {OUT}")
     write_m2()
+    write_m3()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -246,6 +251,67 @@ def write_m2():
     }
     OUT_M2.write_text(json.dumps(payload, indent=1) + "\n")
     print(f"wrote {len(qaoa)} QAOA cases and {len(pauli)} Pauli expectations to {OUT_M2}")
+
+
+# ---------------------------------------------------------------- M3: OpenQASM 3 export
+
+# Q-Core's gate set under stdgates.inc names; transpiling to it unrolls everything else.
+QCORE_BASIS = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg",
+               "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"]
+
+
+def to_qcore_basis(qc, level=0):
+    # Level 0 keeps virtual registers; Qiskit's default level 2 applies a layout and
+    # exports physical qubits `$k`.
+    return transpile(qc, basis_gates=QCORE_BASIS, optimization_level=level, seed_transpiler=1)
+
+
+def qft5_on_mixed():
+    qc = QuantumCircuit(5)
+    prepare_mixed(qc)
+    qc.append(QFTGate(5), range(5))
+    return qc
+
+
+def qaoa_ring4_bound():
+    n, edges, reps, params = QAOA_CASES[0][1:]
+    cost = SparsePauliOp([zz_label(n, i, j) for i, j, _ in edges], [-w / 2 for _, _, w in edges])
+    ansatz = qaoa_ansatz(cost, reps=reps)
+    values = {p: params[0] if p.name.startswith("γ") else params[1] for p in ansatz.parameters}
+    return ansatz.assign_parameters(values)
+
+
+def bell_measured():
+    qc = QuantumCircuit(2, 2)
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.measure([0, 1], [0, 1])
+    return qc
+
+
+# (name, circuit before transpiling, has measurements, transpiler optimization level)
+M3_CASES = [
+    ("random_n4_d8_s11", random_circuit(4, 8, max_operands=2, seed=11), False, 0),
+    ("random_n6_d12_s29", random_circuit(6, 12, max_operands=3, seed=29), False, 0),
+    ("qft5_mixed", qft5_on_mixed(), False, 0),
+    ("qaoa_ring4_p1", qaoa_ring4_bound(), False, 0),
+    ("grover_n4_m3_12_k2", grover(4, [3, 12], 2), False, 0),
+    ("random_n5_d10_s1_laid_out", random_circuit(5, 10, seed=1), False, 2),
+    ("bell_measured", bell_measured(), True, 0),
+]
+
+
+def write_m3():
+    cases = []
+    for name, qc, measured, level in M3_CASES:
+        tqc = to_qcore_basis(qc, level)
+        case = {"name": name, "num_qubits": tqc.num_qubits, "qasm": qasm3.dumps(tqc)}
+        if not measured:
+            case["compare"] = "global_phase"  # qasm3.dumps does not carry global phase
+            case["amplitudes"] = [[float(a.real), float(a.imag)] for a in statevector(tqc)]
+        cases.append(case)
+    OUT_M3.write_text(json.dumps({"generator": GENERATOR, "basis": QCORE_BASIS, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} QASM cases to {OUT_M3}")
 
 
 if __name__ == "__main__":
