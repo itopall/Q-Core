@@ -70,9 +70,13 @@ expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`
 modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
-exported; fusion stops at two-qubit blocks, there is no cache blocking across
-gates, and SIMD relies on compiler vectorisation of the AVX2 build (no hand-written
-intrinsics, no AVX-512, no FMA by design); timings in `docs/benchmarks/`.
+exported; fusion stops at two-qubit blocks on purpose — a cost model showed
+three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
+only for memory-bound runs and a loss elsewhere
+(`docs/benchmarks/three-qubit-fusion-model.md`); there is no cache blocking across
+gates (the next candidate, to be modelled first); SIMD relies on compiler
+vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
+design); timings in `docs/benchmarks/`.
 
 ## Non-goals (for now)
 

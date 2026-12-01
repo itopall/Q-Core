@@ -1,0 +1,229 @@
+"""Cost model of Q-Core's gate fusion: the current two-qubit rules vs a three-qubit extension.
+
+Written to decide whether three-qubit block fusion is worth implementing (issue #17);
+results and conclusion in docs/benchmarks/three-qubit-fusion-model.md.
+
+Each kernel application is costed as
+  memory: share of the state read and written (full pass = 1, cx/swap = 0.5, cz/cp = 0.25)
+  arith:  complex multiplies per amplitude (2x2 = 2, diagonal = 1, 4x4 = 4, 8x8 = 8).
+These are rough weights, not timings: diagonal blocks are costed as dense, and the
+three-qubit model picks the cheaper of dense-8x8 or a two-qubit replay per block,
+so it is an optimistic upper bound for three-qubit fusion.
+
+    .venv-fixtures/bin/python -I tools/fusion_model.py
+"""
+import sys
+
+from qiskit import QuantumCircuit, transpile
+from qiskit.circuit.library import QFTGate
+from qiskit.circuit.random import random_circuit
+
+BASIS = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg",
+         "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"]
+DIAG_1Q = {"z", "s", "sdg", "t", "tdg", "rz", "p", "id"}
+
+# (memory, arith)
+COST = {
+    "1q": (1.0, 2.0), "1q_diag": (1.0, 1.0), "x": (1.0, 0.0),
+    "cx": (0.5, 0.0), "swap": (0.5, 0.0), "cz": (0.25, 0.0), "cp": (0.25, 0.25),
+    "dense4": (1.0, 4.0), "dense8": (1.0, 8.0),
+}
+
+
+def ops_of(qc):
+    out = []
+    for inst in qc.data:
+        qs = tuple(qc.find_bit(q).index for q in inst.qubits)
+        out.append((inst.operation.name, qs))
+    return out
+
+
+class Cost:
+    def __init__(self):
+        self.mem = 0.0
+        self.arith = 0.0
+        self.kernels = 0
+
+    def add(self, kind, times=1):
+        m, a = COST[kind]
+        self.mem += m * times
+        self.arith += a * times
+        self.kernels += times
+
+
+def single_kind(names):
+    if names == ["x"]:
+        return "x"
+    return "1q_diag" if all(n in DIAG_1Q for n in names) else "1q"
+
+
+class Fuser2:
+    """Mirror of the Rust Fuser (two-qubit blocks, dense only with >= 2 two-qubit gates)."""
+
+    def __init__(self, n, cost):
+        self.single: list[list[str] | None] = [None] * n  # pending 1q gate names
+        self.owner: list[int | None] = [None] * n
+        self.blocks = {}
+        self.next = 0
+        self.cost = cost
+
+    def gate1(self, name, q):
+        b = self.owner[q]
+        if b is not None:
+            self.blocks[b]["post"][q] = (self.blocks[b]["post"].get(q) or []) + [name]
+        else:
+            self.single[q] = (self.single[q] or []) + [name]
+
+    def gate2(self, name, a, b):
+        oa, ob = self.owner[a], self.owner[b]
+        if oa is not None and oa == ob:
+            self.blocks[oa]["n2q"] += 1
+            return
+        self.flush_block(a)
+        self.flush_block(b)
+        pre = {q: self.single[q] for q in (a, b) if self.single[q]}
+        for q in (a, b):
+            self.single[q] = None
+        self.blocks[self.next] = {"qubits": (a, b), "n2q": 1, "first": name, "pre": pre, "post": {}}
+        self.owner[a] = self.owner[b] = self.next
+        self.next += 1
+
+    def flush_block(self, q):
+        b = self.owner[q]
+        if b is None:
+            return
+        blk = self.blocks.pop(b)
+        for x in blk["qubits"]:
+            self.owner[x] = None
+        if blk["n2q"] >= 2:
+            self.cost.add("dense4")
+            return
+        for names in blk["pre"].values():
+            self.cost.add(single_kind(names))
+        self.cost.add(blk["first"])
+        for x, names in blk["post"].items():
+            self.single[x] = names
+
+    def flush_qubit(self, q):
+        self.flush_block(q)
+        if self.single[q]:
+            self.cost.add(single_kind(self.single[q]))
+            self.single[q] = None
+
+    def flush_all(self):
+        for q in range(len(self.owner)):
+            self.flush_qubit(q)
+
+
+def run2(ops, n):
+    c = Cost()
+    f = Fuser2(n, c)
+    for name, qs in ops:
+        (f.gate1 if len(qs) == 1 else f.gate2)(name, *qs)
+    f.flush_all()
+    return c
+
+
+def run3(ops, n, metric):
+    """Greedy three-qubit blocks; at flush, the cheaper (by `metric`) of dense8 or a
+    replay of the block's ops through the two-qubit fuser."""
+    total = Cost()
+    owner: list[int | None] = [None] * n
+    blocks = {}
+    single: list[list[str] | None] = [None] * n
+    nid = [0]
+
+    def replay_cost(block_ops, qubits):
+        sub = Cost()
+        f = Fuser2(n, sub)
+        for name, qs in block_ops:
+            (f.gate1 if len(qs) == 1 else f.gate2)(name, *qs)
+        # Trailing single-qubit work would stay pending in the real fuser; count it here.
+        f.flush_all()
+        return sub
+
+    def flush_block(q):
+        b = owner[q]
+        if b is None:
+            return
+        blk = blocks.pop(b)
+        for x in blk["qubits"]:
+            owner[x] = None
+        rep = replay_cost(blk["ops"], blk["qubits"])
+        dense = Cost()
+        dense.add("dense8" if len(blk["qubits"]) == 3 else "dense4")
+        pick = dense if metric(dense) < metric(rep) else rep
+        total.mem += pick.mem
+        total.arith += pick.arith
+        total.kernels += pick.kernels
+
+    def flush_qubit(q):
+        flush_block(q)
+        if single[q]:
+            total.add(single_kind(single[q]))
+            single[q] = None
+
+    for name, qs in ops:
+        if len(qs) == 1:
+            q = qs[0]
+            if owner[q] is not None:
+                blocks[owner[q]]["ops"].append((name, qs))
+            else:
+                single[q] = (single[q] or []) + [name]
+            continue
+        a, b = qs
+        oa, ob = owner[a], owner[b]
+        if oa is not None and oa == ob:
+            blocks[oa]["ops"].append((name, qs))
+            continue
+        # Grow a 2-qubit block by one free qubit.
+        grow, new = None, None
+        if oa is not None and ob is None and len(blocks[oa]["qubits"]) == 2:
+            grow, new = oa, b
+        elif ob is not None and oa is None and len(blocks[ob]["qubits"]) == 2:
+            grow, new = ob, a
+        if grow is not None and new is not None:
+            blk = blocks[grow]
+            if single[new]:
+                blk["ops"] = [(g, (new,)) for g in single[new]] + blk["ops"]
+                single[new] = None
+            blk["qubits"] = blk["qubits"] + (new,)
+            owner[new] = grow
+            blk["ops"].append((name, qs))
+            continue
+        flush_block(a)
+        flush_block(b)
+        pre = [(g, (q,)) for q in (a, b) for g in (single[q] or [])]
+        single[a] = single[b] = None
+        blocks[nid[0]] = {"qubits": (a, b), "ops": pre + [(name, qs)]}
+        owner[a] = owner[b] = nid[0]
+        nid[0] += 1
+    for q in range(n):
+        flush_qubit(q)
+    return total
+
+
+def qft(n):
+    qc = QuantumCircuit(n)
+    for q in range(n):
+        qc.ry(0.1 + 0.05 * q, q)
+    qc.append(QFTGate(n), range(n))
+    return qc
+
+
+def main():
+    print("| circuit | n | model | kernels | memory (passes) | arith (cmul/amp) |")
+    print("|---|---|---|---|---|---|")
+    for fam, build in [("random-d20", lambda n: random_circuit(n, 20, max_operands=2, seed=1000 + n)),
+                       ("qft", qft)]:
+        for n in (18, 20, 22):
+            ops = ops_of(transpile(build(n), basis_gates=BASIS, optimization_level=0))
+            c2 = run2(ops, n)
+            c3m = run3(ops, n, metric=lambda c: (c.mem, c.arith))
+            c3a = run3(ops, n, metric=lambda c: (c.arith, c.mem))
+            for label, c in [("2q (current)", c2), ("3q, memory-first", c3m), ("3q, arith-first", c3a)]:
+                print(f"| {fam} | {n} | {label} | {c.kernels} | {c.mem:.1f} | {c.arith:.1f} |")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
