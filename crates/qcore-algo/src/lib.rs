@@ -1,1 +1,67 @@
 //! Reference algorithms (Bell, GHZ, Deutsch-Jozsa, Bernstein-Vazirani, QFT, Grover).
+//!
+//! Circuits here carry no measurements, so callers can inspect the final state
+//! or append `measure_all` themselves.
+
+use qcore_ir::{Circuit, IrError};
+
+/// GHZ state `(|0…0⟩ + |1…1⟩)/√2` on `n` qubits, with `n` classical bits for measuring.
+///
+/// Fails with [`IrError::QubitOutOfRange`] when `n == 0`.
+pub fn ghz(n: usize) -> Result<Circuit, IrError> {
+    let mut c = Circuit::new(n, n);
+    c.h(0)?;
+    for q in 1..n {
+        c.cx(q - 1, q)?;
+    }
+    Ok(c)
+}
+
+/// Bell state `(|00⟩ + |11⟩)/√2`.
+pub fn bell() -> Circuit {
+    ghz(2).expect("two-qubit GHZ is always valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qcore_sim::StateVector;
+    use std::f64::consts::FRAC_1_SQRT_2;
+
+    fn assert_ghz_amplitudes(n: usize) {
+        let sv = StateVector::from_circuit(&ghz(n).unwrap()).unwrap();
+        let last = (1usize << n) - 1;
+        for (i, a) in sv.amplitudes().iter().enumerate() {
+            let expected = if i == 0 || i == last {
+                FRAC_1_SQRT_2
+            } else {
+                0.0
+            };
+            assert!(
+                (a.re - expected).abs() < 1e-12 && a.im.abs() < 1e-12,
+                "n={n} i={i} a={a}"
+            );
+        }
+    }
+
+    #[test]
+    fn bell_amplitudes() {
+        let sv = StateVector::from_circuit(&bell()).unwrap();
+        let expected = [FRAC_1_SQRT_2, 0.0, 0.0, FRAC_1_SQRT_2];
+        for (a, e) in sv.amplitudes().iter().zip(expected) {
+            assert!((a.re - e).abs() < 1e-12 && a.im.abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn ghz_amplitudes_for_several_sizes() {
+        for n in 1..=8 {
+            assert_ghz_amplitudes(n);
+        }
+    }
+
+    #[test]
+    fn ghz_zero_qubits_is_an_error() {
+        assert!(matches!(ghz(0), Err(IrError::QubitOutOfRange { .. })));
+    }
+}

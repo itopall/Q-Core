@@ -1,0 +1,337 @@
+//! Dense state-vector simulation.
+
+use crate::gates::{self, Mat2};
+use crate::rng::RandomSource;
+use crate::SimError;
+use num_complex::Complex64;
+use qcore_ir::{Circuit, Op, Qubit};
+
+/// Amplitudes of an n-qubit pure state; qubit `q` is bit `q` of the index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateVector {
+    num_qubits: usize,
+    amps: Vec<Complex64>,
+}
+
+impl StateVector {
+    /// Largest register this type will allocate (2^30 amplitudes ≈ 16 GiB).
+    pub const HARD_MAX_QUBITS: usize = 30;
+
+    /// The all-zero state |0…0⟩.
+    pub fn zero(num_qubits: usize) -> Result<Self, SimError> {
+        if num_qubits > Self::HARD_MAX_QUBITS {
+            return Err(SimError::TooManyQubits {
+                requested: num_qubits,
+                max: Self::HARD_MAX_QUBITS,
+            });
+        }
+        let mut amps = vec![Complex64::new(0.0, 0.0); 1usize << num_qubits];
+        amps[0] = Complex64::new(1.0, 0.0);
+        Ok(Self { num_qubits, amps })
+    }
+
+    /// Final state of a circuit that holds only unitary operations.
+    pub fn from_circuit(circuit: &Circuit) -> Result<Self, SimError> {
+        if circuit.has_non_unitary() {
+            return Err(SimError::NonUnitaryCircuit);
+        }
+        let mut sv = Self::zero(circuit.num_qubits())?;
+        for op in circuit.ops() {
+            sv.apply_unitary(op);
+        }
+        Ok(sv)
+    }
+
+    pub fn num_qubits(&self) -> usize {
+        self.num_qubits
+    }
+
+    pub fn amplitudes(&self) -> &[Complex64] {
+        &self.amps
+    }
+
+    /// Probability of each basis state.
+    pub fn probabilities(&self) -> Vec<f64> {
+        self.amps.iter().map(|a| a.norm_sqr()).collect()
+    }
+
+    /// Sum of |amplitude|²; stays 1 up to rounding.
+    pub fn norm_sqr(&self) -> f64 {
+        self.amps.iter().map(|a| a.norm_sqr()).sum()
+    }
+
+    pub fn apply_1q(&mut self, m: &Mat2, q: Qubit) {
+        let bit = 1usize << q;
+        for i in 0..self.amps.len() {
+            if i & bit == 0 {
+                let j = i | bit;
+                let (a, b) = (self.amps[i], self.amps[j]);
+                self.amps[i] = m[0][0] * a + m[0][1] * b;
+                self.amps[j] = m[1][0] * a + m[1][1] * b;
+            }
+        }
+    }
+
+    pub fn apply_cx(&mut self, control: Qubit, target: Qubit) {
+        let (c, t) = (1usize << control, 1usize << target);
+        for i in 0..self.amps.len() {
+            if i & c != 0 && i & t == 0 {
+                self.amps.swap(i, i | t);
+            }
+        }
+    }
+
+    pub fn apply_cz(&mut self, a: Qubit, b: Qubit) {
+        let mask = (1usize << a) | (1usize << b);
+        for (i, amp) in self.amps.iter_mut().enumerate() {
+            if i & mask == mask {
+                *amp = -*amp;
+            }
+        }
+    }
+
+    pub fn apply_swap(&mut self, a: Qubit, b: Qubit) {
+        let (ba, bb) = (1usize << a, 1usize << b);
+        for i in 0..self.amps.len() {
+            if i & ba != 0 && i & bb == 0 {
+                self.amps.swap(i, i ^ ba ^ bb);
+            }
+        }
+    }
+
+    /// Applies a unitary op; measure, reset and barrier are no-ops here.
+    fn apply_unitary(&mut self, op: &Op) {
+        match *op {
+            Op::Gate { gate, target } => self.apply_1q(&gates::matrix(gate), target),
+            Op::Cx { control, target } => self.apply_cx(control, target),
+            Op::Cz { a, b } => self.apply_cz(a, b),
+            Op::Swap { a, b } => self.apply_swap(a, b),
+            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => {}
+        }
+    }
+
+    /// Projective Z-basis measurement of `q`; collapses the state and returns the outcome.
+    pub fn measure(&mut self, q: Qubit, rng: &mut dyn RandomSource) -> bool {
+        let bit = 1usize << q;
+        let (mut p0, mut p1) = (0.0, 0.0);
+        for (i, a) in self.amps.iter().enumerate() {
+            if i & bit == 0 {
+                p0 += a.norm_sqr();
+            } else {
+                p1 += a.norm_sqr();
+            }
+        }
+        // Scaling r by the total keeps the choice valid even if rounding drifted the norm.
+        let outcome = rng.next_f64() * (p0 + p1) < p1;
+        let scale = 1.0 / if outcome { p1 } else { p0 }.sqrt();
+        for (i, a) in self.amps.iter_mut().enumerate() {
+            if (i & bit != 0) == outcome {
+                *a *= scale;
+            } else {
+                *a = Complex64::new(0.0, 0.0);
+            }
+        }
+        outcome
+    }
+
+    /// Resets `q` to |0⟩ (measure, then flip on outcome 1).
+    pub fn reset(&mut self, q: Qubit, rng: &mut dyn RandomSource) {
+        if self.measure(q, rng) {
+            self.apply_1q(&gates::matrix(qcore_ir::Gate::X), q);
+        }
+    }
+
+    /// Runs every op of `circuit` on this state, writing measurements into `clbits`.
+    pub(crate) fn run_ops(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+    ) {
+        for op in circuit.ops() {
+            match *op {
+                Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
+                Op::Reset { qubit } => self.reset(qubit, rng),
+                _ => self.apply_unitary(op),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SeededRng;
+    use proptest::prelude::*;
+    use qcore_ir::Gate;
+    use std::f64::consts::FRAC_1_SQRT_2;
+
+    fn assert_amps(sv: &StateVector, expected: &[(f64, f64)]) {
+        assert_eq!(sv.amplitudes().len(), expected.len());
+        for (i, (a, &(re, im))) in sv.amplitudes().iter().zip(expected).enumerate() {
+            assert!(
+                (a - Complex64::new(re, im)).norm() < 1e-12,
+                "amp[{i}] = {a}, expected {re}+{im}i"
+            );
+        }
+    }
+
+    #[test]
+    fn little_endian_ordering() {
+        let mut c = Circuit::new(2, 0);
+        c.x(1).unwrap();
+        // |q1 q0⟩ = |10⟩ is index 2.
+        assert_amps(
+            &StateVector::from_circuit(&c).unwrap(),
+            &[(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (0.0, 0.0)],
+        );
+    }
+
+    #[test]
+    fn hzh_equals_x() {
+        let mut c = Circuit::new(1, 0);
+        c.h(0).unwrap().z(0).unwrap().h(0).unwrap();
+        assert_amps(
+            &StateVector::from_circuit(&c).unwrap(),
+            &[(0.0, 0.0), (1.0, 0.0)],
+        );
+    }
+
+    #[test]
+    fn cx_control_and_target_are_respected() {
+        let mut c = Circuit::new(2, 0);
+        c.x(1).unwrap().cx(1, 0).unwrap(); // |10⟩ → |11⟩
+        assert_amps(
+            &StateVector::from_circuit(&c).unwrap(),
+            &[(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)],
+        );
+        let mut c = Circuit::new(2, 0);
+        c.x(1).unwrap().cx(0, 1).unwrap(); // control 0 is |0⟩: unchanged
+        assert_amps(
+            &StateVector::from_circuit(&c).unwrap(),
+            &[(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (0.0, 0.0)],
+        );
+    }
+
+    #[test]
+    fn swap_moves_excitation() {
+        let mut c = Circuit::new(3, 0);
+        c.x(0).unwrap().swap(0, 2).unwrap(); // |001⟩ → |100⟩
+        let p = StateVector::from_circuit(&c).unwrap().probabilities();
+        assert!((p[4] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cz_phases_only_11() {
+        let mut c = Circuit::new(2, 0);
+        c.h(0).unwrap().h(1).unwrap().cz(0, 1).unwrap();
+        assert_amps(
+            &StateVector::from_circuit(&c).unwrap(),
+            &[(0.5, 0.0), (0.5, 0.0), (0.5, 0.0), (-0.5, 0.0)],
+        );
+    }
+
+    #[test]
+    fn rz_matches_qiskit_phase_convention() {
+        let mut c = Circuit::new(1, 0);
+        c.h(0).unwrap().rz(std::f64::consts::PI, 0).unwrap();
+        // Rz(π) = diag(-i, i): H|0⟩ → (-i|0⟩ + i|1⟩)/√2
+        assert_amps(
+            &StateVector::from_circuit(&c).unwrap(),
+            &[(0.0, -FRAC_1_SQRT_2), (0.0, FRAC_1_SQRT_2)],
+        );
+    }
+
+    #[test]
+    fn from_circuit_rejects_measurement() {
+        let mut c = Circuit::new(1, 1);
+        c.measure(0, 0).unwrap();
+        assert_eq!(
+            StateVector::from_circuit(&c),
+            Err(SimError::NonUnitaryCircuit)
+        );
+    }
+
+    #[test]
+    fn too_many_qubits_is_an_error() {
+        assert!(matches!(
+            StateVector::zero(StateVector::HARD_MAX_QUBITS + 1),
+            Err(SimError::TooManyQubits { .. })
+        ));
+    }
+
+    #[test]
+    fn measurement_collapses_bell_state() {
+        let mut c = Circuit::new(2, 0);
+        c.h(0).unwrap().cx(0, 1).unwrap();
+        let mut rng = SeededRng::new(3);
+        for _ in 0..50 {
+            let mut sv = StateVector::from_circuit(&c).unwrap();
+            let first = sv.measure(0, &mut rng);
+            // Entangled partner must agree, deterministically.
+            assert_eq!(sv.measure(1, &mut rng), first);
+            assert!((sv.norm_sqr() - 1.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn reset_returns_to_zero() {
+        let mut sv = StateVector::zero(1).unwrap();
+        sv.apply_1q(&gates::matrix(Gate::H), 0);
+        sv.reset(0, &mut SeededRng::new(9));
+        assert!((sv.probabilities()[0] - 1.0).abs() < 1e-12);
+    }
+
+    fn arb_op(n: usize) -> impl Strategy<Value = Op> {
+        let q = 0..n;
+        let angle = -10.0f64..10.0;
+        let gate = prop_oneof![
+            Just(Gate::X),
+            Just(Gate::Y),
+            Just(Gate::Z),
+            Just(Gate::H),
+            Just(Gate::S),
+            Just(Gate::Sdg),
+            Just(Gate::T),
+            Just(Gate::Tdg),
+            angle.clone().prop_map(Gate::Rx),
+            angle.clone().prop_map(Gate::Ry),
+            angle.clone().prop_map(Gate::Rz),
+            angle.prop_map(Gate::Phase),
+        ];
+        let single = (gate, q.clone()).prop_map(|(gate, target)| Op::Gate { gate, target });
+        let pair = (q.clone(), q)
+            .prop_filter("distinct qubits", |(a, b)| a != b)
+            .prop_flat_map(|(a, b)| {
+                prop_oneof![
+                    Just(Op::Cx {
+                        control: a,
+                        target: b
+                    }),
+                    Just(Op::Cz { a, b }),
+                    Just(Op::Swap { a, b }),
+                ]
+            });
+        prop_oneof![3 => single, 1 => pair]
+    }
+
+    fn arb_circuit() -> impl Strategy<Value = Circuit> {
+        (2usize..=6).prop_flat_map(|n| {
+            prop::collection::vec(arb_op(n), 0..60).prop_map(move |ops| {
+                let mut c = Circuit::new(n, 0);
+                for op in ops {
+                    c.push(op).unwrap();
+                }
+                c
+            })
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn random_unitary_circuits_preserve_norm(c in arb_circuit()) {
+            let sv = StateVector::from_circuit(&c).unwrap();
+            prop_assert!((sv.norm_sqr() - 1.0).abs() < 1e-10);
+        }
+    }
+}

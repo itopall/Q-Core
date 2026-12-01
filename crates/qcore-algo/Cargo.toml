@@ -7,3 +7,6 @@ publish.workspace = true
 
 [dependencies]
 qcore-ir = { path = "../qcore-ir" }
+
+[dev-dependencies]
+qcore-sim = { path = "../qcore-sim" }

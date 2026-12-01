@@ -1,1 +1,137 @@
 //! Runtime: batch execution with seeded shots; interactive sessions later.
+
+use qcore_ir::Circuit;
+use qcore_sim::{Backend, SeededRng, SimError, StateVectorBackend};
+use std::collections::BTreeMap;
+
+/// Histogram of classical-register outcomes.
+///
+/// Keys are bitstrings written Qiskit-style: clbit `n-1` first, clbit 0 last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    map: BTreeMap<String, usize>,
+    shots: usize,
+}
+
+impl Counts {
+    /// Times `bitstring` was observed (0 if never).
+    pub fn get(&self, bitstring: &str) -> usize {
+        self.map.get(bitstring).copied().unwrap_or(0)
+    }
+
+    pub fn shots(&self) -> usize {
+        self.shots
+    }
+
+    /// Outcomes in lexicographic order of their bitstrings.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.map.iter().map(|(k, &v)| (k.as_str(), v))
+    }
+
+    /// Number of distinct outcomes.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    fn record(&mut self, clbits: &[bool]) {
+        let key: String = clbits
+            .iter()
+            .rev()
+            .map(|&b| if b { '1' } else { '0' })
+            .collect();
+        *self.map.entry(key).or_insert(0) += 1;
+        self.shots += 1;
+    }
+}
+
+/// Runs `circuit` for `shots` shots on the default state-vector backend.
+///
+/// The same `seed` always yields the same counts.
+pub fn run(circuit: &Circuit, shots: usize, seed: u64) -> Result<Counts, SimError> {
+    run_on(&StateVectorBackend::default(), circuit, shots, seed)
+}
+
+/// Runs `circuit` for `shots` shots on `backend`, drawing randomness from one seeded stream.
+pub fn run_on(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+) -> Result<Counts, SimError> {
+    let mut rng = SeededRng::new(seed);
+    let mut counts = Counts::default();
+    for _ in 0..shots {
+        counts.record(&backend.run_shot(circuit, &mut rng)?);
+    }
+    Ok(counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qcore_algo::{bell, ghz};
+
+    fn measured(mut c: Circuit) -> Circuit {
+        c.measure_all().unwrap();
+        c
+    }
+
+    #[test]
+    fn deterministic_circuit_gives_one_outcome() {
+        let mut c = Circuit::new(3, 3);
+        c.x(0).unwrap().x(2).unwrap().measure_all().unwrap();
+        let counts = run(&c, 100, 0).unwrap();
+        assert_eq!(counts.get("101"), 100);
+        assert_eq!(counts.len(), 1);
+    }
+
+    #[test]
+    fn bitstring_order_is_highest_clbit_first() {
+        let mut c = Circuit::new(2, 2);
+        c.x(0).unwrap().measure_all().unwrap();
+        assert_eq!(run(&c, 1, 0).unwrap().get("01"), 1);
+    }
+
+    #[test]
+    fn bell_counts_are_correlated_and_balanced() {
+        let shots = 10_000;
+        let counts = run(&measured(bell()), shots, 42).unwrap();
+        assert_eq!(counts.get("00") + counts.get("11"), shots);
+        let frac = counts.get("00") as f64 / shots as f64;
+        // 5 sigma for p = 0.5 at 10 000 shots is 0.025.
+        assert!((frac - 0.5).abs() < 0.025, "fraction of 00 = {frac}");
+    }
+
+    #[test]
+    fn ghz_counts_only_all_zero_or_all_one() {
+        let counts = run(&measured(ghz(5).unwrap()), 2_000, 7).unwrap();
+        assert_eq!(counts.get("00000") + counts.get("11111"), 2_000);
+    }
+
+    #[test]
+    fn same_seed_same_counts_different_seed_differs() {
+        let c = measured(ghz(4).unwrap());
+        assert_eq!(run(&c, 500, 11).unwrap(), run(&c, 500, 11).unwrap());
+        assert_ne!(run(&c, 500, 11).unwrap(), run(&c, 500, 12).unwrap());
+    }
+
+    #[test]
+    fn zero_shots_gives_empty_counts() {
+        let counts = run(&measured(bell()), 0, 0).unwrap();
+        assert!(counts.is_empty());
+        assert_eq!(counts.shots(), 0);
+    }
+
+    #[test]
+    fn backend_errors_propagate() {
+        let backend = StateVectorBackend::with_max_qubits(1);
+        assert!(matches!(
+            run_on(&backend, &measured(bell()), 10, 0),
+            Err(SimError::TooManyQubits { .. })
+        ));
+    }
+}

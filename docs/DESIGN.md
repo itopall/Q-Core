@@ -14,8 +14,10 @@ First consumer: **algorithms**, because their results are mathematically checkab
    QIT integration; changing it later is expensive.
 3. **Backends declare capabilities** (max qubits, gate set, noise support) so the
    runtime can pick one. Planned: StateVector → Stabilizer → DensityMatrix → MPS.
-4. **Determinism:** every random choice goes through a seeded RNG
-   (`rand_chacha`); the same seed gives the same counts.
+4. **Determinism:** every random choice goes through a seeded RNG; the same
+   seed gives the same counts. Q-Core ships its own xoshiro256** generator
+   (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
+   never change with a third-party crate upgrade.
 5. **Two execution modes:** batch (`run(circuit, shots, seed)`) now; an
    interactive session API (`apply`, `measure`, `peek`) later, for games.
 6. **Correctness before speed:** state as `Vec<Complex64>`, gates applied via bit
