@@ -27,6 +27,15 @@ pub enum SimError {
     },
     /// A state-vector snapshot was requested for a circuit with measure/reset.
     NonUnitaryCircuit,
+    /// The circuit still has parameters; call `Circuit::bind` first.
+    UnboundParameters {
+        count: usize,
+    },
+    /// An observable's qubit count differs from the state's.
+    ObservableSizeMismatch {
+        state: usize,
+        observable: usize,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -44,6 +53,13 @@ impl fmt::Display for SimError {
                     "circuit contains measure or reset; no single final state exists"
                 )
             }
+            SimError::UnboundParameters { count } => {
+                write!(f, "circuit has {count} unbound parameters; bind them first")
+            }
+            SimError::ObservableSizeMismatch { state, observable } => write!(
+                f,
+                "observable acts on {observable} qubits, state has {state}"
+            ),
         }
     }
 }
@@ -110,7 +126,7 @@ impl Backend for StateVectorBackend {
         }
         let mut sv = StateVector::zero(circuit.num_qubits())?;
         let mut clbits = vec![false; circuit.num_clbits()];
-        sv.run_ops(circuit, rng, &mut clbits);
+        sv.run_ops(circuit, rng, &mut clbits)?;
         Ok(clbits)
     }
 }

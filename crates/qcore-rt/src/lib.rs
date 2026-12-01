@@ -1,7 +1,7 @@
 //! Runtime: batch execution with seeded shots; interactive sessions later.
 
-use qcore_ir::Circuit;
-use qcore_sim::{Backend, SeededRng, SimError, StateVectorBackend};
+use qcore_ir::{Circuit, Observable};
+use qcore_sim::{Backend, SeededRng, SimError, StateVector, StateVectorBackend};
 use std::collections::BTreeMap;
 
 /// Histogram of classical-register outcomes.
@@ -70,6 +70,11 @@ pub fn run_on(
     Ok(counts)
 }
 
+/// Exact `⟨ψ|O|ψ⟩` for the final state of a bound circuit without measurements.
+pub fn expectation(circuit: &Circuit, observable: &Observable) -> Result<f64, SimError> {
+    StateVector::from_circuit(circuit)?.expectation(observable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +129,16 @@ mod tests {
         let counts = run(&measured(bell()), 0, 0).unwrap();
         assert!(counts.is_empty());
         assert_eq!(counts.shots(), 0);
+    }
+
+    #[test]
+    fn expectation_of_bell_state() {
+        let zz = Observable::from_labels(&[("ZZ", 2.0), ("II", -1.0)]).unwrap();
+        assert!((expectation(&bell(), &zz).unwrap() - 1.0).abs() < 1e-12);
+        assert!(matches!(
+            expectation(&measured(bell()), &zz),
+            Err(SimError::NonUnitaryCircuit)
+        ));
     }
 
     #[test]
