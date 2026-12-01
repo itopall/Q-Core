@@ -34,12 +34,35 @@ pub enum Gate {
 /// One instruction of a circuit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    Gate { gate: Gate, target: Qubit },
-    Cx { control: Qubit, target: Qubit },
-    Cz { a: Qubit, b: Qubit },
-    Swap { a: Qubit, b: Qubit },
-    Measure { qubit: Qubit, clbit: Clbit },
-    Reset { qubit: Qubit },
+    Gate {
+        gate: Gate,
+        target: Qubit,
+    },
+    Cx {
+        control: Qubit,
+        target: Qubit,
+    },
+    Cz {
+        a: Qubit,
+        b: Qubit,
+    },
+    Swap {
+        a: Qubit,
+        b: Qubit,
+    },
+    /// Multiplies the amplitude by `e^{iλ}` when every listed qubit is 1.
+    /// Symmetric in its qubits: one qubit is `Phase`, two are `CPhase`, `λ = π` is a multi-controlled Z.
+    Mcp {
+        qubits: Vec<Qubit>,
+        lambda: f64,
+    },
+    Measure {
+        qubit: Qubit,
+        clbit: Clbit,
+    },
+    Reset {
+        qubit: Qubit,
+    },
     Barrier,
 }
 
@@ -47,6 +70,7 @@ impl Op {
     /// Qubits this operation acts on.
     pub fn qubits(&self) -> Vec<Qubit> {
         match *self {
+            Op::Mcp { ref qubits, .. } => qubits.clone(),
             Op::Gate { target, .. } => vec![target],
             Op::Cx { control, target } => vec![control, target],
             Op::Cz { a, b } | Op::Swap { a, b } => vec![a, b],
@@ -68,6 +92,7 @@ pub enum IrError {
     ClbitOutOfRange { clbit: Clbit, num_clbits: usize },
     DuplicateQubit { qubit: Qubit },
     NonFiniteAngle,
+    EmptyQubitList,
 }
 
 impl fmt::Display for IrError {
@@ -83,6 +108,7 @@ impl fmt::Display for IrError {
                 write!(f, "qubit {qubit} used twice in one operation")
             }
             IrError::NonFiniteAngle => write!(f, "gate angle must be finite"),
+            IrError::EmptyQubitList => write!(f, "operation needs at least one qubit"),
         }
     }
 }
@@ -138,6 +164,8 @@ impl Circuit {
             }
         }
         match op {
+            Op::Mcp { ref qubits, .. } if qubits.is_empty() => return Err(IrError::EmptyQubitList),
+            Op::Mcp { lambda, .. } if !lambda.is_finite() => return Err(IrError::NonFiniteAngle),
             Op::Measure { clbit, .. } if clbit >= self.num_clbits => {
                 return Err(IrError::ClbitOutOfRange {
                     clbit,
@@ -204,6 +232,24 @@ impl Circuit {
 
     pub fn swap(&mut self, a: Qubit, b: Qubit) -> Result<&mut Self, IrError> {
         self.push(Op::Swap { a, b })
+    }
+
+    /// Controlled phase `diag(1, 1, 1, e^{iλ})` on `a`, `b`.
+    pub fn cp(&mut self, lambda: f64, a: Qubit, b: Qubit) -> Result<&mut Self, IrError> {
+        self.mcp(lambda, &[a, b])
+    }
+
+    /// Phase `e^{iλ}` on the state where all `qubits` are 1.
+    pub fn mcp(&mut self, lambda: f64, qubits: &[Qubit]) -> Result<&mut Self, IrError> {
+        self.push(Op::Mcp {
+            qubits: qubits.to_vec(),
+            lambda,
+        })
+    }
+
+    /// Multi-controlled Z: flips the sign of the state where all `qubits` are 1.
+    pub fn mcz(&mut self, qubits: &[Qubit]) -> Result<&mut Self, IrError> {
+        self.mcp(std::f64::consts::PI, qubits)
     }
 
     pub fn measure(&mut self, qubit: Qubit, clbit: Clbit) -> Result<&mut Self, IrError> {
@@ -274,6 +320,22 @@ mod tests {
     fn rejects_non_finite_angle() {
         let mut c = Circuit::new(1, 0);
         assert_eq!(c.rz(f64::NAN, 0).unwrap_err(), IrError::NonFiniteAngle);
+    }
+
+    #[test]
+    fn mcp_validation() {
+        let mut c = Circuit::new(3, 0);
+        assert_eq!(c.mcz(&[]).unwrap_err(), IrError::EmptyQubitList);
+        assert_eq!(
+            c.mcz(&[0, 2, 0]).unwrap_err(),
+            IrError::DuplicateQubit { qubit: 0 }
+        );
+        assert_eq!(
+            c.cp(f64::INFINITY, 0, 1).unwrap_err(),
+            IrError::NonFiniteAngle
+        );
+        assert!(c.mcz(&[0, 1, 2]).is_ok());
+        assert_eq!(c.ops()[0].qubits(), vec![0, 1, 2]);
     }
 
     #[test]

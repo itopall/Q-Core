@@ -1,9 +1,30 @@
 //! Reference algorithms (Bell, GHZ, Deutsch-Jozsa, Bernstein-Vazirani, QFT, Grover).
 //!
 //! Circuits here carry no measurements, so callers can inspect the final state
-//! or append `measure_all` themselves.
+//! or append measurements themselves.
+
+mod error;
+pub mod grover;
+pub mod oracle;
+pub mod qft;
+
+pub use error::AlgoError;
+pub use grover::{grover, grover_optimal_iterations, grover_success_probability};
+pub use oracle::{bernstein_vazirani, deutsch_jozsa, DjOracle};
+pub use qft::{append_inverse_qft, append_qft, qft};
 
 use qcore_ir::{Circuit, IrError};
+
+/// Largest register the bitmask-based algorithms accept (masks are `u64`).
+pub const MAX_MASK_QUBITS: usize = 63;
+
+/// Checks `1 <= n <= MAX_MASK_QUBITS`.
+pub(crate) fn check_register(n: usize) -> Result<(), AlgoError> {
+    if n == 0 || n > MAX_MASK_QUBITS {
+        return Err(AlgoError::InvalidRegisterSize { n });
+    }
+    Ok(())
+}
 
 /// GHZ state `(|0…0⟩ + |1…1⟩)/√2` on `n` qubits, with `n` classical bits for measuring.
 ///

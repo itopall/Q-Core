@@ -23,3 +23,15 @@ See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones.
 ```bash
 cargo test --workspace
 ```
+
+## Qiskit Aer reference fixtures
+
+`crates/qcore-algo/tests/aer_fixtures.rs` compares Q-Core state vectors with
+`fixtures/aer/m1_statevectors.json`. The JSON is committed, so `cargo test` needs
+no Python. To regenerate it (versions pinned in `tools/requirements-fixtures.txt`):
+
+```bash
+python3 -m venv .venv-fixtures
+.venv-fixtures/bin/python -m pip install -r tools/requirements-fixtures.txt
+.venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
+```

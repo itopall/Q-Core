@@ -1,0 +1,2 @@
+qiskit==2.6.2
+qiskit-aer==0.17.2
