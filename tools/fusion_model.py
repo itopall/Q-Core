@@ -10,8 +10,15 @@ These are rough weights, not timings: diagonal blocks are costed as dense, and t
 three-qubit model picks the cheaper of dense-8x8 or a two-qubit replay per block,
 so it is an optimistic upper bound for three-qubit fusion.
 
-    .venv-fixtures/bin/python -I tools/fusion_model.py
+With --blocking it instead models cache blocking (issue #19; results in
+docs/benchmarks/cache-blocking-model.md): the state is split into chunks of 2^c
+amplitudes, and a run of kernels that only touch qubits below c costs one pass over
+the state instead of one per kernel. Arithmetic does not change.
+
+    .venv-fixtures/bin/python -I tools/fusion_model.py              # three-qubit fusion
+    .venv-fixtures/bin/python -I tools/fusion_model.py --blocking   # cache blocking
 """
+import argparse
 import sys
 
 from qiskit import QuantumCircuit, transpile
@@ -43,12 +50,15 @@ class Cost:
         self.mem = 0.0
         self.arith = 0.0
         self.kernels = 0
+        # Kernel sequence as emitted: (kind, qubits, memory, arith).
+        self.log = []
 
-    def add(self, kind, times=1):
+    def add(self, kind, qubits=()):
         m, a = COST[kind]
-        self.mem += m * times
-        self.arith += a * times
-        self.kernels += times
+        self.mem += m
+        self.arith += a
+        self.kernels += 1
+        self.log.append((kind, tuple(qubits), m, a))
 
 
 def single_kind(names):
@@ -96,18 +106,18 @@ class Fuser2:
         for x in blk["qubits"]:
             self.owner[x] = None
         if blk["n2q"] >= 2:
-            self.cost.add("dense4")
+            self.cost.add("dense4", blk["qubits"])
             return
-        for names in blk["pre"].values():
-            self.cost.add(single_kind(names))
-        self.cost.add(blk["first"])
+        for x, names in blk["pre"].items():
+            self.cost.add(single_kind(names), (x,))
+        self.cost.add(blk["first"], blk["qubits"])
         for x, names in blk["post"].items():
             self.single[x] = names
 
     def flush_qubit(self, q):
         self.flush_block(q)
         if self.single[q]:
-            self.cost.add(single_kind(self.single[q]))
+            self.cost.add(single_kind(self.single[q]), (q,))
             self.single[q] = None
 
     def flush_all(self):
@@ -160,7 +170,7 @@ def run3(ops, n, metric):
     def flush_qubit(q):
         flush_block(q)
         if single[q]:
-            total.add(single_kind(single[q]))
+            total.add(single_kind(single[q]), (q,))
             single[q] = None
 
     for name, qs in ops:
@@ -211,11 +221,99 @@ def qft(n):
     return qc
 
 
+FAMILIES = [("random-d20", lambda n: random_circuit(n, 20, max_operands=2, seed=1000 + n)),
+            ("qft", qft)]
+
+
+def blocked_passes(log, c, reorder):
+    """Memory passes when runs of kernels on qubits < c share one pass over the state.
+
+    In order: maximal runs of consecutive local kernels. Reordered: kernels on
+    disjoint qubits commute, so local kernels whose predecessors are done are pulled
+    into the current run before the next non-local kernel (an optimistic bound)."""
+    local = [all(q < c for q in qs) for _, qs, _, _ in log]
+    if not reorder:
+        total, run = 0.0, 0.0
+        for (_, _, m, _), is_local in zip(log, local):
+            if is_local:
+                run += m
+            else:
+                total += min(run, 1.0) + m
+                run = 0.0
+        return total + min(run, 1.0), sum(local)
+    # Dependencies: each kernel waits for the previous kernel on each of its qubits.
+    preds = []
+    last = {}
+    for i, (_, qs, _, _) in enumerate(log):
+        preds.append({last[q] for q in qs if q in last})
+        for q in qs:
+            last[q] = i
+    succs = [[] for _ in log]
+    waiting = [len(p) for p in preds]
+    for i, p in enumerate(preds):
+        for j in p:
+            succs[j].append(i)
+    ready = sorted(i for i in range(len(log)) if waiting[i] == 0)
+    done = [False] * len(log)
+    total, run = 0.0, 0.0
+
+    def finish(i):
+        done[i] = True
+        for k in succs[i]:
+            waiting[k] -= 1
+            if waiting[k] == 0:
+                ready.append(k)
+
+    while ready:
+        ready.sort()
+        loc = [i for i in ready if local[i]]
+        if loc:
+            for i in loc:
+                ready.remove(i)
+                run += log[i][2]
+                finish(i)
+            continue
+        i = ready.pop(0)
+        total += min(run, 1.0) + log[i][2]
+        run = 0.0
+        finish(i)
+    assert all(done)
+    return total + min(run, 1.0), sum(local)
+
+
+def main_blocking():
+    chunks = (14, 16, 17, 18, 20)
+    head = " | ".join(f"c={c} in order / reordered" for c in chunks)
+    print(f"| circuit | n | kernels | local share at c=17 | passes now | {head} |")
+    print("|" + "---|" * (5 + len(chunks)))
+    for fam, build in FAMILIES:
+        for n in (20, 22, 24, 26):
+            ops = ops_of(transpile(build(n), basis_gates=BASIS, optimization_level=0))
+            log = run2(ops, n).log
+            now = sum(m for _, _, m, _ in log)
+            cells = []
+            share17 = 0
+            for c in chunks:
+                if c >= n:
+                    cells.append("— (fits)")
+                    continue
+                seq, nloc = blocked_passes(log, c, reorder=False)
+                reo, _ = blocked_passes(log, c, reorder=True)
+                if c == 17:
+                    share17 = nloc
+                cells.append(f"{seq:.1f} / {reo:.1f}")
+            print(f"| {fam} | {n} | {len(log)} | {share17 / len(log):.0%} | {now:.1f} | "
+                  + " | ".join(cells) + " |")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Fusion and cache-blocking cost models.")
+    parser.add_argument("--blocking", action="store_true", help="model cache blocking")
+    if parser.parse_args().blocking:
+        return main_blocking()
     print("| circuit | n | model | kernels | memory (passes) | arith (cmul/amp) |")
     print("|---|---|---|---|---|---|")
-    for fam, build in [("random-d20", lambda n: random_circuit(n, 20, max_operands=2, seed=1000 + n)),
-                       ("qft", qft)]:
+    for fam, build in FAMILIES:
         for n in (18, 20, 22):
             ops = ops_of(transpile(build(n), basis_gates=BASIS, optimization_level=0))
             c2 = run2(ops, n)
