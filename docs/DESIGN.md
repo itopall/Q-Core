@@ -25,13 +25,16 @@ First consumer: **algorithms**, because their results are mathematically checkab
 
 ## Milestones
 
-| Stage | Scope | Done when |
-|---|---|---|
-| M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) |
-| M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 |
-| M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer |
-| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core |
-| Later | Session API, Stabilizer backend, noise models | — |
+| Stage | Scope | Done when | Status |
+|---|---|---|---|
+| M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) | Done — #1, PR #2 |
+| M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
+| M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Next |
+| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | — |
+| Later | Session API, Stabilizer backend, noise models | — | — |
+
+Known follow-ups: no CI yet; every shot re-simulates the whole circuit
+(sampling once for terminal-only measurements would make large shot counts cheap).
 
 ## Non-goals (for now)
 
