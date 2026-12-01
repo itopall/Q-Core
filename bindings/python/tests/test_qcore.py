@@ -1,0 +1,133 @@
+"""Tests for the qcore Python module, cross-checked against Qiskit Aer.
+
+Run from the repository root after `maturin develop` (see README.md):
+    .venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v
+"""
+
+import math
+import unittest
+
+import numpy as np
+import qcore
+from qiskit import transpile
+from qiskit.circuit.library import qaoa_ansatz
+from qiskit.quantum_info import SparsePauliOp, Statevector
+from qiskit_aer import AerSimulator
+
+RING4 = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
+TOLERANCE = 1e-10
+
+
+def zz_label(n, i, j):
+    return "".join("Z" if q in (i, j) else "I" for q in reversed(range(n)))
+
+
+def aer_qaoa_state(n, edges, reps, params):
+    """Qiskit's own qaoa_ansatz, bound by parameter name, simulated with Aer."""
+    cost = SparsePauliOp([zz_label(n, i, j) for i, j, _ in edges], [-w / 2 for _, _, w in edges])
+    ansatz = qaoa_ansatz(cost, reps=reps)
+    values = {}
+    for p in ansatz.parameters:
+        layer = int(p.name.split("[")[1].rstrip("]"))
+        values[p] = params[layer] if p.name.startswith("γ") else params[reps + layer]
+    qc = ansatz.assign_parameters(values)
+    qc.save_statevector()
+    sim = AerSimulator(method="statevector")
+    return np.asarray(sim.run(transpile(qc, sim, optimization_level=0)).result().get_statevector())
+
+
+def distance_up_to_global_phase(ours, theirs):
+    i = int(np.argmax(np.abs(theirs)))
+    phase = ours[i] / theirs[i]
+    phase /= abs(phase)
+    return float(np.max(np.abs(ours - phase * theirs)))
+
+
+class BasicTests(unittest.TestCase):
+    def test_bell_state_and_counts(self):
+        c = qcore.Circuit(2)
+        c.h(0)
+        c.cx(0, 1)
+        sv = np.array(qcore.statevector(c))
+        np.testing.assert_allclose(sv, [1 / math.sqrt(2), 0, 0, 1 / math.sqrt(2)], atol=1e-12)
+
+        m = qcore.Circuit(2, 2)
+        m.h(0)
+        m.cx(0, 1)
+        m.measure_all()
+        counts = qcore.run(m, 2000, seed=7)
+        self.assertEqual(set(counts), {"00", "11"})
+        self.assertEqual(sum(counts.values()), 2000)
+        self.assertEqual(counts, qcore.run(m, 2000, seed=7))
+
+    def test_params_bind_and_unbound_error(self):
+        c = qcore.Circuit(1)
+        c.rx(2.0 * qcore.Param(0), 0)
+        self.assertEqual(c.num_params, 1)
+        with self.assertRaises(ValueError):
+            qcore.statevector(c)
+        with self.assertRaises(ValueError):
+            c.bind([])
+        bound = c.bind([math.pi / 2])  # Rx(π) maps |0⟩ to −i|1⟩
+        self.assertAlmostEqual(qcore.expectation(bound, [("Z", 1.0)]), -1.0, places=12)
+
+    def test_builder_errors_are_value_errors(self):
+        c = qcore.Circuit(2)
+        with self.assertRaises(ValueError):
+            c.cx(0, 2)
+        with self.assertRaises(ValueError):
+            c.rz("not an angle", 0)
+        with self.assertRaises(ValueError):
+            qcore.expectation(c, [("ZQ", 1.0)])
+
+    def test_expectation_matches_qiskit_on_a_mixed_state(self):
+        ours = qcore.Circuit(3)
+        ours.ry(0.4, 0)
+        ours.rx(1.3, 1)
+        ours.cx(0, 2)
+        ours.s(2)
+        ours.h(1)
+        ours.cx(1, 0)
+        theirs = Statevector(np.array(qcore.statevector(ours)))
+        for label in ["ZII", "IXY", "YZX", "XXX", "IYI"]:
+            want = theirs.expectation_value(SparsePauliOp(label)).real
+            self.assertAlmostEqual(qcore.expectation(ours, [(label, 1.0)]), want, places=10)
+
+
+class QaoaTests(unittest.TestCase):
+    def check_against_aer(self, n, edges, reps, params):
+        circuit = qcore.qaoa_maxcut(n, edges, reps)
+        self.assertEqual(circuit.num_params, 2 * reps)
+        bound = circuit.bind(params)
+        ours = np.array(qcore.statevector(bound))
+        theirs = aer_qaoa_state(n, edges, reps, params)
+        self.assertLess(distance_up_to_global_phase(ours, theirs), TOLERANCE)
+
+        terms = qcore.maxcut_observable(n, edges)
+        cut_ours = qcore.expectation(bound, terms)
+        cut_theirs = Statevector(theirs).expectation_value(SparsePauliOp.from_list(terms)).real
+        self.assertAlmostEqual(cut_ours, cut_theirs, places=10)
+
+    def test_ring4_p1_matches_aer(self):
+        self.check_against_aer(4, RING4, 1, [0.6, 0.35])
+
+    def test_weighted5_p2_matches_aer(self):
+        edges = [(0, 1, 1.0), (1, 2, 0.5), (2, 3, 2.0), (3, 4, 1.5), (4, 0, 0.7), (0, 2, 1.2)]
+        self.check_against_aer(5, edges, 2, [0.4, 0.9, 0.3, 0.15])
+
+    def test_variational_loop_reaches_the_p1_optimum(self):
+        # A Python-side grid search over (γ, β): the loop a variational optimizer would run.
+        circuit = qcore.qaoa_maxcut(4, RING4, 1)
+        terms = qcore.maxcut_observable(4, RING4)
+        best = max(
+            qcore.expectation(circuit.bind([g, b]), terms)
+            for g in np.linspace(0, math.pi, 31)
+            for b in np.linspace(0, math.pi / 2, 31)
+        )
+        # p = 1 QAOA on a ring cuts 3/4 of the edges at best.
+        self.assertGreater(best, 2.95)
+        self.assertLessEqual(best, 3.0 + 1e-9)
+
+
+if __name__ == "__main__":
+    unittest.main()

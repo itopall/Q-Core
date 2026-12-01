@@ -9,12 +9,13 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 
 ## Layout
 
-| Crate | Role |
+| Path | Role |
 |---|---|
-| `qcore-ir` | Circuit IR — the instruction-set contract |
-| `qcore-sim` | Backends behind a `Backend` trait (state vector first) |
-| `qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts` |
-| `qcore-algo` | Reference algorithms used as correctness tests |
+| `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables |
+| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector first); expectation values |
+| `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)` |
+| `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
+| `bindings/python` | PyO3 module `qcore`, built with maturin (outside the Cargo workspace) |
 
 See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones.
 
@@ -24,14 +25,40 @@ See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones.
 cargo test --workspace
 ```
 
-## Qiskit Aer reference fixtures
+## Python environment
 
-`crates/qcore-algo/tests/aer_fixtures.rs` compares Q-Core state vectors with
-`fixtures/aer/m1_statevectors.json`. The JSON is committed, so `cargo test` needs
-no Python. To regenerate it (versions pinned in `tools/requirements-fixtures.txt`):
+One git-ignored virtual environment serves the fixture generator and the Python
+bindings; versions are pinned in `tools/requirements-fixtures.txt`.
 
 ```bash
 python3 -m venv .venv-fixtures
 .venv-fixtures/bin/python -m pip install -r tools/requirements-fixtures.txt
+```
+
+## Qiskit Aer reference fixtures
+
+`crates/qcore-algo/tests/aer_fixtures.rs` and `aer_m2_fixtures.rs` compare Q-Core
+with `fixtures/aer/*.json`. The JSON is committed, so `cargo test` needs no
+Python. To regenerate it:
+
+```bash
 .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
+```
+
+## Python bindings
+
+```bash
+cd bindings/python
+VIRTUAL_ENV=$PWD/../../.venv-fixtures ../../.venv-fixtures/bin/maturin develop --release
+cd ../..
+.venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v
+```
+
+```python
+import qcore
+
+edges = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
+ansatz = qcore.qaoa_maxcut(4, edges, reps=1)      # parameters: [γ0, β0]
+cut = qcore.maxcut_observable(4, edges)           # [(label, coeff), ...]
+print(qcore.expectation(ansatz.bind([0.6, 0.35]), cut))
 ```

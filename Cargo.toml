@@ -6,6 +6,8 @@ members = [
     "crates/qcore-rt",
     "crates/qcore-algo",
 ]
+# The PyO3 bindings link against Python; they build with maturin from their own manifest.
+exclude = ["bindings/python"]
 
 [workspace.package]
 version = "0.0.0"

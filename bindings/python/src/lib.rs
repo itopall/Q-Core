@@ -1,0 +1,276 @@
+//! Python module `qcore`: build circuits, bind parameters, simulate, sample and
+//! compute expectation values from Python.
+//!
+//! Observables cross the boundary as lists of `(label, coefficient)` pairs with
+//! Qiskit label order (rightmost character is qubit 0).
+
+use num_complex::Complex64;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
+use std::collections::BTreeMap;
+use std::fmt::Display;
+
+fn value_error(e: impl Display) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+/// A circuit parameter: the angle `coeff × values[index]` once bound.
+#[pyclass(name = "Param", module = "qcore", frozen)]
+#[derive(Clone, Copy)]
+struct PyParam {
+    #[pyo3(get)]
+    index: usize,
+    #[pyo3(get)]
+    coeff: f64,
+}
+
+#[pymethods]
+impl PyParam {
+    #[new]
+    #[pyo3(signature = (index, coeff = 1.0))]
+    fn new(index: usize, coeff: f64) -> Self {
+        Self { index, coeff }
+    }
+
+    fn __mul__(&self, k: f64) -> Self {
+        Self {
+            index: self.index,
+            coeff: self.coeff * k,
+        }
+    }
+
+    fn __rmul__(&self, k: f64) -> Self {
+        self.__mul__(k)
+    }
+
+    fn __neg__(&self) -> Self {
+        self.__mul__(-1.0)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Param({}, coeff={})", self.index, self.coeff)
+    }
+}
+
+/// Accepts a float or a `Param`.
+fn to_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
+    if let Ok(p) = obj.extract::<PyRef<'_, PyParam>>() {
+        return Ok(Angle::Param {
+            index: p.index,
+            coeff: p.coeff,
+        });
+    }
+    obj.extract::<f64>()
+        .map(Angle::Value)
+        .map_err(|_| value_error("angle must be a float or a qcore.Param"))
+}
+
+/// A quantum circuit on `num_qubits` qubits and `num_clbits` classical bits.
+#[pyclass(name = "Circuit", module = "qcore")]
+#[derive(Clone)]
+struct PyCircuit {
+    inner: Circuit,
+}
+
+impl PyCircuit {
+    /// Runs one builder call and maps its error to `ValueError`.
+    fn apply(
+        &mut self,
+        f: impl for<'a> FnOnce(&'a mut Circuit) -> Result<&'a mut Circuit, IrError>,
+    ) -> PyResult<()> {
+        f(&mut self.inner).map(|_| ()).map_err(value_error)
+    }
+}
+
+#[pymethods]
+impl PyCircuit {
+    #[new]
+    #[pyo3(signature = (num_qubits, num_clbits = 0))]
+    fn new(num_qubits: usize, num_clbits: usize) -> Self {
+        Self {
+            inner: Circuit::new(num_qubits, num_clbits),
+        }
+    }
+
+    #[getter]
+    fn num_qubits(&self) -> usize {
+        self.inner.num_qubits()
+    }
+
+    #[getter]
+    fn num_clbits(&self) -> usize {
+        self.inner.num_clbits()
+    }
+
+    #[getter]
+    fn num_params(&self) -> usize {
+        self.inner.num_params()
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.ops().len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Circuit(num_qubits={}, num_clbits={}, num_params={}, ops={})",
+            self.inner.num_qubits(),
+            self.inner.num_clbits(),
+            self.inner.num_params(),
+            self.inner.ops().len()
+        )
+    }
+
+    fn x(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.x(q))
+    }
+
+    fn y(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.y(q))
+    }
+
+    fn z(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.z(q))
+    }
+
+    fn h(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.h(q))
+    }
+
+    fn s(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.s(q))
+    }
+
+    fn sdg(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.gate(Gate::Sdg, q))
+    }
+
+    fn t(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.t(q))
+    }
+
+    fn tdg(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.gate(Gate::Tdg, q))
+    }
+
+    fn rx(&mut self, theta: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
+        let a = to_angle(theta)?;
+        self.apply(|c| c.rx(a, q))
+    }
+
+    fn ry(&mut self, theta: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
+        let a = to_angle(theta)?;
+        self.apply(|c| c.ry(a, q))
+    }
+
+    fn rz(&mut self, theta: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
+        let a = to_angle(theta)?;
+        self.apply(|c| c.rz(a, q))
+    }
+
+    fn p(&mut self, lam: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
+        let a = to_angle(lam)?;
+        self.apply(|c| c.p(a, q))
+    }
+
+    fn cx(&mut self, control: usize, target: usize) -> PyResult<()> {
+        self.apply(|c| c.cx(control, target))
+    }
+
+    fn cz(&mut self, a: usize, b: usize) -> PyResult<()> {
+        self.apply(|c| c.cz(a, b))
+    }
+
+    fn swap(&mut self, a: usize, b: usize) -> PyResult<()> {
+        self.apply(|c| c.swap(a, b))
+    }
+
+    fn rzz(&mut self, theta: &Bound<'_, PyAny>, a: usize, b: usize) -> PyResult<()> {
+        let angle = to_angle(theta)?;
+        self.apply(|c| c.rzz(angle, a, b))
+    }
+
+    fn cp(&mut self, lam: &Bound<'_, PyAny>, a: usize, b: usize) -> PyResult<()> {
+        let angle = to_angle(lam)?;
+        self.apply(|c| c.cp(angle, a, b))
+    }
+
+    fn mcz(&mut self, qubits: Vec<usize>) -> PyResult<()> {
+        self.apply(|c| c.mcz(&qubits))
+    }
+
+    fn measure(&mut self, qubit: usize, clbit: usize) -> PyResult<()> {
+        self.apply(|c| c.measure(qubit, clbit))
+    }
+
+    fn measure_all(&mut self) -> PyResult<()> {
+        self.apply(|c| c.measure_all())
+    }
+
+    fn reset(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.reset(q))
+    }
+
+    /// A new circuit with every `Param(i)` replaced by `values[i]`.
+    fn bind(&self, values: Vec<f64>) -> PyResult<Self> {
+        self.inner
+            .bind(&values)
+            .map(|inner| Self { inner })
+            .map_err(value_error)
+    }
+}
+
+/// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
+#[pyfunction]
+fn statevector(circuit: &PyCircuit) -> PyResult<Vec<Complex64>> {
+    qcore_sim::StateVector::from_circuit(&circuit.inner)
+        .map(|sv| sv.amplitudes().to_vec())
+        .map_err(value_error)
+}
+
+/// Samples `shots` runs; keys are bitstrings with the highest clbit first.
+#[pyfunction]
+#[pyo3(signature = (circuit, shots, seed = 0))]
+fn run(circuit: &PyCircuit, shots: usize, seed: u64) -> PyResult<BTreeMap<String, usize>> {
+    let counts = qcore_rt::run(&circuit.inner, shots, seed).map_err(value_error)?;
+    Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn observable(terms: &[(String, f64)]) -> PyResult<Observable> {
+    let refs: Vec<(&str, f64)> = terms.iter().map(|(l, c)| (l.as_str(), *c)).collect();
+    Observable::from_labels(&refs).map_err(value_error)
+}
+
+/// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+#[pyfunction]
+fn expectation(circuit: &PyCircuit, terms: Vec<(String, f64)>) -> PyResult<f64> {
+    qcore_rt::expectation(&circuit.inner, &observable(&terms)?).map_err(value_error)
+}
+
+/// QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`.
+#[pyfunction]
+fn qaoa_maxcut(n: usize, edges: Vec<(usize, usize, f64)>, reps: usize) -> PyResult<PyCircuit> {
+    qcore_algo::qaoa_maxcut(n, &edges, reps)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// The cut-value observable `Σ w/2 (I − Z_i Z_j)` as `(label, coeff)` pairs.
+#[pyfunction]
+fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<(String, f64)>> {
+    let obs = qcore_algo::maxcut_observable(n, &edges).map_err(value_error)?;
+    Ok(obs.terms().iter().map(|(c, p)| (p.label(), *c)).collect())
+}
+
+#[pymodule]
+fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyCircuit>()?;
+    m.add_class::<PyParam>()?;
+    m.add_function(wrap_pyfunction!(statevector, m)?)?;
+    m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(expectation, m)?)?;
+    m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
+    m.add_function(wrap_pyfunction!(maxcut_observable, m)?)?;
+    Ok(())
+}
