@@ -1,5 +1,6 @@
 //! Simulation backends (state vector first) behind a capability-declaring Backend trait.
 
+mod fusion;
 pub mod gates;
 mod kernels;
 pub mod rng;
