@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 47cb8bc278ba246c5b0e75d683424ac486e998139d54ed1dc1555ad0beb0d21d # shrinks to c = Circuit { num_qubits: 2, num_clbits: 0, num_params: 0, ops: [Gate { gate: X, target: 0 }, Swap { a: 0, b: 1 }] }
 cc 14e2a4f3d3f516dcf0b4a767f5d7d0d0ca9a74e6f75638cafa0fba83781af2b8 # shrinks to c = Circuit { num_qubits: 14, num_clbits: 0, num_params: 0, ops: [Swap { a: 12, b: 13 }] }
+cc 7983cd6d6e6b2af54d6d5d6550fc060841d411ae6b331edfe24e96d71e74837e # shrinks to c = Circuit { num_qubits: 4, num_clbits: 0, num_params: 0, ops: [Gate { gate: X, target: 3 }, Swap { a: 2, b: 3 }, Gate { gate: X, target: 2 }] }

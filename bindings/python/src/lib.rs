@@ -240,13 +240,16 @@ fn from_qasm3(text: &str) -> PyResult<PyCircuit> {
 /// `fuse` merges consecutive single-qubit gates; with it, `fuse_two_qubit` also merges
 /// gates on the same pair of qubits; `parallel` allows multi-threaded kernels on large
 /// registers (thread count via `RAYON_NUM_THREADS`); `simd` allows the AVX2 build of
-/// the arithmetic loops (results are bit-identical either way).
+/// the arithmetic loops; `block_qubits` sets the cache-blocking chunk size (results
+/// are bit-identical for every value of `simd` and `block_qubits`).
 #[derive(Clone, Copy)]
 struct Switches {
     fuse: bool,
     fuse_two_qubit: bool,
     parallel: bool,
     simd: bool,
+    /// `None`: the default chunk size; `Some(0)`: no cache blocking.
+    block_qubits: Option<usize>,
 }
 
 fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
@@ -259,25 +262,28 @@ fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
             usize::MAX
         },
         simd: s.simd,
+        block_qubits: s.block_qubits.unwrap_or(SimOptions::default().block_qubits),
     };
     StateVector::from_circuit_with(&circuit.inner, options).map_err(value_error)
 }
 
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
 #[pyfunction]
-#[pyo3(signature = (circuit, fuse = true, fuse_two_qubit = true, parallel = true, simd = true))]
+#[pyo3(signature = (circuit, fuse = true, fuse_two_qubit = true, parallel = true, simd = true, block_qubits = None))]
 fn statevector(
     circuit: &PyCircuit,
     fuse: bool,
     fuse_two_qubit: bool,
     parallel: bool,
     simd: bool,
+    block_qubits: Option<usize>,
 ) -> PyResult<Vec<Complex64>> {
     let s = Switches {
         fuse,
         fuse_two_qubit,
         parallel,
         simd,
+        block_qubits,
     };
     Ok(simulate(circuit, s)?.amplitudes().to_vec())
 }
@@ -297,7 +303,7 @@ fn observable(terms: &[(String, f64)]) -> PyResult<Observable> {
 
 /// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
 #[pyfunction]
-#[pyo3(signature = (circuit, terms, fuse = true, fuse_two_qubit = true, parallel = true, simd = true))]
+#[pyo3(signature = (circuit, terms, fuse = true, fuse_two_qubit = true, parallel = true, simd = true, block_qubits = None))]
 fn expectation(
     circuit: &PyCircuit,
     terms: Vec<(String, f64)>,
@@ -305,6 +311,7 @@ fn expectation(
     fuse_two_qubit: bool,
     parallel: bool,
     simd: bool,
+    block_qubits: Option<usize>,
 ) -> PyResult<f64> {
     let obs = observable(&terms)?;
     let s = Switches {
@@ -312,6 +319,7 @@ fn expectation(
         fuse_two_qubit,
         parallel,
         simd,
+        block_qubits,
     };
     simulate(circuit, s)?.expectation(&obs).map_err(value_error)
 }

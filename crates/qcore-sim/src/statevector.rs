@@ -1,6 +1,7 @@
 //! Dense state-vector simulation.
 
-use crate::fusion::{expand, is_diagonal, mul4, two_qubit_matrix};
+use crate::blocking::{self, Kernel};
+use crate::fusion::{expand, mul4, two_qubit_matrix};
 use crate::gates::{self, Mat2};
 use crate::kernels::{self, Mat4};
 use crate::rng::{RandomSource, SeededRng};
@@ -22,6 +23,11 @@ pub struct SimOptions {
     /// Use the AVX2 build of the arithmetic loops when the CPU has it. Results are
     /// bit-identical either way (no FMA); this only changes speed.
     pub simd: bool,
+    /// Cache blocking: runs of kernels that only touch qubits below this number are
+    /// applied chunk by chunk (2^`block_qubits` amplitudes per chunk) on registers
+    /// with more qubits than that; parallel runs shrink the chunk to keep at least 32
+    /// chunks. 0 turns it off. Results are bit-identical for every value.
+    pub block_qubits: usize,
 }
 
 impl SimOptions {
@@ -31,21 +37,27 @@ impl SimOptions {
         fuse_two_qubit: false,
         parallel_min_qubits: usize::MAX,
         simd: false,
+        block_qubits: 0,
     };
 }
 
 impl Default for SimOptions {
-    /// All fusion on, SIMD on; parallel from 16 qubits. Measured on a 20-thread laptop
-    /// CPU: at 14–15 qubits thread overhead outweighs the work, from 16 on threads win.
+    /// All fusion on, SIMD on; parallel from 16 qubits; cache blocking with 2^16-amplitude
+    /// (1 MiB) chunks. Measured on a 20-thread laptop CPU (2 MiB L2 per core): threads win
+    /// from 16 qubits, and 2^15–2^16 chunks were fastest at 20–24 qubits.
     fn default() -> Self {
         SimOptions {
             fuse: true,
             fuse_two_qubit: true,
             parallel_min_qubits: 16,
             simd: true,
+            block_qubits: 16,
         }
     }
 }
+
+/// Parallel cache blocking keeps at least 2^5 = 32 chunks (see `StateVector::chunk_qubits`).
+const MIN_PARALLEL_CHUNK_BITS: usize = 5;
 
 /// `p` followed by `m` (either may be absent).
 fn compose(m: Mat2, p: Option<Mat2>) -> Mat2 {
@@ -170,16 +182,23 @@ impl Fuser {
         self.owner[block.low] = None;
         self.owner[block.high] = None;
         if block.two_qubit_gates >= 2 {
-            sv.apply_dense_block(&block.m, block.low, block.high);
+            sv.emit(Kernel::Mat4 {
+                low: block.low,
+                high: block.high,
+                m: block.m,
+            });
             return;
         }
         for (p, q) in block.pre.iter().zip([block.low, block.high]) {
             if let Some(p) = p {
-                sv.apply_1q(p, q);
+                sv.emit(Kernel::Mat2 { q, m: *p });
             }
         }
-        sv.apply_unitary(&block.first)
+        let first = Kernel::from_op(&block.first)
+            .ok()
+            .flatten()
             .expect("a block opens with a numeric two-qubit gate");
+        sv.emit(first);
         self.single[block.low] = block.post[0];
         self.single[block.high] = block.post[1];
     }
@@ -188,7 +207,7 @@ impl Fuser {
     fn flush_qubit(&mut self, sv: &mut StateVector, q: Qubit) {
         self.flush_block_of(sv, q);
         if let Some(m) = self.single[q].take() {
-            sv.apply_1q(&m, q);
+            sv.emit(Kernel::Mat2 { q, m });
         }
     }
 
@@ -236,6 +255,8 @@ pub struct StateVector {
     num_qubits: usize,
     amps: Vec<Complex64>,
     options: SimOptions,
+    /// Queued kernels on qubits below `options.block_qubits` (cache blocking).
+    run: Vec<Kernel>,
 }
 
 impl PartialEq for StateVector {
@@ -267,6 +288,7 @@ impl StateVector {
             num_qubits,
             amps,
             options,
+            run: Vec::new(),
         })
     }
 
@@ -351,8 +373,7 @@ impl StateVector {
     }
 
     pub fn apply_cz(&mut self, a: Qubit, b: Qubit) {
-        let e = self.exec();
-        kernels::apply_cphase(&mut self.amps, a, b, Complex64::new(-1.0, 0.0), true, e);
+        self.apply_mcp(&[a, b], std::f64::consts::PI);
     }
 
     pub fn apply_swap(&mut self, a: Qubit, b: Qubit) {
@@ -360,28 +381,14 @@ impl StateVector {
         kernels::apply_swap(&mut self.amps, a, b, e);
     }
 
-    /// Multiplies every amplitude whose `qubits` are all 1 by `e^{iλ}`.
+    /// Multiplies every amplitude whose `qubits` are all 1 by `e^{iλ}` (exactly −1 for λ = π).
     pub fn apply_mcp(&mut self, qubits: &[Qubit], lambda: f64) {
-        // λ = π (multi-controlled Z) negates exactly; e^{iπ} would leave a 1e-16 imaginary residue.
-        let exact_z = lambda == std::f64::consts::PI;
-        let phase = if exact_z {
-            Complex64::new(-1.0, 0.0)
-        } else {
-            Complex64::from_polar(1.0, lambda)
-        };
         let e = self.exec();
-        match *qubits {
-            [q] => {
-                let one = Complex64::new(1.0, 0.0);
-                let zero = Complex64::new(0.0, 0.0);
-                kernels::apply_1q(&mut self.amps, &[[one, zero], [zero, phase]], q, e);
-            }
-            [a, b] => kernels::apply_cphase(&mut self.amps, a, b, phase, exact_z, e),
-            _ => {
-                let mask = qubits.iter().fold(0usize, |m, &q| m | (1usize << q));
-                kernels::apply_masked_phase(&mut self.amps, mask, phase, exact_z, e);
-            }
+        Kernel::Phase {
+            qubits: qubits.to_vec(),
+            lambda,
         }
+        .apply(&mut self.amps, e);
     }
 
     /// Pauli X on `q`.
@@ -391,22 +398,42 @@ impl StateVector {
         self.apply_1q(&[[zero, one], [one, zero]], q);
     }
 
-    /// Applies one unitary op; measure, reset and barrier are no-ops here.
-    fn apply_unitary(&mut self, op: &Op) -> Result<(), SimError> {
-        match *op {
-            Op::Mcp { ref qubits, lambda } => {
-                let lambda = lambda
-                    .value()
-                    .ok_or(SimError::UnboundParameters { count: 1 })?;
-                self.apply_mcp(qubits, lambda);
-            }
-            Op::Gate { gate, target } => self.apply_1q(&gates::matrix(gate)?, target),
-            Op::Cx { control, target } => self.apply_cx(control, target),
-            Op::Cz { a, b } => self.apply_cz(a, b),
-            Op::Swap { a, b } => self.apply_swap(a, b),
-            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => {}
+    /// Sends a kernel to the state: queued into the current cache-blocking run when it
+    /// only touches qubits below `block_qubits`, otherwise applied at once (after the
+    /// queued run, which keeps the original order).
+    fn emit(&mut self, k: Kernel) {
+        let c = self.chunk_qubits();
+        if c > 0 && self.num_qubits > c && k.max_qubit() < c {
+            self.run.push(k);
+            return;
         }
-        Ok(())
+        self.flush_run();
+        let e = self.exec();
+        k.apply(&mut self.amps, e);
+    }
+
+    /// Chunk size for cache blocking (0 = off). Parallel runs keep at least
+    /// 2^[`MIN_PARALLEL_CHUNK_BITS`] chunks: with fewer, threads sit idle — measured on a
+    /// 20-thread CPU, 4 chunks at n = 18 made blocking slower than no blocking.
+    /// The chunk size never changes results, only speed.
+    fn chunk_qubits(&self) -> usize {
+        let c = self.options.block_qubits;
+        if c > 0 && self.exec().parallel {
+            c.min(self.num_qubits.saturating_sub(MIN_PARALLEL_CHUNK_BITS))
+        } else {
+            c
+        }
+    }
+
+    /// Applies the queued run chunk by chunk.
+    fn flush_run(&mut self) {
+        if self.run.is_empty() {
+            return;
+        }
+        let e = self.exec();
+        let c = self.chunk_qubits();
+        blocking::apply_run(&mut self.amps, &self.run, c, e);
+        self.run.clear();
     }
 
     /// Projective Z-basis measurement of `q`; collapses the state and returns the outcome.
@@ -466,26 +493,26 @@ impl StateVector {
                 }
             }
             match *op {
-                Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
-                Op::Reset { qubit } => self.reset(qubit, rng),
-                _ => self.apply_unitary(op)?,
+                Op::Measure { qubit, clbit } => {
+                    self.flush_run();
+                    clbits[clbit] = self.measure(qubit, rng);
+                }
+                Op::Reset { qubit } => {
+                    self.flush_run();
+                    self.reset(qubit, rng);
+                }
+                _ => {
+                    if let Some(k) = Kernel::from_op(op)? {
+                        self.emit(k);
+                    }
+                }
             }
         }
         if let Some(f) = fuser.as_mut() {
             f.flush_all(self);
         }
+        self.flush_run();
         Ok(())
-    }
-
-    /// Applies a fused 4×4 block in one pass (diagonal blocks use the cheaper kernel).
-    fn apply_dense_block(&mut self, m: &Mat4, low: Qubit, high: Qubit) {
-        let e = self.exec();
-        if is_diagonal(m) {
-            let d = [m[0][0], m[1][1], m[2][2], m[3][3]];
-            kernels::apply_2q_diag(&mut self.amps, d, low, high, e);
-        } else {
-            kernels::apply_2q(&mut self.amps, m, low, high, e);
-        }
     }
 }
 
