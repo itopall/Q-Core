@@ -61,7 +61,20 @@ cargo fmt --manifest-path bindings/python/Cargo.toml --check
 .venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v   # after maturin develop
 ```
 
-There is no CI yet: these local runs are the only check, so report them in the PR.
+## CI and Actions minutes
+
+`.github/workflows/ci.yml` runs the same checks (job `rust` and job `python`) on
+non-draft pull requests that touch code, fixtures, tools or the workflow. The
+repository is private, so every run spends Actions minutes (about 4–8 per run):
+
+- Run the checks above locally first; CI confirms, it does not debug.
+- Keep PRs as drafts while working (drafts skip CI) and push once; mark the PR
+  ready when local verification passes.
+- Rerun a failed job only after a fix, or once for a documented flaky failure.
+- Triggers, `paths`, `concurrency` and `timeout-minutes` change only with the
+  owner's approval. Actions stay pinned to commit SHAs.
+
+Report both the local runs and the CI result in the PR.
 
 ## Testing conventions
 
