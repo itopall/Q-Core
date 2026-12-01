@@ -42,6 +42,14 @@ impl Exec {
             avx2: simd && avx2_available(),
         }
     }
+
+    /// The same settings without threads (used inside a cache-blocking chunk).
+    pub(crate) fn sequential(self) -> Self {
+        Exec {
+            parallel: false,
+            ..self
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
