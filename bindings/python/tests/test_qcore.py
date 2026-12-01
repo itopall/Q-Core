@@ -9,8 +9,9 @@ import unittest
 
 import numpy as np
 import qcore
-from qiskit import transpile
+from qiskit import qasm3, transpile
 from qiskit.circuit.library import qaoa_ansatz
+from qiskit.circuit.random import random_circuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit_aer import AerSimulator
 
@@ -127,6 +128,34 @@ class QaoaTests(unittest.TestCase):
         # p = 1 QAOA on a ring cuts 3/4 of the edges at best.
         self.assertGreater(best, 2.95)
         self.assertLessEqual(best, 3.0 + 1e-9)
+
+
+QCORE_BASIS = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg",
+               "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"]
+
+
+class QasmTests(unittest.TestCase):
+    def test_qiskit_exports_run_on_qcore(self):
+        sim = AerSimulator(method="statevector")
+        for seed in range(5):
+            qc = transpile(random_circuit(5, 10, max_operands=3, seed=100 + seed),
+                           basis_gates=QCORE_BASIS, optimization_level=0)
+            ours = np.array(qcore.statevector(qcore.from_qasm3(qasm3.dumps(qc))))
+            ref = qc.copy()
+            ref.save_statevector()
+            theirs = np.asarray(sim.run(ref).result().get_statevector())
+            self.assertLess(distance_up_to_global_phase(ours, theirs), TOLERANCE, f"seed {seed}")
+
+    def test_round_trip_and_errors(self):
+        c = qcore.Circuit(2, 2)
+        c.h(0)
+        c.cp(0.25, 0, 1)
+        c.measure_all()
+        text = c.to_qasm3()
+        self.assertIn("cp(0.25) q[0], q[1];", text)
+        self.assertEqual(qcore.from_qasm3(text).to_qasm3(), text)
+        with self.assertRaisesRegex(ValueError, "line 2, column 1: unknown gate"):
+            qcore.from_qasm3("qubit[1] q;\nsx q[0];")
 
 
 if __name__ == "__main__":

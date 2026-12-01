@@ -219,6 +219,19 @@ impl PyCircuit {
             .map(|inner| Self { inner })
             .map_err(value_error)
     }
+
+    /// OpenQASM 3 text (`stdgates.inc` names, registers `q` and `c`).
+    fn to_qasm3(&self) -> PyResult<String> {
+        qcore_qasm::to_qasm3(&self.inner).map_err(value_error)
+    }
+}
+
+/// Parses OpenQASM 3 in Q-Core's subset, e.g. the output of `qiskit.qasm3.dumps`.
+#[pyfunction]
+fn from_qasm3(text: &str) -> PyResult<PyCircuit> {
+    qcore_qasm::parse(text)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
 }
 
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
@@ -272,5 +285,6 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
     m.add_function(wrap_pyfunction!(maxcut_observable, m)?)?;
+    m.add_function(wrap_pyfunction!(from_qasm3, m)?)?;
     Ok(())
 }

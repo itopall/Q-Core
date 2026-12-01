@@ -136,8 +136,16 @@ dependencies = [
  "pyo3",
  "qcore-algo",
  "qcore-ir",
+ "qcore-qasm",
  "qcore-rt",
  "qcore-sim",
+]
+
+[[package]]
+name = "qcore-qasm"
+version = "0.0.0"
+dependencies = [
+ "qcore-ir",
 ]
 
 [[package]]

@@ -19,3 +19,4 @@ qcore-ir = { path = "../../crates/qcore-ir" }
 qcore-sim = { path = "../../crates/qcore-sim" }
 qcore-rt = { path = "../../crates/qcore-rt" }
 qcore-algo = { path = "../../crates/qcore-algo" }
+qcore-qasm = { path = "../../crates/qcore-qasm" }
