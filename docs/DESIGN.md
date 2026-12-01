@@ -33,13 +33,18 @@ First consumer: **algorithms**, because their results are mathematically checkab
      run time. FMA stays off, so the AVX2 build rounds exactly like the scalar one
      and results do not depend on the CPU. `unsafe` is limited to calling those
      `#[target_feature]` functions after the feature check;
-   - parallel kernels from 16 qubits (the measured crossover).
-   Every amplitude gets the same arithmetic on any thread count and either build,
-   and reductions (probabilities, expectation values) stay sequential, so results
-   never depend on threads or CPU features. Fusion changes results only by
+   - parallel kernels from 16 qubits (the measured crossover);
+   - cache blocking (`blocking.rs`): gates reach the state as queued numeric
+     kernels; a run of kernels on qubits below `block_qubits` (default 16, i.e.
+     1 MiB chunks) is applied chunk by chunk while each chunk sits in cache.
+     Parallel runs keep at least 32 chunks so all threads have work.
+   Every amplitude gets the same arithmetic on any thread count, either build and
+   any chunk size, and reductions (probabilities, expectation values) stay
+   sequential, so results never depend on threads, CPU features or chunk size. Fusion changes results only by
    floating-point rounding; a seed therefore reproduces counts exactly for a given
    Q-Core version and `SimOptions`. `tests/kernel_equivalence.rs` checks all modes
-   against a naive reference and checks SIMD vs scalar and 1 vs 4 threads bitwise.
+   against a naive reference and checks SIMD vs scalar, 1 vs 4 threads and blocked vs
+   unblocked execution bitwise.
 7. **Parameters are indices with a coefficient:** an angle is a number or
    `coeff × params[index]`. A circuit is a reusable template; `bind` returns a
    numeric copy, and simulating an unbound circuit is an error. Names are left to
@@ -73,10 +78,10 @@ modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
 exported; fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
 only for memory-bound runs and a loss elsewhere
-(`docs/benchmarks/three-qubit-fusion-model.md`); there is no cache blocking across
-gates yet — modelled at −31 to −48 % memory passes for n = 22 with no extra
-arithmetic, recommended for implementation (`docs/benchmarks/cache-blocking-model.md`);
-SIMD relies on compiler
+(`docs/benchmarks/three-qubit-fusion-model.md`); cache blocking only covers
+kernels on qubits below the chunk size, so its gain shrinks as registers grow —
+remapping high qubits into local positions is the known extension
+(`docs/benchmarks/cache-blocking-model.md`); SIMD relies on compiler
 vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
 design); timings in `docs/benchmarks/`.
 
