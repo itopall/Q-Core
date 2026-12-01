@@ -30,7 +30,9 @@ quantum advantage.
 - Gate matrices and angles follow Qiskit conventions (`Rz(θ) = diag(e^{-iθ/2}, e^{iθ/2})`).
 - `Counts` bitstrings put the highest clbit first.
 - All randomness goes through `qcore_sim::SeededRng`; the same seed must give the
-  same counts forever. Do not swap the generator.
+  same counts for a given Q-Core version and `SimOptions`. Do not swap the generator.
+- Simulation results must not depend on the thread count: parallel kernels are
+  element-wise, reductions stay sequential (`tests/kernel_equivalence.rs`).
 - `Circuit::push` validates every op; library code returns errors instead of
   panicking. `expect` only where the value is provably valid, with the reason.
 

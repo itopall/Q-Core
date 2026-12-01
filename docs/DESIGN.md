@@ -20,8 +20,16 @@ First consumer: **algorithms**, because their results are mathematically checkab
    never change with a third-party crate upgrade.
 5. **Two execution modes:** batch (`run(circuit, shots, seed)`) now; an
    interactive session API (`apply`, `measure`, `peek`) later, for games.
-6. **Correctness before speed:** state as `Vec<Complex64>`, gates applied via bit
-   masks; parallelism (`rayon`) only after M1.
+6. **Correctness before speed, then measured speed:** state as `Vec<Complex64>`.
+   Kernels (`qcore-sim/src/kernels.rs`) work on aligned block pairs of the op's
+   highest qubit, which keeps loops branch-free and lets `rayon` split work
+   without `unsafe`. `SimOptions` controls single-qubit gate fusion (default on)
+   and parallel kernels (default from 16 qubits, the measured crossover). Every amplitude gets the same
+   arithmetic on any thread count, and reductions (probabilities, expectation
+   values) stay sequential, so results never depend on the number of threads.
+   Fusion changes results only by floating-point rounding; a seed therefore
+   reproduces counts exactly for a given Q-Core version and `SimOptions`.
+   `tests/kernel_equivalence.rs` checks all modes against a naive reference.
 7. **Parameters are indices with a coefficient:** an angle is a number or
    `coeff × params[index]`. A circuit is a reusable template; `bind` returns a
    numeric copy, and simulating an unbound circuit is an error. Names are left to
@@ -52,8 +60,8 @@ expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`
 modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
-exported; the state-vector backend is single-threaded and unoptimised
-(see `docs/benchmarks/m3-statevector.md`).
+exported; the kernels have no SIMD-specific code, no multi-gate fusion and no
+cache blocking across gates (timings in `docs/benchmarks/`).
 
 ## Non-goals (for now)
 

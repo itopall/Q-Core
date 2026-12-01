@@ -1,11 +1,12 @@
 //! Simulation backends (state vector first) behind a capability-declaring Backend trait.
 
 pub mod gates;
+mod kernels;
 pub mod rng;
 pub mod statevector;
 
 pub use rng::{RandomSource, SeededRng};
-pub use statevector::StateVector;
+pub use statevector::{SimOptions, StateVector};
 
 use qcore_ir::Circuit;
 use std::fmt;
@@ -82,6 +83,7 @@ pub trait Backend {
 #[derive(Clone, Debug)]
 pub struct StateVectorBackend {
     max_qubits: usize,
+    options: SimOptions,
 }
 
 impl StateVectorBackend {
@@ -89,7 +91,14 @@ impl StateVectorBackend {
     pub fn with_max_qubits(max_qubits: usize) -> Self {
         Self {
             max_qubits: max_qubits.min(StateVector::HARD_MAX_QUBITS),
+            options: SimOptions::default(),
         }
+    }
+
+    /// The same backend with different execution options.
+    pub fn with_options(mut self, options: SimOptions) -> Self {
+        self.options = options;
+        self
     }
 }
 
@@ -124,7 +133,7 @@ impl Backend for StateVectorBackend {
                 max: self.max_qubits,
             });
         }
-        let mut sv = StateVector::zero(circuit.num_qubits())?;
+        let mut sv = StateVector::zero_with(circuit.num_qubits(), self.options)?;
         let mut clbits = vec![false; circuit.num_clbits()];
         sv.run_ops(circuit, rng, &mut clbits)?;
         Ok(clbits)
