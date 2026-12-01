@@ -258,6 +258,18 @@ name = "qcore-ir"
 version = "0.0.0"
 
 [[package]]
+name = "qcore-qasm"
+version = "0.0.0"
+dependencies = [
+ "num-complex",
+ "proptest",
+ "qcore-ir",
+ "qcore-rt",
+ "qcore-sim",
+ "serde_json",
+]
+
+[[package]]
 name = "qcore-rt"
 version = "0.0.0"
 dependencies = [
