@@ -1,0 +1,103 @@
+# Runs the checks from AGENTS.md on every non-draft pull request.
+# Quota rules (private repo): drafts skip, newer pushes cancel older runs, every job
+# has a timeout, documentation-only changes do not run. Actions are pinned to SHAs.
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "crates/**"
+      - "bindings/**"
+      - "fixtures/**"
+      - "tools/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: Rust workspace
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  python:
+    name: Python bindings
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: tools/requirements-fixtures.txt
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            bindings/python/target
+          key: bindings-${{ runner.os }}-${{ hashFiles('bindings/python/Cargo.lock') }}
+          restore-keys: bindings-${{ runner.os }}-
+      - name: Python tooling (pinned)
+        run: |
+          python -m venv .venv-fixtures
+          .venv-fixtures/bin/python -m pip install -r tools/requirements-fixtures.txt
+      - name: Format
+        run: cargo fmt --manifest-path bindings/python/Cargo.toml --check
+      - name: Clippy
+        run: >
+          PYO3_PYTHON=$GITHUB_WORKSPACE/.venv-fixtures/bin/python
+          cargo clippy --manifest-path bindings/python/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Build module
+        working-directory: bindings/python
+        run: >
+          VIRTUAL_ENV=$GITHUB_WORKSPACE/.venv-fixtures
+          $GITHUB_WORKSPACE/.venv-fixtures/bin/maturin develop --release --locked
+      - name: Test
+        run: .venv-fixtures/bin/python -I -W error::DeprecationWarning -m unittest discover -s bindings/python/tests -v

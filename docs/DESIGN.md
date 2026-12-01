@@ -46,7 +46,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
 | Later | Session API, Stabilizer backend, noise models | — | — |
 
-Known follow-ups: no CI yet; every shot re-simulates the whole circuit
+Known follow-ups: every shot re-simulates the whole circuit
 (sampling once for terminal-only measurements would make large shot counts cheap);
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
