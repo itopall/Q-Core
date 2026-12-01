@@ -26,11 +26,12 @@ impl SimOptions {
 }
 
 impl Default for SimOptions {
-    /// Fusion on; parallel from 14 qubits (below that, thread overhead outweighs the work).
+    /// Fusion on; parallel from 16 qubits. Measured on a 20-thread laptop CPU: at 14–15
+    /// qubits thread overhead outweighs the work, from 16 on the parallel path wins.
     fn default() -> Self {
         SimOptions {
             fuse: true,
-            parallel_min_qubits: 14,
+            parallel_min_qubits: 16,
         }
     }
 }

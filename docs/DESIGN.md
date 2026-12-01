@@ -24,7 +24,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
    Kernels (`qcore-sim/src/kernels.rs`) work on aligned block pairs of the op's
    highest qubit, which keeps loops branch-free and lets `rayon` split work
    without `unsafe`. `SimOptions` controls single-qubit gate fusion (default on)
-   and parallel kernels (default from 14 qubits). Every amplitude gets the same
+   and parallel kernels (default from 16 qubits, the measured crossover). Every amplitude gets the same
    arithmetic on any thread count, and reductions (probabilities, expectation
    values) stay sequential, so results never depend on the number of threads.
    Fusion changes results only by floating-point rounding; a seed therefore
