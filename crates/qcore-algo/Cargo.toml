@@ -1,0 +1,9 @@
+[package]
+name = "qcore-algo"
+description = "Reference algorithms (Bell, GHZ, Deutsch-Jozsa, Bernstein-Vazirani, QFT, Grover)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+qcore-ir = { path = "../qcore-ir" }

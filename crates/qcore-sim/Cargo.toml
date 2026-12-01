@@ -1,0 +1,9 @@
+[package]
+name = "qcore-sim"
+description = "Simulation backends (state vector first) behind a capability-declaring Backend trait."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+qcore-ir = { path = "../qcore-ir" }

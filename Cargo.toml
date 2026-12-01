@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/qcore-ir",
+    "crates/qcore-sim",
+    "crates/qcore-rt",
+    "crates/qcore-algo",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+publish = false
