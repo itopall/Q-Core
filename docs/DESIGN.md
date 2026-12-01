@@ -74,7 +74,9 @@ exported; fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
 only for memory-bound runs and a loss elsewhere
 (`docs/benchmarks/three-qubit-fusion-model.md`); there is no cache blocking across
-gates (the next candidate, to be modelled first); SIMD relies on compiler
+gates yet — modelled at −31 to −48 % memory passes for n = 22 with no extra
+arithmetic, recommended for implementation (`docs/benchmarks/cache-blocking-model.md`);
+SIMD relies on compiler
 vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
 design); timings in `docs/benchmarks/`.
 
