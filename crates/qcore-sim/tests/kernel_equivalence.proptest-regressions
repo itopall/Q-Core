@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 47cb8bc278ba246c5b0e75d683424ac486e998139d54ed1dc1555ad0beb0d21d # shrinks to c = Circuit { num_qubits: 2, num_clbits: 0, num_params: 0, ops: [Gate { gate: X, target: 0 }, Swap { a: 0, b: 1 }] }
+cc 14e2a4f3d3f516dcf0b4a767f5d7d0d0ca9a74e6f75638cafa0fba83781af2b8 # shrinks to c = Circuit { num_qubits: 14, num_clbits: 0, num_params: 0, ops: [Swap { a: 12, b: 13 }] }

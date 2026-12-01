@@ -1,10 +1,50 @@
 //! Dense state-vector simulation.
 
 use crate::gates::{self, Mat2};
-use crate::rng::RandomSource;
+use crate::kernels;
+use crate::rng::{RandomSource, SeededRng};
 use crate::SimError;
 use num_complex::Complex64;
 use qcore_ir::{Circuit, Observable, Op, Qubit};
+
+/// Execution settings for the state-vector simulator. Results are the same for any
+/// thread count; fusion changes them only by floating-point rounding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SimOptions {
+    /// Merge consecutive single-qubit gates on the same qubit into one matrix.
+    pub fuse: bool,
+    /// Use `rayon` kernels for registers of at least this many qubits.
+    pub parallel_min_qubits: usize,
+}
+
+impl SimOptions {
+    /// No fusion, single-threaded: the most literal execution of the gate list.
+    pub const PLAIN: SimOptions = SimOptions {
+        fuse: false,
+        parallel_min_qubits: usize::MAX,
+    };
+}
+
+impl Default for SimOptions {
+    /// Fusion on; parallel from 14 qubits (below that, thread overhead outweighs the work).
+    fn default() -> Self {
+        SimOptions {
+            fuse: true,
+            parallel_min_qubits: 14,
+        }
+    }
+}
+
+/// `a · b` (apply `b` first, then `a`).
+fn mat_mul(a: &Mat2, b: &Mat2) -> Mat2 {
+    let mut out = [[Complex64::new(0.0, 0.0); 2]; 2];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            *cell = a[r][0] * b[0][c] + a[r][1] * b[1][c];
+        }
+    }
+    out
+}
 
 /// `i^k` for `k = 0..3`.
 fn i_pow(k: u32) -> Complex64 {
@@ -25,18 +65,32 @@ pub(crate) fn check_bound(circuit: &Circuit) -> Result<(), SimError> {
 }
 
 /// Amplitudes of an n-qubit pure state; qubit `q` is bit `q` of the index.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Equality compares the state only, not the execution options.
+#[derive(Clone, Debug)]
 pub struct StateVector {
     num_qubits: usize,
     amps: Vec<Complex64>,
+    options: SimOptions,
+}
+
+impl PartialEq for StateVector {
+    fn eq(&self, other: &Self) -> bool {
+        self.num_qubits == other.num_qubits && self.amps == other.amps
+    }
 }
 
 impl StateVector {
     /// Largest register this type will allocate (2^30 amplitudes ≈ 16 GiB).
     pub const HARD_MAX_QUBITS: usize = 30;
 
-    /// The all-zero state |0…0⟩.
+    /// The all-zero state |0…0⟩ with default options.
     pub fn zero(num_qubits: usize) -> Result<Self, SimError> {
+        Self::zero_with(num_qubits, SimOptions::default())
+    }
+
+    /// The all-zero state |0…0⟩.
+    pub fn zero_with(num_qubits: usize, options: SimOptions) -> Result<Self, SimError> {
         if num_qubits > Self::HARD_MAX_QUBITS {
             return Err(SimError::TooManyQubits {
                 requested: num_qubits,
@@ -45,20 +99,31 @@ impl StateVector {
         }
         let mut amps = vec![Complex64::new(0.0, 0.0); 1usize << num_qubits];
         amps[0] = Complex64::new(1.0, 0.0);
-        Ok(Self { num_qubits, amps })
+        Ok(Self {
+            num_qubits,
+            amps,
+            options,
+        })
     }
 
     /// Final state of a bound circuit that holds only unitary operations.
     pub fn from_circuit(circuit: &Circuit) -> Result<Self, SimError> {
+        Self::from_circuit_with(circuit, SimOptions::default())
+    }
+
+    /// [`StateVector::from_circuit`] with explicit execution options.
+    pub fn from_circuit_with(circuit: &Circuit, options: SimOptions) -> Result<Self, SimError> {
         if circuit.has_non_unitary() {
             return Err(SimError::NonUnitaryCircuit);
         }
-        check_bound(circuit)?;
-        let mut sv = Self::zero(circuit.num_qubits())?;
-        for op in circuit.ops() {
-            sv.apply_unitary(op)?;
-        }
+        let mut sv = Self::zero_with(circuit.num_qubits(), options)?;
+        // No measurement or reset can occur, so the generator is never drawn from.
+        sv.run_ops(circuit, &mut SeededRng::new(0), &mut [])?;
         Ok(sv)
+    }
+
+    fn parallel(&self) -> bool {
+        self.num_qubits >= self.options.parallel_min_qubits
     }
 
     /// Exact `⟨ψ|O|ψ⟩` for a Hermitian observable on the same number of qubits.
@@ -109,68 +174,64 @@ impl StateVector {
     }
 
     pub fn apply_1q(&mut self, m: &Mat2, q: Qubit) {
-        let bit = 1usize << q;
-        for i in 0..self.amps.len() {
-            if i & bit == 0 {
-                let j = i | bit;
-                let (a, b) = (self.amps[i], self.amps[j]);
-                self.amps[i] = m[0][0] * a + m[0][1] * b;
-                self.amps[j] = m[1][0] * a + m[1][1] * b;
-            }
-        }
+        let parallel = self.parallel();
+        kernels::apply_1q(&mut self.amps, m, q, parallel);
     }
 
     pub fn apply_cx(&mut self, control: Qubit, target: Qubit) {
-        let (c, t) = (1usize << control, 1usize << target);
-        for i in 0..self.amps.len() {
-            if i & c != 0 && i & t == 0 {
-                self.amps.swap(i, i | t);
-            }
-        }
+        let parallel = self.parallel();
+        kernels::apply_cx(&mut self.amps, control, target, parallel);
     }
 
     pub fn apply_cz(&mut self, a: Qubit, b: Qubit) {
-        let mask = (1usize << a) | (1usize << b);
-        for (i, amp) in self.amps.iter_mut().enumerate() {
-            if i & mask == mask {
-                *amp = -*amp;
-            }
-        }
+        let parallel = self.parallel();
+        kernels::apply_cphase(
+            &mut self.amps,
+            a,
+            b,
+            Complex64::new(-1.0, 0.0),
+            true,
+            parallel,
+        );
     }
 
     pub fn apply_swap(&mut self, a: Qubit, b: Qubit) {
-        let (ba, bb) = (1usize << a, 1usize << b);
-        for i in 0..self.amps.len() {
-            if i & ba != 0 && i & bb == 0 {
-                self.amps.swap(i, i ^ ba ^ bb);
-            }
-        }
+        let parallel = self.parallel();
+        kernels::apply_swap(&mut self.amps, a, b, parallel);
     }
 
     /// Multiplies every amplitude whose `qubits` are all 1 by `e^{iλ}`.
     pub fn apply_mcp(&mut self, qubits: &[Qubit], lambda: f64) {
-        let mask = qubits.iter().fold(0usize, |m, &q| m | (1usize << q));
         // λ = π (multi-controlled Z) negates exactly; e^{iπ} would leave a 1e-16 imaginary residue.
         let exact_z = lambda == std::f64::consts::PI;
-        let phase = Complex64::from_polar(1.0, lambda);
-        for (i, amp) in self.amps.iter_mut().enumerate() {
-            if i & mask == mask {
-                *amp = if exact_z { -*amp } else { *amp * phase };
+        let phase = if exact_z {
+            Complex64::new(-1.0, 0.0)
+        } else {
+            Complex64::from_polar(1.0, lambda)
+        };
+        let parallel = self.parallel();
+        match *qubits {
+            [q] => {
+                let one = Complex64::new(1.0, 0.0);
+                let zero = Complex64::new(0.0, 0.0);
+                kernels::apply_1q(&mut self.amps, &[[one, zero], [zero, phase]], q, parallel);
+            }
+            [a, b] => kernels::apply_cphase(&mut self.amps, a, b, phase, exact_z, parallel),
+            _ => {
+                let mask = qubits.iter().fold(0usize, |m, &q| m | (1usize << q));
+                kernels::apply_masked_phase(&mut self.amps, mask, phase, exact_z, parallel);
             }
         }
     }
 
     /// Pauli X on `q`.
     pub fn apply_x(&mut self, q: Qubit) {
-        let bit = 1usize << q;
-        for i in 0..self.amps.len() {
-            if i & bit == 0 {
-                self.amps.swap(i, i | bit);
-            }
-        }
+        let one = Complex64::new(1.0, 0.0);
+        let zero = Complex64::new(0.0, 0.0);
+        self.apply_1q(&[[zero, one], [one, zero]], q);
     }
 
-    /// Applies a unitary op; measure, reset and barrier are no-ops here.
+    /// Applies one unitary op; measure, reset and barrier are no-ops here.
     fn apply_unitary(&mut self, op: &Op) -> Result<(), SimError> {
         match *op {
             Op::Mcp { ref qubits, lambda } => {
@@ -220,6 +281,9 @@ impl StateVector {
     }
 
     /// Runs every op of a bound `circuit` on this state, writing measurements into `clbits`.
+    ///
+    /// With fusion on, single-qubit gates wait in a per-qubit matrix until another op
+    /// touches that qubit (or the circuit ends); ops on other qubits commute with them.
     pub(crate) fn run_ops(
         &mut self,
         circuit: &Circuit,
@@ -227,11 +291,31 @@ impl StateVector {
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
         check_bound(circuit)?;
+        let fuse = self.options.fuse;
+        let mut pending: Vec<Option<Mat2>> = vec![None; if fuse { self.num_qubits } else { 0 }];
         for op in circuit.ops() {
+            if let (true, Op::Gate { gate, target }) = (fuse, op) {
+                let m = gates::matrix(*gate)?;
+                pending[*target] = Some(match pending[*target] {
+                    Some(p) => mat_mul(&m, &p),
+                    None => m,
+                });
+                continue;
+            }
+            for q in op.qubits() {
+                if let Some(m) = pending.get_mut(q).and_then(Option::take) {
+                    self.apply_1q(&m, q);
+                }
+            }
             match *op {
                 Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
                 Op::Reset { qubit } => self.reset(qubit, rng),
                 _ => self.apply_unitary(op)?,
+            }
+        }
+        for (q, m) in pending.into_iter().enumerate() {
+            if let Some(m) = m {
+                self.apply_1q(&m, q);
             }
         }
         Ok(())

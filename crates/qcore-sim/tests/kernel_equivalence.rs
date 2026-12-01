@@ -1,0 +1,228 @@
+//! The optimised kernels, gate fusion and the parallel path must agree with a naive
+//! reference simulator (the pre-optimisation algorithm), and parallel results must
+//! not depend on the thread count.
+
+use num_complex::Complex64;
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use qcore_ir::{Angle, Circuit, Gate, Op};
+use qcore_sim::gates::matrix;
+use qcore_sim::{Backend, SeededRng, SimOptions, StateVector, StateVectorBackend};
+
+/// Straightforward loops over every index: slow, obviously correct.
+fn reference(circuit: &Circuit) -> Vec<Complex64> {
+    let mut a = vec![Complex64::new(0.0, 0.0); 1 << circuit.num_qubits()];
+    a[0] = Complex64::new(1.0, 0.0);
+    for op in circuit.ops() {
+        match *op {
+            Op::Gate { gate, target } => {
+                let m = matrix(gate).unwrap();
+                let bit = 1 << target;
+                for i in 0..a.len() {
+                    if i & bit == 0 {
+                        let (x, y) = (a[i], a[i | bit]);
+                        a[i] = m[0][0] * x + m[0][1] * y;
+                        a[i | bit] = m[1][0] * x + m[1][1] * y;
+                    }
+                }
+            }
+            Op::Cx { control, target } => {
+                for i in 0..a.len() {
+                    if i >> control & 1 == 1 && i >> target & 1 == 0 {
+                        a.swap(i, i | 1 << target);
+                    }
+                }
+            }
+            Op::Cz { a: p, b: q } => {
+                for (i, x) in a.iter_mut().enumerate() {
+                    if i >> p & 1 == 1 && i >> q & 1 == 1 {
+                        *x = -*x;
+                    }
+                }
+            }
+            Op::Swap { a: p, b: q } => {
+                for i in 0..a.len() {
+                    if i >> p & 1 == 1 && i >> q & 1 == 0 {
+                        a.swap(i, i ^ (1 << p) ^ (1 << q));
+                    }
+                }
+            }
+            Op::Mcp { ref qubits, lambda } => {
+                let phase = Complex64::from_polar(1.0, lambda.value().unwrap());
+                let mask = qubits.iter().fold(0, |m, &q| m | 1 << q);
+                for (i, x) in a.iter_mut().enumerate() {
+                    if i & mask == mask {
+                        *x *= phase;
+                    }
+                }
+            }
+            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => unreachable!(),
+        }
+    }
+    a
+}
+
+fn max_deviation(a: &[Complex64], b: &[Complex64]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).norm())
+        .fold(0.0, f64::max)
+}
+
+fn op(n: usize) -> impl Strategy<Value = Op> {
+    let angle = (-7.0f64..7.0).prop_map(Angle::Value);
+    let gate = prop_oneof![
+        Just(Gate::X),
+        Just(Gate::Y),
+        Just(Gate::Z),
+        Just(Gate::H),
+        Just(Gate::S),
+        Just(Gate::Tdg),
+        angle.clone().prop_map(Gate::Rx),
+        angle.clone().prop_map(Gate::Ry),
+        angle.clone().prop_map(Gate::Rz),
+        angle.prop_map(Gate::Phase),
+    ];
+    let single = (gate, 0..n).prop_map(|(gate, target)| Op::Gate { gate, target });
+    let pair = (0..n, 0..n, -7.0f64..7.0)
+        .prop_filter("distinct", |(a, b, _)| a != b)
+        .prop_flat_map(|(a, b, l)| {
+            prop_oneof![
+                Just(Op::Cx {
+                    control: a,
+                    target: b
+                }),
+                Just(Op::Cz { a, b }),
+                Just(Op::Swap { a, b }),
+                Just(Op::Mcp {
+                    qubits: vec![a, b],
+                    lambda: Angle::Value(l)
+                }),
+            ]
+        });
+    let multi = (
+        prop::sample::subsequence((0..n).collect::<Vec<_>>(), 1..=n),
+        prop_oneof![Just(std::f64::consts::PI), -7.0f64..7.0],
+    )
+        .prop_map(|(qubits, l)| Op::Mcp {
+            qubits,
+            lambda: Angle::Value(l),
+        });
+    prop_oneof![5 => single, 4 => pair, 1 => multi]
+}
+
+/// 2 to `max_n` qubits; 15 lets the highest qubit exceed the 2^12-amplitude block.
+fn circuit(max_n: usize, max_ops: usize) -> impl Strategy<Value = Circuit> {
+    (2usize..=max_n).prop_flat_map(move |n| {
+        prop::collection::vec(op(n), 0..max_ops).prop_map(move |ops| {
+            let mut c = Circuit::new(n, 0);
+            for op in ops {
+                c.push(op).unwrap();
+            }
+            c
+        })
+    })
+}
+
+const FORCED_PARALLEL: SimOptions = SimOptions {
+    fuse: true,
+    parallel_min_qubits: 0,
+};
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(160))]
+
+    #[test]
+    fn every_execution_mode_matches_the_reference(c in circuit(15, 40)) {
+        let want = reference(&c);
+        for options in [SimOptions::PLAIN, SimOptions::default(), FORCED_PARALLEL] {
+            let got = StateVector::from_circuit_with(&c, options).unwrap();
+            let d = max_deviation(got.amplitudes(), &want);
+            prop_assert!(d < 1e-12, "{options:?}: deviation {d:e}");
+        }
+    }
+}
+
+#[test]
+fn unfused_sequential_kernels_reproduce_the_reference_exactly() {
+    // Same arithmetic per amplitude, so not even rounding differs (no fusion).
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    for _ in 0..64 {
+        let c = circuit(10, 40).new_tree(&mut runner).unwrap().current();
+        let got = StateVector::from_circuit_with(&c, SimOptions::PLAIN).unwrap();
+        let want = reference(&c);
+        // Mcp via from_polar(π) vs exact negation is the one intended difference.
+        assert!(max_deviation(got.amplitudes(), &want) < 1e-15);
+    }
+}
+
+#[test]
+fn parallel_results_do_not_depend_on_the_thread_count() {
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    for _ in 0..8 {
+        let mut c = circuit(16, 120).new_tree(&mut runner).unwrap().current();
+        if c.num_qubits() < 12 {
+            c = Circuit::new(16, 0);
+            for q in 0..16 {
+                c.h(q).unwrap().rz(0.1 * q as f64, q).unwrap();
+            }
+            for q in 0..15 {
+                c.cx(q, q + 1).unwrap().cp(0.3, 15 - q, q).unwrap();
+            }
+        }
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| StateVector::from_circuit_with(&c, FORCED_PARALLEL).unwrap())
+        };
+        // Bitwise equality, not a tolerance.
+        assert_eq!(run(1), run(4));
+        assert_eq!(
+            run(1),
+            StateVector::from_circuit_with(
+                &c,
+                SimOptions {
+                    fuse: true,
+                    parallel_min_qubits: usize::MAX
+                }
+            )
+            .unwrap()
+        );
+    }
+}
+
+#[test]
+fn fusion_respects_measurements_and_resets() {
+    // Gates before and after a mid-circuit measurement on the same qubit must not fuse across it.
+    let mut c = Circuit::new(2, 3);
+    c.h(0).unwrap().t(0).unwrap().measure(0, 0).unwrap();
+    c.h(0)
+        .unwrap()
+        .x(1)
+        .unwrap()
+        .cx(0, 1)
+        .unwrap()
+        .measure(1, 1)
+        .unwrap();
+    c.reset(0)
+        .unwrap()
+        .ry(1.1, 0)
+        .unwrap()
+        .measure(0, 2)
+        .unwrap();
+    for seed in 0..200 {
+        let shot = |options| {
+            StateVectorBackend::default()
+                .with_options(options)
+                .run_shot(&c, &mut SeededRng::new(seed))
+                .unwrap()
+        };
+        assert_eq!(
+            shot(SimOptions::PLAIN),
+            shot(SimOptions::default()),
+            "seed {seed}"
+        );
+    }
+}
