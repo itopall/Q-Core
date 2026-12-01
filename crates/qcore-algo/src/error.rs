@@ -21,6 +21,16 @@ pub enum AlgoError {
     DuplicateMarkedState {
         state: u64,
     },
+    /// MaxCut needs at least one edge.
+    NoEdges,
+    /// An edge endpoint is out of range, or the edge is a self-loop.
+    InvalidEdge {
+        i: usize,
+        j: usize,
+    },
+    NonFiniteWeight,
+    /// QAOA needs at least one layer.
+    ZeroReps,
     Ir(IrError),
 }
 
@@ -40,6 +50,12 @@ impl fmt::Display for AlgoError {
             AlgoError::DuplicateMarkedState { state } => {
                 write!(f, "marked state {state:#b} listed twice")
             }
+            AlgoError::NoEdges => write!(f, "MaxCut needs at least one edge"),
+            AlgoError::InvalidEdge { i, j } => {
+                write!(f, "edge ({i}, {j}) is out of range or a self-loop")
+            }
+            AlgoError::NonFiniteWeight => write!(f, "edge weight must be finite"),
+            AlgoError::ZeroReps => write!(f, "QAOA needs at least one layer"),
             AlgoError::Ir(e) => write!(f, "{e}"),
         }
     }

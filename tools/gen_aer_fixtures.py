@@ -1,8 +1,12 @@
-"""Generate Qiskit Aer reference state vectors for Q-Core's M1 tests.
+"""Generate Qiskit Aer reference data for Q-Core's tests.
 
-Each case is built with Qiskit (QFT and the Grover operator come from Qiskit's
-own library, so they are independent of Q-Core's constructions), simulated with
-AerSimulator(method="statevector"), and written to fixtures/aer/m1_statevectors.json.
+Each case is built with Qiskit (QFT, the Grover operator and the QAOA ansatz come
+from Qiskit's own library, so they are independent of Q-Core's constructions),
+simulated with AerSimulator(method="statevector"), and written to:
+
+- fixtures/aer/m1_statevectors.json — M1 algorithm state vectors;
+- fixtures/aer/m2_variational.json  — QAOA state vectors and cut expectations,
+  plus Pauli expectation values from qiskit.quantum_info.Statevector.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -16,10 +20,20 @@ import pathlib
 import qiskit
 import qiskit_aer
 from qiskit import QuantumCircuit, transpile
-from qiskit.circuit.library import QFTGate, grover_operator
+from qiskit.circuit.library import QFTGate, grover_operator, qaoa_ansatz
+from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit_aer import AerSimulator
 
-OUT = pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "aer" / "m1_statevectors.json"
+FIXTURES = pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "aer"
+OUT = FIXTURES / "m1_statevectors.json"
+OUT_M2 = FIXTURES / "m2_variational.json"
+
+GENERATOR = {
+    "script": "tools/gen_aer_fixtures.py",
+    "qiskit": qiskit.__version__,
+    "qiskit_aer": qiskit_aer.__version__,
+    "method": "AerSimulator(method='statevector'), transpile optimization_level=0",
+}
 
 
 def ghz(n):
@@ -125,17 +139,113 @@ def main():
             }
         )
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "generator": {
-            "script": "tools/gen_aer_fixtures.py",
-            "qiskit": qiskit.__version__,
-            "qiskit_aer": qiskit_aer.__version__,
-            "method": "AerSimulator(method='statevector'), transpile optimization_level=0",
-        },
-        "cases": cases,
-    }
-    OUT.write_text(json.dumps(payload, indent=1) + "\n")
+    OUT.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} cases to {OUT}")
+    write_m2()
+
+
+# ---------------------------------------------------------------- M2: variational
+
+# (name, n, edges [(i, j, w)], reps, params [γ_0..γ_{p-1}, β_0..β_{p-1}])
+QAOA_CASES = [
+    ("qaoa_ring4_p1", 4, [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)], 1, [0.6, 0.35]),
+    (
+        "qaoa_weighted5_p2",
+        5,
+        [(0, 1, 1.0), (1, 2, 0.5), (2, 3, 2.0), (3, 4, 1.5), (4, 0, 0.7), (0, 2, 1.2)],
+        2,
+        [0.4, 0.9, 0.3, 0.15],
+    ),
+]
+
+
+def zz_label(n, i, j):
+    return "".join("Z" if q in (i, j) else "I" for q in reversed(range(n)))
+
+
+def qaoa_state(n, edges, reps, params):
+    """Qiskit's qaoa_ansatz with cost H_C = Σ (−w/2) Z_i Z_j, bound by parameter name."""
+    cost = SparsePauliOp([zz_label(n, i, j) for i, j, _ in edges], [-w / 2 for _, _, w in edges])
+    ansatz = qaoa_ansatz(cost, reps=reps)
+    values = {}
+    for p in ansatz.parameters:
+        layer = int(p.name.split("[")[1].rstrip("]"))
+        values[p] = params[layer] if p.name.startswith("γ") else params[reps + layer]
+    return statevector(ansatz.assign_parameters(values))
+
+
+def cut_observable(n, edges):
+    labels = ["I" * n] + [zz_label(n, i, j) for i, j, _ in edges]
+    coeffs = [sum(w / 2 for _, _, w in edges)] + [-w / 2 for _, _, w in edges]
+    return SparsePauliOp(labels, coeffs)
+
+
+def mixed5():
+    """A 5-qubit state with non-trivial X, Y and Z correlations.
+
+    Q-Core's test builds the same gate sequence; keep the two in sync.
+    """
+    qc = QuantumCircuit(5)
+    for q in range(5):
+        qc.ry(0.3 + 0.4 * q, q)
+        qc.rx(0.2 + 0.25 * q, q)
+    for q in range(4):
+        qc.cx(q, q + 1)
+    qc.rz(0.5, 2)
+    qc.s(1)
+    qc.t(3)
+    qc.cx(4, 0)
+    qc.h(2)
+    qc.ry(0.9, 4)
+    return qc
+
+
+# Chosen so every expectation is far from 0 (a "returns 0" bug cannot pass) and
+# most labels are asymmetric (a reversed qubit order cannot pass).
+PAULI_LABELS = [
+    "IIZII", "IIZZI", "IXIII", "XIIIX", "YIIIY", "IYIII", "YXZIY", "ZYIIX", "XYIIZ", "YYYYY",
+]
+# Weighted sum of the labels above, to check coefficients and summation.
+SUM_COEFFS = [0.5, -1.25, 2.0, 0.75, -0.3, 1.1, -2.2, 0.4, 1.7, -0.9]
+
+
+def write_m2():
+    qaoa = []
+    for name, n, edges, reps, params in QAOA_CASES:
+        sv = qaoa_state(n, edges, reps, params)
+        cut = Statevector(sv).expectation_value(cut_observable(n, edges))
+        qaoa.append(
+            {
+                "name": name,
+                "num_qubits": n,
+                "edges": [[i, j, w] for i, j, w in edges],
+                "reps": reps,
+                "params": params,
+                "compare": "global_phase",
+                "amplitudes": [[float(a.real), float(a.imag)] for a in sv],
+                "cut_expectation": float(cut.real),
+            }
+        )
+
+    state = Statevector(statevector(mixed5()))
+    pauli = [
+        {"label": label, "expectation": float(state.expectation_value(SparsePauliOp(label)).real)}
+        for label in PAULI_LABELS
+    ]
+    weighted = state.expectation_value(SparsePauliOp(PAULI_LABELS, SUM_COEFFS))
+
+    payload = {
+        "generator": GENERATOR,
+        "qaoa": qaoa,
+        "pauli_state": "mixed5",
+        "pauli": pauli,
+        "weighted_sum": {
+            "terms": [[label, c] for label, c in zip(PAULI_LABELS, SUM_COEFFS)],
+            "expectation": float(weighted.real),
+        },
+    }
+    OUT_M2.write_text(json.dumps(payload, indent=1) + "\n")
+    print(f"wrote {len(qaoa)} QAOA cases and {len(pauli)} Pauli expectations to {OUT_M2}")
 
 
 if __name__ == "__main__":
