@@ -1,7 +1,8 @@
 //! Dense state-vector simulation.
 
+use crate::fusion::{expand, is_diagonal, mul4, two_qubit_matrix};
 use crate::gates::{self, Mat2};
-use crate::kernels;
+use crate::kernels::{self, Mat4};
 use crate::rng::{RandomSource, SeededRng};
 use crate::SimError;
 use num_complex::Complex64;
@@ -13,25 +14,187 @@ use qcore_ir::{Circuit, Observable, Op, Qubit};
 pub struct SimOptions {
     /// Merge consecutive single-qubit gates on the same qubit into one matrix.
     pub fuse: bool,
+    /// With `fuse`, also merge two-qubit gates and the gates around them on the same
+    /// pair of qubits into one 4×4 matrix (one pass over the state instead of several).
+    pub fuse_two_qubit: bool,
     /// Use `rayon` kernels for registers of at least this many qubits.
     pub parallel_min_qubits: usize,
+    /// Use the AVX2 build of the arithmetic loops when the CPU has it. Results are
+    /// bit-identical either way (no FMA); this only changes speed.
+    pub simd: bool,
 }
 
 impl SimOptions {
-    /// No fusion, single-threaded: the most literal execution of the gate list.
+    /// No fusion, single-threaded, scalar: the most literal execution of the gate list.
     pub const PLAIN: SimOptions = SimOptions {
         fuse: false,
+        fuse_two_qubit: false,
         parallel_min_qubits: usize::MAX,
+        simd: false,
     };
 }
 
 impl Default for SimOptions {
-    /// Fusion on; parallel from 16 qubits. Measured on a 20-thread laptop CPU: at 14–15
-    /// qubits thread overhead outweighs the work, from 16 on the parallel path wins.
+    /// All fusion on, SIMD on; parallel from 16 qubits. Measured on a 20-thread laptop
+    /// CPU: at 14–15 qubits thread overhead outweighs the work, from 16 on threads win.
     fn default() -> Self {
         SimOptions {
             fuse: true,
+            fuse_two_qubit: true,
             parallel_min_qubits: 16,
+            simd: true,
+        }
+    }
+}
+
+/// `p` followed by `m` (either may be absent).
+fn compose(m: Mat2, p: Option<Mat2>) -> Mat2 {
+    match p {
+        Some(p) => mat_mul(&m, &p),
+        None => m,
+    }
+}
+
+/// A pending block on qubits `low < high`: `post · first · pre`, plus any further
+/// two-qubit gates on the same pair. `m` always holds the full product.
+struct Block {
+    low: Qubit,
+    high: Qubit,
+    m: Mat4,
+    /// Single-qubit matrices that were pending on (low, high) when the block opened.
+    pre: [Option<Mat2>; 2],
+    /// The two-qubit gate that opened the block.
+    first: Op,
+    /// Single-qubit gates absorbed afterwards, on (low, high).
+    post: [Option<Mat2>; 2],
+    two_qubit_gates: usize,
+}
+
+/// Pending fused work: single-qubit matrices and two-qubit blocks on disjoint qubits.
+///
+/// Cost rule: the dense 4×4 kernel runs only for blocks holding at least two
+/// two-qubit gates. A block with one is replayed (pre, native kernel) and its `post`
+/// matrices go back to the single-qubit queue, so a cheap gate such as `cp` (which
+/// touches a quarter of the state) is never replaced by a dense pass.
+struct Fuser {
+    two_qubit: bool,
+    single: Vec<Option<Mat2>>,
+    blocks: Vec<Option<Block>>,
+    owner: Vec<Option<usize>>,
+}
+
+impl Fuser {
+    fn new(num_qubits: usize, two_qubit: bool) -> Self {
+        Fuser {
+            two_qubit,
+            single: vec![None; num_qubits],
+            blocks: Vec::new(),
+            owner: vec![None; num_qubits],
+        }
+    }
+
+    fn block_mut(&mut self, id: usize) -> &mut Block {
+        self.blocks[id]
+            .as_mut()
+            .expect("owner points at a live block")
+    }
+
+    /// Absorbs `op` if it can be fused; returns `false` when the caller must run it.
+    fn absorb(&mut self, sv: &mut StateVector, op: &Op) -> Result<bool, SimError> {
+        if let Op::Gate { gate, target } = *op {
+            let g = gates::matrix(gate)?;
+            match self.owner[target] {
+                Some(id) => {
+                    let block = self.block_mut(id);
+                    let on_high = target == block.high;
+                    block.m = mul4(&expand(&g, on_high), &block.m);
+                    let slot = &mut block.post[usize::from(on_high)];
+                    *slot = Some(compose(g, *slot));
+                }
+                None => self.single[target] = Some(compose(g, self.single[target])),
+            }
+            return Ok(true);
+        }
+        if !self.two_qubit {
+            return Ok(false);
+        }
+        let qubits = op.qubits();
+        let [a, b] = qubits[..] else {
+            return Ok(false);
+        };
+        let (low, high) = (a.min(b), a.max(b));
+        let Some(u) = two_qubit_matrix(op, low, high) else {
+            return Ok(false);
+        };
+        if let (Some(x), Some(y)) = (self.owner[low], self.owner[high]) {
+            if x == y {
+                let block = self.block_mut(x);
+                block.m = mul4(&u, &block.m);
+                block.two_qubit_gates += 1;
+                return Ok(true);
+            }
+        }
+        self.flush_block_of(sv, low);
+        self.flush_block_of(sv, high);
+        let pre = [self.single[low].take(), self.single[high].take()];
+        let mut m = u;
+        for (p, on_high) in pre.iter().zip([false, true]) {
+            if let Some(p) = p {
+                m = mul4(&m, &expand(p, on_high));
+            }
+        }
+        self.blocks.push(Some(Block {
+            low,
+            high,
+            m,
+            pre,
+            first: op.clone(),
+            post: [None, None],
+            two_qubit_gates: 1,
+        }));
+        let id = self.blocks.len() - 1;
+        self.owner[low] = Some(id);
+        self.owner[high] = Some(id);
+        Ok(true)
+    }
+
+    /// Applies the block holding `q`, if any. A single-gate block leaves its `post`
+    /// matrices queued as pending single-qubit work.
+    fn flush_block_of(&mut self, sv: &mut StateVector, q: Qubit) {
+        let Some(id) = self.owner[q] else {
+            return;
+        };
+        let block = self.blocks[id]
+            .take()
+            .expect("owner points at a live block");
+        self.owner[block.low] = None;
+        self.owner[block.high] = None;
+        if block.two_qubit_gates >= 2 {
+            sv.apply_dense_block(&block.m, block.low, block.high);
+            return;
+        }
+        for (p, q) in block.pre.iter().zip([block.low, block.high]) {
+            if let Some(p) = p {
+                sv.apply_1q(p, q);
+            }
+        }
+        sv.apply_unitary(&block.first)
+            .expect("a block opens with a numeric two-qubit gate");
+        self.single[block.low] = block.post[0];
+        self.single[block.high] = block.post[1];
+    }
+
+    /// Applies everything pending on `q`.
+    fn flush_qubit(&mut self, sv: &mut StateVector, q: Qubit) {
+        self.flush_block_of(sv, q);
+        if let Some(m) = self.single[q].take() {
+            sv.apply_1q(&m, q);
+        }
+    }
+
+    fn flush_all(&mut self, sv: &mut StateVector) {
+        for q in 0..self.owner.len() {
+            self.flush_qubit(sv, q);
         }
     }
 }
@@ -123,8 +286,11 @@ impl StateVector {
         Ok(sv)
     }
 
-    fn parallel(&self) -> bool {
-        self.num_qubits >= self.options.parallel_min_qubits
+    fn exec(&self) -> kernels::Exec {
+        kernels::Exec::new(
+            self.num_qubits >= self.options.parallel_min_qubits,
+            self.options.simd,
+        )
     }
 
     /// Exact `⟨ψ|O|ψ⟩` for a Hermitian observable on the same number of qubits.
@@ -175,30 +341,23 @@ impl StateVector {
     }
 
     pub fn apply_1q(&mut self, m: &Mat2, q: Qubit) {
-        let parallel = self.parallel();
-        kernels::apply_1q(&mut self.amps, m, q, parallel);
+        let e = self.exec();
+        kernels::apply_1q(&mut self.amps, m, q, e);
     }
 
     pub fn apply_cx(&mut self, control: Qubit, target: Qubit) {
-        let parallel = self.parallel();
-        kernels::apply_cx(&mut self.amps, control, target, parallel);
+        let e = self.exec();
+        kernels::apply_cx(&mut self.amps, control, target, e);
     }
 
     pub fn apply_cz(&mut self, a: Qubit, b: Qubit) {
-        let parallel = self.parallel();
-        kernels::apply_cphase(
-            &mut self.amps,
-            a,
-            b,
-            Complex64::new(-1.0, 0.0),
-            true,
-            parallel,
-        );
+        let e = self.exec();
+        kernels::apply_cphase(&mut self.amps, a, b, Complex64::new(-1.0, 0.0), true, e);
     }
 
     pub fn apply_swap(&mut self, a: Qubit, b: Qubit) {
-        let parallel = self.parallel();
-        kernels::apply_swap(&mut self.amps, a, b, parallel);
+        let e = self.exec();
+        kernels::apply_swap(&mut self.amps, a, b, e);
     }
 
     /// Multiplies every amplitude whose `qubits` are all 1 by `e^{iλ}`.
@@ -210,17 +369,17 @@ impl StateVector {
         } else {
             Complex64::from_polar(1.0, lambda)
         };
-        let parallel = self.parallel();
+        let e = self.exec();
         match *qubits {
             [q] => {
                 let one = Complex64::new(1.0, 0.0);
                 let zero = Complex64::new(0.0, 0.0);
-                kernels::apply_1q(&mut self.amps, &[[one, zero], [zero, phase]], q, parallel);
+                kernels::apply_1q(&mut self.amps, &[[one, zero], [zero, phase]], q, e);
             }
-            [a, b] => kernels::apply_cphase(&mut self.amps, a, b, phase, exact_z, parallel),
+            [a, b] => kernels::apply_cphase(&mut self.amps, a, b, phase, exact_z, e),
             _ => {
                 let mask = qubits.iter().fold(0usize, |m, &q| m | (1usize << q));
-                kernels::apply_masked_phase(&mut self.amps, mask, phase, exact_z, parallel);
+                kernels::apply_masked_phase(&mut self.amps, mask, phase, exact_z, e);
             }
         }
     }
@@ -283,8 +442,9 @@ impl StateVector {
 
     /// Runs every op of a bound `circuit` on this state, writing measurements into `clbits`.
     ///
-    /// With fusion on, single-qubit gates wait in a per-qubit matrix until another op
-    /// touches that qubit (or the circuit ends); ops on other qubits commute with them.
+    /// With fusion on, single-qubit gates (and, with `fuse_two_qubit`, two-qubit blocks)
+    /// wait until another op touches their qubits or the circuit ends. Pending work on
+    /// disjoint qubits commutes, so the order of flushing does not matter.
     pub(crate) fn run_ops(
         &mut self,
         circuit: &Circuit,
@@ -292,20 +452,17 @@ impl StateVector {
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
         check_bound(circuit)?;
-        let fuse = self.options.fuse;
-        let mut pending: Vec<Option<Mat2>> = vec![None; if fuse { self.num_qubits } else { 0 }];
+        let mut fuser = self
+            .options
+            .fuse
+            .then(|| Fuser::new(self.num_qubits, self.options.fuse_two_qubit));
         for op in circuit.ops() {
-            if let (true, Op::Gate { gate, target }) = (fuse, op) {
-                let m = gates::matrix(*gate)?;
-                pending[*target] = Some(match pending[*target] {
-                    Some(p) => mat_mul(&m, &p),
-                    None => m,
-                });
-                continue;
-            }
-            for q in op.qubits() {
-                if let Some(m) = pending.get_mut(q).and_then(Option::take) {
-                    self.apply_1q(&m, q);
+            if let Some(f) = fuser.as_mut() {
+                if f.absorb(self, op)? {
+                    continue;
+                }
+                for q in op.qubits() {
+                    f.flush_qubit(self, q);
                 }
             }
             match *op {
@@ -314,12 +471,21 @@ impl StateVector {
                 _ => self.apply_unitary(op)?,
             }
         }
-        for (q, m) in pending.into_iter().enumerate() {
-            if let Some(m) = m {
-                self.apply_1q(&m, q);
-            }
+        if let Some(f) = fuser.as_mut() {
+            f.flush_all(self);
         }
         Ok(())
+    }
+
+    /// Applies a fused 4×4 block in one pass (diagonal blocks use the cheaper kernel).
+    fn apply_dense_block(&mut self, m: &Mat4, low: Qubit, high: Qubit) {
+        let e = self.exec();
+        if is_diagonal(m) {
+            let d = [m[0][0], m[1][1], m[2][2], m[3][3]];
+            kernels::apply_2q_diag(&mut self.amps, d, low, high, e);
+        } else {
+            kernels::apply_2q(&mut self.amps, m, low, high, e);
+        }
     }
 }
 

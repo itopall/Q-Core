@@ -126,7 +126,23 @@ fn circuit(max_n: usize, max_ops: usize) -> impl Strategy<Value = Circuit> {
 
 const FORCED_PARALLEL: SimOptions = SimOptions {
     fuse: true,
+    fuse_two_qubit: true,
     parallel_min_qubits: 0,
+    simd: true,
+};
+
+const SINGLE_QUBIT_FUSION: SimOptions = SimOptions {
+    fuse: true,
+    fuse_two_qubit: false,
+    parallel_min_qubits: usize::MAX,
+    simd: true,
+};
+
+const SEQUENTIAL_FULL_FUSION: SimOptions = SimOptions {
+    fuse: true,
+    fuse_two_qubit: true,
+    parallel_min_qubits: usize::MAX,
+    simd: true,
 };
 
 proptest! {
@@ -135,7 +151,13 @@ proptest! {
     #[test]
     fn every_execution_mode_matches_the_reference(c in circuit(15, 40)) {
         let want = reference(&c);
-        for options in [SimOptions::PLAIN, SimOptions::default(), FORCED_PARALLEL] {
+        for options in [
+            SimOptions::PLAIN,
+            SINGLE_QUBIT_FUSION,
+            SEQUENTIAL_FULL_FUSION,
+            SimOptions::default(),
+            FORCED_PARALLEL,
+        ] {
             let got = StateVector::from_circuit_with(&c, options).unwrap();
             let d = max_deviation(got.amplitudes(), &want);
             prop_assert!(d < 1e-12, "{options:?}: deviation {d:e}");
@@ -181,14 +203,7 @@ fn parallel_results_do_not_depend_on_the_thread_count() {
         assert_eq!(run(1), run(4));
         assert_eq!(
             run(1),
-            StateVector::from_circuit_with(
-                &c,
-                SimOptions {
-                    fuse: true,
-                    parallel_min_qubits: usize::MAX
-                }
-            )
-            .unwrap()
+            StateVector::from_circuit_with(&c, SEQUENTIAL_FULL_FUSION).unwrap()
         );
     }
 }
@@ -224,5 +239,32 @@ fn fusion_respects_measurements_and_resets() {
             shot(SimOptions::default()),
             "seed {seed}"
         );
+    }
+}
+
+#[test]
+fn simd_and_scalar_builds_are_bitwise_identical() {
+    // No FMA: the AVX2 loops must round exactly like the scalar ones, on every CPU.
+    // (On a CPU without AVX2 both runs take the scalar path and the test is trivial.)
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    for _ in 0..48 {
+        let c = circuit(15, 80).new_tree(&mut runner).unwrap().current();
+        for base in [
+            SimOptions::PLAIN,
+            SINGLE_QUBIT_FUSION,
+            SEQUENTIAL_FULL_FUSION,
+            FORCED_PARALLEL,
+        ] {
+            let with = SimOptions { simd: true, ..base };
+            let without = SimOptions {
+                simd: false,
+                ..base
+            };
+            assert_eq!(
+                StateVector::from_circuit_with(&c, with).unwrap(),
+                StateVector::from_circuit_with(&c, without).unwrap(),
+                "{base:?}"
+            );
+        }
     }
 }

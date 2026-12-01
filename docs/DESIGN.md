@@ -23,13 +23,23 @@ First consumer: **algorithms**, because their results are mathematically checkab
 6. **Correctness before speed, then measured speed:** state as `Vec<Complex64>`.
    Kernels (`qcore-sim/src/kernels.rs`) work on aligned block pairs of the op's
    highest qubit, which keeps loops branch-free and lets `rayon` split work
-   without `unsafe`. `SimOptions` controls single-qubit gate fusion (default on)
-   and parallel kernels (default from 16 qubits, the measured crossover). Every amplitude gets the same
-   arithmetic on any thread count, and reductions (probabilities, expectation
-   values) stay sequential, so results never depend on the number of threads.
-   Fusion changes results only by floating-point rounding; a seed therefore
-   reproduces counts exactly for a given Q-Core version and `SimOptions`.
-   `tests/kernel_equivalence.rs` checks all modes against a naive reference.
+   without `unsafe`. `SimOptions` controls, each default on:
+   - single-qubit gate fusion;
+   - two-qubit block fusion (`fusion.rs`): gates on the same pair merge into one
+     4×4 matrix, but the dense kernel runs only for blocks with at least two
+     two-qubit gates — a lone `cp` or `cx` keeps its cheap native kernel (QFT
+     regressed 2× before this rule);
+   - SIMD: the arithmetic loops are compiled a second time with AVX2 and chosen at
+     run time. FMA stays off, so the AVX2 build rounds exactly like the scalar one
+     and results do not depend on the CPU. `unsafe` is limited to calling those
+     `#[target_feature]` functions after the feature check;
+   - parallel kernels from 16 qubits (the measured crossover).
+   Every amplitude gets the same arithmetic on any thread count and either build,
+   and reductions (probabilities, expectation values) stay sequential, so results
+   never depend on threads or CPU features. Fusion changes results only by
+   floating-point rounding; a seed therefore reproduces counts exactly for a given
+   Q-Core version and `SimOptions`. `tests/kernel_equivalence.rs` checks all modes
+   against a naive reference and checks SIMD vs scalar and 1 vs 4 threads bitwise.
 7. **Parameters are indices with a coefficient:** an angle is a number or
    `coeff × params[index]`. A circuit is a reusable template; `bind` returns a
    numeric copy, and simulating an unbound circuit is an error. Names are left to
@@ -60,8 +70,9 @@ expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`
 modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
-exported; the kernels have no SIMD-specific code, no multi-gate fusion and no
-cache blocking across gates (timings in `docs/benchmarks/`).
+exported; fusion stops at two-qubit blocks, there is no cache blocking across
+gates, and SIMD relies on compiler vectorisation of the AVX2 build (no hand-written
+intrinsics, no AVX-512, no FMA by design); timings in `docs/benchmarks/`.
 
 ## Non-goals (for now)
 

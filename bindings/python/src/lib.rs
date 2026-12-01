@@ -235,28 +235,51 @@ fn from_qasm3(text: &str) -> PyResult<PyCircuit> {
         .map_err(value_error)
 }
 
-/// `fuse` merges consecutive single-qubit gates; `parallel` allows multi-threaded
-/// kernels on large registers (thread count via `RAYON_NUM_THREADS`).
-fn sim_options(fuse: bool, parallel: bool) -> SimOptions {
-    SimOptions {
-        fuse,
-        parallel_min_qubits: if parallel {
+/// Execution switches shared by `statevector` and `expectation`.
+///
+/// `fuse` merges consecutive single-qubit gates; with it, `fuse_two_qubit` also merges
+/// gates on the same pair of qubits; `parallel` allows multi-threaded kernels on large
+/// registers (thread count via `RAYON_NUM_THREADS`); `simd` allows the AVX2 build of
+/// the arithmetic loops (results are bit-identical either way).
+#[derive(Clone, Copy)]
+struct Switches {
+    fuse: bool,
+    fuse_two_qubit: bool,
+    parallel: bool,
+    simd: bool,
+}
+
+fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
+    let options = SimOptions {
+        fuse: s.fuse,
+        fuse_two_qubit: s.fuse_two_qubit,
+        parallel_min_qubits: if s.parallel {
             SimOptions::default().parallel_min_qubits
         } else {
             usize::MAX
         },
-    }
-}
-
-fn simulate(circuit: &PyCircuit, fuse: bool, parallel: bool) -> PyResult<StateVector> {
-    StateVector::from_circuit_with(&circuit.inner, sim_options(fuse, parallel)).map_err(value_error)
+        simd: s.simd,
+    };
+    StateVector::from_circuit_with(&circuit.inner, options).map_err(value_error)
 }
 
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
 #[pyfunction]
-#[pyo3(signature = (circuit, fuse = true, parallel = true))]
-fn statevector(circuit: &PyCircuit, fuse: bool, parallel: bool) -> PyResult<Vec<Complex64>> {
-    Ok(simulate(circuit, fuse, parallel)?.amplitudes().to_vec())
+#[pyo3(signature = (circuit, fuse = true, fuse_two_qubit = true, parallel = true, simd = true))]
+fn statevector(
+    circuit: &PyCircuit,
+    fuse: bool,
+    fuse_two_qubit: bool,
+    parallel: bool,
+    simd: bool,
+) -> PyResult<Vec<Complex64>> {
+    let s = Switches {
+        fuse,
+        fuse_two_qubit,
+        parallel,
+        simd,
+    };
+    Ok(simulate(circuit, s)?.amplitudes().to_vec())
 }
 
 /// Samples `shots` runs; keys are bitstrings with the highest clbit first.
@@ -274,17 +297,23 @@ fn observable(terms: &[(String, f64)]) -> PyResult<Observable> {
 
 /// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
 #[pyfunction]
-#[pyo3(signature = (circuit, terms, fuse = true, parallel = true))]
+#[pyo3(signature = (circuit, terms, fuse = true, fuse_two_qubit = true, parallel = true, simd = true))]
 fn expectation(
     circuit: &PyCircuit,
     terms: Vec<(String, f64)>,
     fuse: bool,
+    fuse_two_qubit: bool,
     parallel: bool,
+    simd: bool,
 ) -> PyResult<f64> {
     let obs = observable(&terms)?;
-    simulate(circuit, fuse, parallel)?
-        .expectation(&obs)
-        .map_err(value_error)
+    let s = Switches {
+        fuse,
+        fuse_two_qubit,
+        parallel,
+        simd,
+    };
+    simulate(circuit, s)?.expectation(&obs).map_err(value_error)
 }
 
 /// QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`.
