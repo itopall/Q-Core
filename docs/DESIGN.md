@@ -22,6 +22,15 @@ First consumer: **algorithms**, because their results are mathematically checkab
    interactive session API (`apply`, `measure`, `peek`) later, for games.
 6. **Correctness before speed:** state as `Vec<Complex64>`, gates applied via bit
    masks; parallelism (`rayon`) only after M1.
+7. **Parameters are indices with a coefficient:** an angle is a number or
+   `coeff × params[index]`. A circuit is a reusable template; `bind` returns a
+   numeric copy, and simulating an unbound circuit is an error. Names are left to
+   frontends.
+8. **Observables are real-weighted Pauli sums** with Qiskit label order (rightmost
+   character is qubit 0); expectation values are exact on the state vector.
+9. **Python bindings live outside the Cargo workspace** (`bindings/python`, built
+   with maturin) so `cargo test --workspace` never links libpython. Observables
+   cross the boundary as `(label, coeff)` lists.
 
 ## Milestones
 
@@ -29,12 +38,14 @@ First consumer: **algorithms**, because their results are mathematically checkab
 |---|---|---|---|
 | M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) | Done — #1, PR #2 |
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
-| M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Next |
-| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | — |
+| M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7 |
+| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Next |
 | Later | Session API, Stabilizer backend, noise models | — | — |
 
 Known follow-ups: no CI yet; every shot re-simulates the whole circuit
-(sampling once for terminal-only measurements would make large shot counts cheap).
+(sampling once for terminal-only measurements would make large shot counts cheap);
+expectation values are exact only — no shot-based estimator yet; the Python
+module returns plain lists (no NumPy arrays) and has no type stubs.
 
 ## Non-goals (for now)
 

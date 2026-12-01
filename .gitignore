@@ -3,3 +3,4 @@
 .DS_Store
 /.venv-fixtures
 __pycache__/
+/bindings/python/target

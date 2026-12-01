@@ -16,10 +16,11 @@ quantum advantage.
 
 | Path | Role |
 |---|---|
-| `crates/qcore-ir` | Circuit IR — the contract every frontend compiles to |
-| `crates/qcore-sim` | `Backend` trait, `StateVector`, gate matrices, `SeededRng` |
-| `crates/qcore-rt` | `run` / `run_on` → `Counts` |
-| `crates/qcore-algo` | Reference algorithms; `tests/aer_fixtures.rs` cross-checks Aer |
+| `crates/qcore-ir` | Circuit IR — the contract every frontend compiles to; `Angle`, `Observable` |
+| `crates/qcore-sim` | `Backend` trait, `StateVector`, gate matrices, `SeededRng`, expectation |
+| `crates/qcore-rt` | `run` / `run_on` → `Counts`; `expectation` |
+| `crates/qcore-algo` | Reference algorithms; `tests/aer_*.rs` cross-check Aer |
+| `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`
@@ -49,6 +50,14 @@ quantum advantage.
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+```
+
+When `bindings/python` or anything it exposes changes, also run (setup in `README.md`):
+
+```bash
+PYO3_PYTHON=$PWD/.venv-fixtures/bin/python cargo clippy --manifest-path bindings/python/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path bindings/python/Cargo.toml --check
+.venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v   # after maturin develop
 ```
 
 There is no CI yet: these local runs are the only check, so report them in the PR.

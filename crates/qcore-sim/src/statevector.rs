@@ -4,7 +4,25 @@ use crate::gates::{self, Mat2};
 use crate::rng::RandomSource;
 use crate::SimError;
 use num_complex::Complex64;
-use qcore_ir::{Circuit, Op, Qubit};
+use qcore_ir::{Circuit, Observable, Op, Qubit};
+
+/// `i^k` for `k = 0..3`.
+fn i_pow(k: u32) -> Complex64 {
+    match k % 4 {
+        0 => Complex64::new(1.0, 0.0),
+        1 => Complex64::new(0.0, 1.0),
+        2 => Complex64::new(-1.0, 0.0),
+        _ => Complex64::new(0.0, -1.0),
+    }
+}
+
+/// Errors unless every angle of `circuit` is a number.
+pub(crate) fn check_bound(circuit: &Circuit) -> Result<(), SimError> {
+    match circuit.num_params() {
+        0 => Ok(()),
+        count => Err(SimError::UnboundParameters { count }),
+    }
+}
 
 /// Amplitudes of an n-qubit pure state; qubit `q` is bit `q` of the index.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,16 +48,46 @@ impl StateVector {
         Ok(Self { num_qubits, amps })
     }
 
-    /// Final state of a circuit that holds only unitary operations.
+    /// Final state of a bound circuit that holds only unitary operations.
     pub fn from_circuit(circuit: &Circuit) -> Result<Self, SimError> {
         if circuit.has_non_unitary() {
             return Err(SimError::NonUnitaryCircuit);
         }
+        check_bound(circuit)?;
         let mut sv = Self::zero(circuit.num_qubits())?;
         for op in circuit.ops() {
-            sv.apply_unitary(op);
+            sv.apply_unitary(op)?;
         }
         Ok(sv)
+    }
+
+    /// Exact `⟨ψ|O|ψ⟩` for a Hermitian observable on the same number of qubits.
+    ///
+    /// Uses `P|i⟩ = i^{#Y} (−1)^{popcount(i ∧ z)} |i ⊕ x⟩` for each Pauli term.
+    pub fn expectation(&self, observable: &Observable) -> Result<f64, SimError> {
+        if observable.num_qubits() != self.num_qubits {
+            return Err(SimError::ObservableSizeMismatch {
+                state: self.num_qubits,
+                observable: observable.num_qubits(),
+            });
+        }
+        let mut total = 0.0;
+        for (coeff, pauli) in observable.terms() {
+            // Masks fit in usize: the state has at most HARD_MAX_QUBITS qubits.
+            let x = pauli.x_mask() as usize;
+            let z = pauli.z_mask() as usize;
+            let mut acc = Complex64::new(0.0, 0.0);
+            for (i, a) in self.amps.iter().enumerate() {
+                let term = self.amps[i ^ x].conj() * a;
+                if (i & z).count_ones() % 2 == 1 {
+                    acc -= term;
+                } else {
+                    acc += term;
+                }
+            }
+            total += coeff * (i_pow(pauli.num_y()) * acc).re;
+        }
+        Ok(total)
     }
 
     pub fn num_qubits(&self) -> usize {
@@ -112,16 +160,32 @@ impl StateVector {
         }
     }
 
+    /// Pauli X on `q`.
+    pub fn apply_x(&mut self, q: Qubit) {
+        let bit = 1usize << q;
+        for i in 0..self.amps.len() {
+            if i & bit == 0 {
+                self.amps.swap(i, i | bit);
+            }
+        }
+    }
+
     /// Applies a unitary op; measure, reset and barrier are no-ops here.
-    fn apply_unitary(&mut self, op: &Op) {
+    fn apply_unitary(&mut self, op: &Op) -> Result<(), SimError> {
         match *op {
-            Op::Mcp { ref qubits, lambda } => self.apply_mcp(qubits, lambda),
-            Op::Gate { gate, target } => self.apply_1q(&gates::matrix(gate), target),
+            Op::Mcp { ref qubits, lambda } => {
+                let lambda = lambda
+                    .value()
+                    .ok_or(SimError::UnboundParameters { count: 1 })?;
+                self.apply_mcp(qubits, lambda);
+            }
+            Op::Gate { gate, target } => self.apply_1q(&gates::matrix(gate)?, target),
             Op::Cx { control, target } => self.apply_cx(control, target),
             Op::Cz { a, b } => self.apply_cz(a, b),
             Op::Swap { a, b } => self.apply_swap(a, b),
             Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => {}
         }
+        Ok(())
     }
 
     /// Projective Z-basis measurement of `q`; collapses the state and returns the outcome.
@@ -151,24 +215,26 @@ impl StateVector {
     /// Resets `q` to |0⟩ (measure, then flip on outcome 1).
     pub fn reset(&mut self, q: Qubit, rng: &mut dyn RandomSource) {
         if self.measure(q, rng) {
-            self.apply_1q(&gates::matrix(qcore_ir::Gate::X), q);
+            self.apply_x(q);
         }
     }
 
-    /// Runs every op of `circuit` on this state, writing measurements into `clbits`.
+    /// Runs every op of a bound `circuit` on this state, writing measurements into `clbits`.
     pub(crate) fn run_ops(
         &mut self,
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
-    ) {
+    ) -> Result<(), SimError> {
+        check_bound(circuit)?;
         for op in circuit.ops() {
             match *op {
                 Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
                 Op::Reset { qubit } => self.reset(qubit, rng),
-                _ => self.apply_unitary(op),
+                _ => self.apply_unitary(op)?,
             }
         }
+        Ok(())
     }
 }
 
@@ -177,7 +243,7 @@ mod tests {
     use super::*;
     use crate::rng::SeededRng;
     use proptest::prelude::*;
-    use qcore_ir::Gate;
+    use qcore_ir::{Angle, Gate};
     use std::f64::consts::FRAC_1_SQRT_2;
 
     fn assert_amps(sv: &StateVector, expected: &[(f64, f64)]) {
@@ -291,14 +357,14 @@ mod tests {
     #[test]
     fn reset_returns_to_zero() {
         let mut sv = StateVector::zero(1).unwrap();
-        sv.apply_1q(&gates::matrix(Gate::H), 0);
+        sv.apply_1q(&gates::matrix(Gate::H).unwrap(), 0);
         sv.reset(0, &mut SeededRng::new(9));
         assert!((sv.probabilities()[0] - 1.0).abs() < 1e-12);
     }
 
     fn arb_op(n: usize) -> impl Strategy<Value = Op> {
         let q = 0..n;
-        let angle = -10.0f64..10.0;
+        let angle = (-10.0f64..10.0).prop_map(Angle::Value);
         let gate = prop_oneof![
             Just(Gate::X),
             Just(Gate::Y),
@@ -318,7 +384,10 @@ mod tests {
             prop::sample::subsequence((0..n).collect::<Vec<_>>(), 1..=n),
             -10.0f64..10.0,
         )
-            .prop_map(|(qubits, lambda)| Op::Mcp { qubits, lambda });
+            .prop_map(|(qubits, lambda)| Op::Mcp {
+                qubits,
+                lambda: Angle::Value(lambda),
+            });
         let pair = (q.clone(), q)
             .prop_filter("distinct qubits", |(a, b)| a != b)
             .prop_flat_map(|(a, b)| {
@@ -378,5 +447,91 @@ mod tests {
             let sv = StateVector::from_circuit(&c).unwrap();
             prop_assert!((sv.norm_sqr() - 1.0).abs() < 1e-10);
         }
+
+        #[test]
+        fn single_pauli_expectations_lie_in_unit_interval(
+            c in arb_circuit(),
+            label_seed in any::<u64>(),
+        ) {
+            let sv = StateVector::from_circuit(&c).unwrap();
+            let label: String = (0..c.num_qubits())
+                .map(|q| ['I', 'X', 'Y', 'Z'][(label_seed >> (2 * q) & 3) as usize])
+                .collect();
+            let obs = Observable::from_labels(&[(label.as_str(), 1.0)]).unwrap();
+            let e = sv.expectation(&obs).unwrap();
+            prop_assert!(e.abs() <= 1.0 + 1e-10, "{label}: {e}");
+        }
+    }
+
+    fn expect(c: &Circuit, terms: &[(&str, f64)]) -> f64 {
+        StateVector::from_circuit(c)
+            .unwrap()
+            .expectation(&Observable::from_labels(terms).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn single_qubit_eigenstates() {
+        let mut zero = Circuit::new(1, 0);
+        zero.gate(Gate::I, 0).unwrap();
+        let mut one = Circuit::new(1, 0);
+        one.x(0).unwrap();
+        let mut plus = Circuit::new(1, 0);
+        plus.h(0).unwrap();
+        let mut plus_i = Circuit::new(1, 0);
+        plus_i.h(0).unwrap().s(0).unwrap();
+
+        assert!((expect(&zero, &[("Z", 1.0)]) - 1.0).abs() < 1e-12);
+        assert!((expect(&one, &[("Z", 1.0)]) + 1.0).abs() < 1e-12);
+        assert!((expect(&plus, &[("X", 1.0)]) - 1.0).abs() < 1e-12);
+        assert!(expect(&plus, &[("Z", 1.0)]).abs() < 1e-12);
+        assert!((expect(&plus_i, &[("Y", 1.0)]) - 1.0).abs() < 1e-12);
+        assert!(expect(&plus_i, &[("X", 1.0)]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bell_correlations_and_weighted_sum() {
+        let mut c = Circuit::new(2, 0);
+        c.h(0).unwrap().cx(0, 1).unwrap();
+        assert!((expect(&c, &[("ZZ", 1.0)]) - 1.0).abs() < 1e-12);
+        assert!((expect(&c, &[("XX", 1.0)]) - 1.0).abs() < 1e-12);
+        assert!((expect(&c, &[("YY", 1.0)]) + 1.0).abs() < 1e-12);
+        assert!(expect(&c, &[("ZI", 1.0)]).abs() < 1e-12);
+        // 0.5·I − 0.5·ZZ is the "cut" indicator: 0 on a Bell state.
+        assert!(expect(&c, &[("II", 0.5), ("ZZ", -0.5)]).abs() < 1e-12);
+        // Label order: qubit 0 is rightmost. X on qubit 1 only flips |00⟩ to |10⟩.
+        let mut d = Circuit::new(2, 0);
+        d.x(1).unwrap();
+        assert!((expect(&d, &[("ZI", 1.0)]) + 1.0).abs() < 1e-12);
+        assert!((expect(&d, &[("IZ", 1.0)]) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn expectation_rejects_size_mismatch() {
+        let sv = StateVector::zero(2).unwrap();
+        let obs = Observable::from_labels(&[("Z", 1.0)]).unwrap();
+        assert_eq!(
+            sv.expectation(&obs),
+            Err(SimError::ObservableSizeMismatch {
+                state: 2,
+                observable: 1
+            })
+        );
+    }
+
+    #[test]
+    fn unbound_circuits_are_rejected_and_bound_ones_run() {
+        let mut c = Circuit::new(1, 0);
+        c.rx(Angle::param(0), 0).unwrap();
+        assert_eq!(
+            StateVector::from_circuit(&c),
+            Err(SimError::UnboundParameters { count: 1 })
+        );
+        let bound = c.bind(&[std::f64::consts::PI]).unwrap();
+        assert!((expect(&bound, &[("Z", 1.0)]) + 1.0).abs() < 1e-12);
+        assert_eq!(
+            gates::matrix(Gate::Rz(Angle::param(0))),
+            Err(SimError::UnboundParameters { count: 1 })
+        );
     }
 }

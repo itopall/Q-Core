@@ -2,12 +2,77 @@
 //!
 //! Qubit `q` is bit `q` of a basis-state index (little-endian, Qiskit ordering).
 
+mod pauli;
+
+pub use pauli::{Observable, PauliString};
+
 use std::fmt;
 
 /// Index of a qubit inside a circuit.
 pub type Qubit = usize;
 /// Index of a classical bit inside a circuit.
 pub type Clbit = usize;
+
+/// A rotation angle in radians: a fixed value, or `coeff × params[index]` bound later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Angle {
+    Value(f64),
+    Param { index: usize, coeff: f64 },
+}
+
+impl Angle {
+    /// The parameter `params[index]` with coefficient 1.
+    pub fn param(index: usize) -> Self {
+        Angle::Param { index, coeff: 1.0 }
+    }
+
+    /// This angle multiplied by `k`.
+    pub fn scaled(self, k: f64) -> Self {
+        match self {
+            Angle::Value(v) => Angle::Value(v * k),
+            Angle::Param { index, coeff } => Angle::Param {
+                index,
+                coeff: coeff * k,
+            },
+        }
+    }
+
+    /// The numeric value, or `None` while the angle still depends on a parameter.
+    pub fn value(self) -> Option<f64> {
+        match self {
+            Angle::Value(v) => Some(v),
+            Angle::Param { .. } => None,
+        }
+    }
+
+    fn is_finite(self) -> bool {
+        match self {
+            Angle::Value(v) => v.is_finite(),
+            Angle::Param { coeff, .. } => coeff.is_finite(),
+        }
+    }
+
+    fn param_index(self) -> Option<usize> {
+        match self {
+            Angle::Value(_) => None,
+            Angle::Param { index, .. } => Some(index),
+        }
+    }
+
+    /// Substitutes `params`; the caller has checked the length.
+    fn bind(self, params: &[f64]) -> Angle {
+        match self {
+            Angle::Value(v) => Angle::Value(v),
+            Angle::Param { index, coeff } => Angle::Value(coeff * params[index]),
+        }
+    }
+}
+
+impl From<f64> for Angle {
+    fn from(v: f64) -> Self {
+        Angle::Value(v)
+    }
+}
 
 /// Single-qubit gates. Angles are in radians and follow Qiskit conventions.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,13 +87,33 @@ pub enum Gate {
     T,
     Tdg,
     /// `exp(-i θ X / 2)`
-    Rx(f64),
+    Rx(Angle),
     /// `exp(-i θ Y / 2)`
-    Ry(f64),
+    Ry(Angle),
     /// `exp(-i θ Z / 2)`
-    Rz(f64),
+    Rz(Angle),
     /// `diag(1, e^{iλ})`
-    Phase(f64),
+    Phase(Angle),
+}
+
+impl Gate {
+    /// The angle of a rotation or phase gate.
+    pub fn angle(self) -> Option<Angle> {
+        match self {
+            Gate::Rx(a) | Gate::Ry(a) | Gate::Rz(a) | Gate::Phase(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn with_angle(self, a: Angle) -> Gate {
+        match self {
+            Gate::Rx(_) => Gate::Rx(a),
+            Gate::Ry(_) => Gate::Ry(a),
+            Gate::Rz(_) => Gate::Rz(a),
+            Gate::Phase(_) => Gate::Phase(a),
+            other => other,
+        }
+    }
 }
 
 /// One instruction of a circuit.
@@ -54,7 +139,7 @@ pub enum Op {
     /// Symmetric in its qubits: one qubit is `Phase`, two are `CPhase`, `λ = π` is a multi-controlled Z.
     Mcp {
         qubits: Vec<Qubit>,
-        lambda: f64,
+        lambda: Angle,
     },
     Measure {
         qubit: Qubit,
@@ -83,16 +168,53 @@ impl Op {
     pub fn is_non_unitary(&self) -> bool {
         matches!(self, Op::Measure { .. } | Op::Reset { .. })
     }
+
+    /// The angle this operation carries, if any.
+    pub fn angle(&self) -> Option<Angle> {
+        match *self {
+            Op::Gate { gate, .. } => gate.angle(),
+            Op::Mcp { lambda, .. } => Some(lambda),
+            _ => None,
+        }
+    }
 }
 
-/// Errors raised while building a circuit.
+/// Errors raised while building a circuit or an observable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrError {
-    QubitOutOfRange { qubit: Qubit, num_qubits: usize },
-    ClbitOutOfRange { clbit: Clbit, num_clbits: usize },
-    DuplicateQubit { qubit: Qubit },
+    QubitOutOfRange {
+        qubit: Qubit,
+        num_qubits: usize,
+    },
+    ClbitOutOfRange {
+        clbit: Clbit,
+        num_clbits: usize,
+    },
+    DuplicateQubit {
+        qubit: Qubit,
+    },
     NonFiniteAngle,
     EmptyQubitList,
+    /// `bind` got a different number of values than the circuit has parameters.
+    ParamCountMismatch {
+        expected: usize,
+        got: usize,
+    },
+    /// A Pauli label contains a character other than I, X, Y, Z.
+    InvalidPauliLabel {
+        label: String,
+    },
+    /// A Pauli term has a different qubit count than its observable.
+    PauliSizeMismatch {
+        expected: usize,
+        got: usize,
+    },
+    /// Pauli strings are stored as 64-bit masks.
+    TooManyPauliQubits {
+        num_qubits: usize,
+    },
+    NonFiniteCoefficient,
+    EmptyObservable,
 }
 
 impl fmt::Display for IrError {
@@ -109,6 +231,23 @@ impl fmt::Display for IrError {
             }
             IrError::NonFiniteAngle => write!(f, "gate angle must be finite"),
             IrError::EmptyQubitList => write!(f, "operation needs at least one qubit"),
+            IrError::ParamCountMismatch { expected, got } => {
+                write!(f, "circuit has {expected} parameters, got {got} values")
+            }
+            IrError::InvalidPauliLabel { label } => {
+                write!(f, "Pauli label {label:?} may only contain I, X, Y, Z")
+            }
+            IrError::PauliSizeMismatch { expected, got } => {
+                write!(f, "Pauli term has {got} qubits, observable has {expected}")
+            }
+            IrError::TooManyPauliQubits { num_qubits } => {
+                write!(
+                    f,
+                    "Pauli strings support at most 64 qubits, got {num_qubits}"
+                )
+            }
+            IrError::NonFiniteCoefficient => write!(f, "observable coefficient must be finite"),
+            IrError::EmptyObservable => write!(f, "observable needs at least one term"),
         }
     }
 }
@@ -116,10 +255,13 @@ impl fmt::Display for IrError {
 impl std::error::Error for IrError {}
 
 /// A validated sequence of operations on `num_qubits` qubits and `num_clbits` classical bits.
+///
+/// Angles may reference parameters `0..num_params()`; [`Circuit::bind`] substitutes them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Circuit {
     num_qubits: usize,
     num_clbits: usize,
+    num_params: usize,
     ops: Vec<Op>,
 }
 
@@ -128,6 +270,7 @@ impl Circuit {
         Self {
             num_qubits,
             num_clbits,
+            num_params: 0,
             ops: Vec::new(),
         }
     }
@@ -138,6 +281,11 @@ impl Circuit {
 
     pub fn num_clbits(&self) -> usize {
         self.num_clbits
+    }
+
+    /// One more than the largest parameter index used, or 0 for a fully numeric circuit.
+    pub fn num_params(&self) -> usize {
+        self.num_params
     }
 
     pub fn ops(&self) -> &[Op] {
@@ -165,21 +313,60 @@ impl Circuit {
         }
         match op {
             Op::Mcp { ref qubits, .. } if qubits.is_empty() => return Err(IrError::EmptyQubitList),
-            Op::Mcp { lambda, .. } if !lambda.is_finite() => return Err(IrError::NonFiniteAngle),
             Op::Measure { clbit, .. } if clbit >= self.num_clbits => {
                 return Err(IrError::ClbitOutOfRange {
                     clbit,
                     num_clbits: self.num_clbits,
                 });
             }
-            Op::Gate {
-                gate: Gate::Rx(t) | Gate::Ry(t) | Gate::Rz(t) | Gate::Phase(t),
-                ..
-            } if !t.is_finite() => return Err(IrError::NonFiniteAngle),
             _ => {}
+        }
+        if let Some(angle) = op.angle() {
+            if !angle.is_finite() {
+                return Err(IrError::NonFiniteAngle);
+            }
+            if let Some(index) = angle.param_index() {
+                self.num_params = self.num_params.max(index + 1);
+            }
         }
         self.ops.push(op);
         Ok(self)
+    }
+
+    /// A copy with every parameter replaced by `values[index]`; the result has no parameters.
+    pub fn bind(&self, values: &[f64]) -> Result<Circuit, IrError> {
+        if values.len() != self.num_params {
+            return Err(IrError::ParamCountMismatch {
+                expected: self.num_params,
+                got: values.len(),
+            });
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(IrError::NonFiniteAngle);
+        }
+        let ops = self
+            .ops
+            .iter()
+            .map(|op| match *op {
+                Op::Gate { gate, target } => Op::Gate {
+                    gate: gate
+                        .angle()
+                        .map_or(gate, |a| gate.with_angle(a.bind(values))),
+                    target,
+                },
+                Op::Mcp { ref qubits, lambda } => Op::Mcp {
+                    qubits: qubits.clone(),
+                    lambda: lambda.bind(values),
+                },
+                ref other => other.clone(),
+            })
+            .collect();
+        Ok(Circuit {
+            num_qubits: self.num_qubits,
+            num_clbits: self.num_clbits,
+            num_params: 0,
+            ops,
+        })
     }
 
     pub fn gate(&mut self, gate: Gate, target: Qubit) -> Result<&mut Self, IrError> {
@@ -210,16 +397,20 @@ impl Circuit {
         self.gate(Gate::T, q)
     }
 
-    pub fn rx(&mut self, theta: f64, q: Qubit) -> Result<&mut Self, IrError> {
-        self.gate(Gate::Rx(theta), q)
+    pub fn rx(&mut self, theta: impl Into<Angle>, q: Qubit) -> Result<&mut Self, IrError> {
+        self.gate(Gate::Rx(theta.into()), q)
     }
 
-    pub fn ry(&mut self, theta: f64, q: Qubit) -> Result<&mut Self, IrError> {
-        self.gate(Gate::Ry(theta), q)
+    pub fn ry(&mut self, theta: impl Into<Angle>, q: Qubit) -> Result<&mut Self, IrError> {
+        self.gate(Gate::Ry(theta.into()), q)
     }
 
-    pub fn rz(&mut self, theta: f64, q: Qubit) -> Result<&mut Self, IrError> {
-        self.gate(Gate::Rz(theta), q)
+    pub fn rz(&mut self, theta: impl Into<Angle>, q: Qubit) -> Result<&mut Self, IrError> {
+        self.gate(Gate::Rz(theta.into()), q)
+    }
+
+    pub fn p(&mut self, lambda: impl Into<Angle>, q: Qubit) -> Result<&mut Self, IrError> {
+        self.gate(Gate::Phase(lambda.into()), q)
     }
 
     pub fn cx(&mut self, control: Qubit, target: Qubit) -> Result<&mut Self, IrError> {
@@ -234,16 +425,35 @@ impl Circuit {
         self.push(Op::Swap { a, b })
     }
 
+    /// `exp(-i θ/2 Z⊗Z)` on `a`, `b`, as CX · Rz(θ) · CX.
+    pub fn rzz(
+        &mut self,
+        theta: impl Into<Angle>,
+        a: Qubit,
+        b: Qubit,
+    ) -> Result<&mut Self, IrError> {
+        self.cx(a, b)?.rz(theta, b)?.cx(a, b)
+    }
+
     /// Controlled phase `diag(1, 1, 1, e^{iλ})` on `a`, `b`.
-    pub fn cp(&mut self, lambda: f64, a: Qubit, b: Qubit) -> Result<&mut Self, IrError> {
+    pub fn cp(
+        &mut self,
+        lambda: impl Into<Angle>,
+        a: Qubit,
+        b: Qubit,
+    ) -> Result<&mut Self, IrError> {
         self.mcp(lambda, &[a, b])
     }
 
     /// Phase `e^{iλ}` on the state where all `qubits` are 1.
-    pub fn mcp(&mut self, lambda: f64, qubits: &[Qubit]) -> Result<&mut Self, IrError> {
+    pub fn mcp(
+        &mut self,
+        lambda: impl Into<Angle>,
+        qubits: &[Qubit],
+    ) -> Result<&mut Self, IrError> {
         self.push(Op::Mcp {
             qubits: qubits.to_vec(),
-            lambda,
+            lambda: lambda.into(),
         })
     }
 
@@ -320,6 +530,11 @@ mod tests {
     fn rejects_non_finite_angle() {
         let mut c = Circuit::new(1, 0);
         assert_eq!(c.rz(f64::NAN, 0).unwrap_err(), IrError::NonFiniteAngle);
+        assert_eq!(
+            c.rz(Angle::param(0).scaled(f64::INFINITY), 0).unwrap_err(),
+            IrError::NonFiniteAngle
+        );
+        assert_eq!(c.num_params(), 0);
     }
 
     #[test]
@@ -342,5 +557,44 @@ mod tests {
     fn measure_all_needs_enough_clbits() {
         let mut c = Circuit::new(2, 1);
         assert!(c.measure_all().is_err());
+    }
+
+    #[test]
+    fn params_are_counted_and_bound() {
+        let mut c = Circuit::new(2, 0);
+        c.rx(Angle::param(1).scaled(2.0), 0).unwrap();
+        c.cp(Angle::param(0), 0, 1).unwrap();
+        c.ry(0.5, 1).unwrap();
+        assert_eq!(c.num_params(), 2);
+
+        let bound = c.bind(&[0.25, 3.0]).unwrap();
+        assert_eq!(bound.num_params(), 0);
+        assert_eq!(
+            bound.ops()[0],
+            Op::Gate {
+                gate: Gate::Rx(Angle::Value(6.0)),
+                target: 0
+            }
+        );
+        assert_eq!(bound.ops()[1].angle(), Some(Angle::Value(0.25)));
+        assert_eq!(bound.ops()[2], c.ops()[2]);
+        // The template is unchanged and can be bound again.
+        assert_eq!(c.num_params(), 2);
+    }
+
+    #[test]
+    fn bind_checks_value_count_and_finiteness() {
+        let mut c = Circuit::new(1, 0);
+        c.rz(Angle::param(0), 0).unwrap();
+        assert_eq!(
+            c.bind(&[]).unwrap_err(),
+            IrError::ParamCountMismatch {
+                expected: 1,
+                got: 0
+            }
+        );
+        assert_eq!(c.bind(&[f64::NAN]).unwrap_err(), IrError::NonFiniteAngle);
+        // A numeric circuit binds with an empty slice.
+        assert_eq!(Circuit::new(1, 0).bind(&[]).unwrap(), Circuit::new(1, 0));
     }
 }
