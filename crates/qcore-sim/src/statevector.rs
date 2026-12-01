@@ -99,9 +99,23 @@ impl StateVector {
         }
     }
 
+    /// Multiplies every amplitude whose `qubits` are all 1 by `e^{iλ}`.
+    pub fn apply_mcp(&mut self, qubits: &[Qubit], lambda: f64) {
+        let mask = qubits.iter().fold(0usize, |m, &q| m | (1usize << q));
+        // λ = π (multi-controlled Z) negates exactly; e^{iπ} would leave a 1e-16 imaginary residue.
+        let exact_z = lambda == std::f64::consts::PI;
+        let phase = Complex64::from_polar(1.0, lambda);
+        for (i, amp) in self.amps.iter_mut().enumerate() {
+            if i & mask == mask {
+                *amp = if exact_z { -*amp } else { *amp * phase };
+            }
+        }
+    }
+
     /// Applies a unitary op; measure, reset and barrier are no-ops here.
     fn apply_unitary(&mut self, op: &Op) {
         match *op {
+            Op::Mcp { ref qubits, lambda } => self.apply_mcp(qubits, lambda),
             Op::Gate { gate, target } => self.apply_1q(&gates::matrix(gate), target),
             Op::Cx { control, target } => self.apply_cx(control, target),
             Op::Cz { a, b } => self.apply_cz(a, b),
@@ -300,6 +314,11 @@ mod tests {
             angle.prop_map(Gate::Phase),
         ];
         let single = (gate, q.clone()).prop_map(|(gate, target)| Op::Gate { gate, target });
+        let mcp = (
+            prop::sample::subsequence((0..n).collect::<Vec<_>>(), 1..=n),
+            -10.0f64..10.0,
+        )
+            .prop_map(|(qubits, lambda)| Op::Mcp { qubits, lambda });
         let pair = (q.clone(), q)
             .prop_filter("distinct qubits", |(a, b)| a != b)
             .prop_flat_map(|(a, b)| {
@@ -312,7 +331,33 @@ mod tests {
                     Just(Op::Swap { a, b }),
                 ]
             });
-        prop_oneof![3 => single, 1 => pair]
+        prop_oneof![3 => single, 1 => pair, 1 => mcp]
+    }
+
+    #[test]
+    fn mcp_matches_cz_and_targets_only_all_ones() {
+        let mut a = Circuit::new(2, 0);
+        a.h(0).unwrap().h(1).unwrap().cz(0, 1).unwrap();
+        let mut b = Circuit::new(2, 0);
+        b.h(0).unwrap().h(1).unwrap().mcz(&[1, 0]).unwrap();
+        assert_eq!(
+            StateVector::from_circuit(&a).unwrap(),
+            StateVector::from_circuit(&b).unwrap()
+        );
+
+        let mut c = Circuit::new(3, 0);
+        c.h(0).unwrap().h(1).unwrap().h(2).unwrap();
+        c.mcp(std::f64::consts::FRAC_PI_2, &[0, 1, 2]).unwrap();
+        let sv = StateVector::from_circuit(&c).unwrap();
+        let amp = std::f64::consts::FRAC_1_SQRT_2 / 2.0;
+        for (i, a) in sv.amplitudes().iter().enumerate() {
+            let expected = if i == 7 {
+                Complex64::new(0.0, amp)
+            } else {
+                Complex64::new(amp, 0.0)
+            };
+            assert!((a - expected).norm() < 1e-12, "i={i} a={a}");
+        }
     }
 
     fn arb_circuit() -> impl Strategy<Value = Circuit> {
