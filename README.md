@@ -86,7 +86,8 @@ print(a, s.measure(1))           # the partner always agrees
 
 ### Noise
 
-Pauli errors after gates and readout errors, simulated with quantum trajectories:
+Pauli or relaxation (T1/T2) errors after gates and readout errors, simulated with
+quantum trajectories:
 
 ```python
 import qcore
@@ -94,6 +95,8 @@ import qcore
 noise = qcore.NoiseModel()
 noise.add_depolarizing(0.01)                 # after every one-qubit gate
 noise.add_depolarizing(0.03, num_qubits=2)   # after every two-qubit gate
+# or, instead of the one-qubit depolarizing error: T1 = 50, T2 = 30, gate time 0.1
+# noise.add_thermal_relaxation(50.0, 30.0, 0.1)
 noise.add_readout(0.02, 0.05)                # P(read 1 | 0), P(read 0 | 1)
 
 bell = qcore.Circuit(2, 2)

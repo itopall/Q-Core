@@ -10,8 +10,9 @@ simulated with AerSimulator(method="statevector"), and written to:
 - fixtures/aer/m3_qasm.json         — Qiskit circuits transpiled to Q-Core's
   basis, exported with qiskit.qasm3.dumps, with their Aer state vectors;
 - fixtures/aer/m5_noise.json        — measured circuits with Qiskit noise models
-  (depolarizing_error, pauli_error, ReadoutError) and their exact outcome
-  probabilities from AerSimulator(method="density_matrix").
+  (depolarizing_error, pauli_error, amplitude_damping_error, phase_damping_error,
+  thermal_relaxation_error, ReadoutError) and their exact outcome probabilities
+  from AerSimulator(method="density_matrix").
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -328,11 +329,19 @@ TWO_QUBIT_GATES = ["cx", "cz", "swap", "cp"]
 
 def noise_model(spec):
     """Qiskit's own noise model for a fixture spec (Q-Core rebuilds it from the spec)."""
-    from qiskit_aer.noise import NoiseModel, ReadoutError, depolarizing_error, pauli_error
+    from qiskit_aer.noise import (NoiseModel, ReadoutError, amplitude_damping_error,
+                                  depolarizing_error, pauli_error, phase_damping_error,
+                                  thermal_relaxation_error)
 
     def channel(entry, n):
         if "depolarizing" in entry:
             return depolarizing_error(entry["depolarizing"], n)
+        if "amplitude_damping" in entry:
+            return amplitude_damping_error(entry["amplitude_damping"])
+        if "phase_damping" in entry:
+            return phase_damping_error(entry["phase_damping"])
+        if "thermal_relaxation" in entry:
+            return thermal_relaxation_error(*entry["thermal_relaxation"])
         terms = list(entry["pauli"].items())
         return pauli_error(terms + [("I" * n, 1.0 - sum(p for _, p in terms))])
 
@@ -377,6 +386,20 @@ def random_n4():
     return random_circuit(4, 6, max_operands=2, seed=5)
 
 
+def prepare_excited():
+    """Three qubits driven towards |1⟩ and rotated, so decay shows in every outcome."""
+    qc = QuantumCircuit(3)
+    qc.x(0)
+    qc.x(1)
+    qc.ry(0.9, 2)
+    qc.x(0)
+    qc.x(0)
+    qc.h(1)
+    qc.h(1)
+    qc.cx(2, 0)
+    return qc
+
+
 # (name, circuit, noise spec)
 M5_CASES = [
     ("bell_depolarizing", ghz(2), {"one_qubit": {"depolarizing": 0.05}, "two_qubit": {"depolarizing": 0.1}}),
@@ -386,6 +409,11 @@ M5_CASES = [
     ("random_n4_all", random_n4(), {"one_qubit": {"depolarizing": 0.01}, "two_qubit": {"depolarizing": 0.03},
                                     "readout": [0.01, 0.02]}),
     ("qft3_readout_only", qft_after(3, prepare_basis(5)), {"readout": [0.03, 0.06]}),
+    ("excited_amplitude_damping", prepare_excited(), {"one_qubit": {"amplitude_damping": 0.15}}),
+    ("ghz3_thermal_t2_below_t1", ghz(3), {"one_qubit": {"thermal_relaxation": [50.0, 30.0, 5.0]},
+                                          "two_qubit": {"depolarizing": 0.02}, "readout": [0.01, 0.03]}),
+    ("random_n4_thermal_t2_above_t1", random_n4(), {"one_qubit": {"thermal_relaxation": [20.0, 35.0, 4.0]}}),
+    ("qft3_phase_damping", qft_after(3, prepare_basis(3)), {"one_qubit": {"phase_damping": 0.2}}),
 ]
 
 

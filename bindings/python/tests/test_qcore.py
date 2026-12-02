@@ -139,6 +139,26 @@ class BasicTests(unittest.TestCase):
             p = (a + b) / 2
             self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9, key)
 
+    def test_thermal_relaxation_run_matches_aer(self):
+        from qiskit_aer.noise import NoiseModel, thermal_relaxation_error
+
+        qc = transpile(random_circuit(3, 4, max_operands=2, seed=8),
+                       basis_gates=["h", "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"],
+                       optimization_level=0)
+        qc.measure_all()
+        aer_noise = NoiseModel()
+        aer_noise.add_all_qubit_quantum_error(thermal_relaxation_error(40.0, 25.0, 6.0),
+                                              ["h", "rx", "ry", "rz", "p"])
+        shots = 20_000
+        aer = AerSimulator(noise_model=aer_noise).run(qc, shots=shots, seed_simulator=5).result().get_counts()
+        noise = qcore.NoiseModel()
+        noise.add_thermal_relaxation(40.0, 25.0, 6.0)
+        ours = qcore.run(qcore.from_qasm3(qasm3.dumps(qc)), shots, seed=5, noise=noise)
+        for key in set(aer) | set(ours):
+            a, b = aer.get(key, 0) / shots, ours.get(key, 0) / shots
+            p = (a + b) / 2
+            self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9, key)
+
     def test_noise_model_errors(self):
         noise = qcore.NoiseModel()
         with self.assertRaises(ValueError):
@@ -147,6 +167,10 @@ class BasicTests(unittest.TestCase):
             noise.add_pauli([("Q", 0.1)])
         with self.assertRaises(ValueError):
             noise.add_readout(-0.1, 0.0)
+        with self.assertRaises(ValueError):
+            noise.add_thermal_relaxation(10.0, 25.0, 1.0)  # T2 > 2*T1
+        with self.assertRaises(ValueError):
+            noise.add_amplitude_damping(1.5)
         noise.add_pauli([("XZ", 0.1)])
         c = qcore.Circuit(1, 1)
         c.x(0)
