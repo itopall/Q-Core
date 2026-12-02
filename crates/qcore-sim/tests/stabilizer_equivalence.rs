@@ -319,3 +319,45 @@ fn states_after_measurements_match_the_projected_state_vector() {
         }
     }
 }
+
+#[test]
+fn shuffled_partial_and_repeated_terminal_measurements_match_the_state_vector() {
+    // Qubits 5, 2, 0, 3 into clbits 0..4, then qubit 2 again into clbit 4 (qubits 1
+    // and 4 unmeasured): the marginal of the measured qubits, with the repeat equal.
+    let order = [5, 2, 0, 3];
+    let mut rng = SeededRng::new(41);
+    for _ in 0..4 {
+        let n = 6;
+        let unitary = random_clifford(n, 40, &mut rng);
+        let probs = StateVector::from_circuit(&unitary).unwrap().probabilities();
+        let mut c = Circuit::new(n, order.len() + 1);
+        for op in unitary.ops() {
+            c.push(op.clone()).unwrap();
+        }
+        for (clbit, &q) in order.iter().enumerate() {
+            c.measure(q, clbit).unwrap();
+        }
+        c.measure(2, order.len()).unwrap();
+        let mut want = vec![0.0; 1 << order.len()];
+        for (index, p) in probs.iter().enumerate() {
+            let key = (0..order.len()).fold(0, |s, k| s | ((index >> order[k]) & 1) << k);
+            want[key] += p;
+        }
+        let shots = 20_000;
+        let mut seen = vec![0usize; 1 << order.len()];
+        StabilizerBackend::default()
+            .run_shots(&c, shots, &mut SeededRng::new(8), &mut |bits| {
+                assert_eq!(bits[order.len()], bits[1], "a repeated measurement repeats");
+                seen[(0..order.len()).fold(0, |s, k| s | usize::from(bits[k]) << k)] += 1;
+            })
+            .unwrap();
+        for (key, (&k, &p)) in seen.iter().zip(&want).enumerate() {
+            let f = k as f64 / shots as f64;
+            let sigma = (p * (1.0 - p) / shots as f64).sqrt();
+            assert!(
+                (f - p).abs() <= 5.0 * sigma + 1e-12,
+                "key {key}: {f} vs {p}"
+            );
+        }
+    }
+}
