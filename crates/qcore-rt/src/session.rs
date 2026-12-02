@@ -2,7 +2,10 @@
 
 use num_complex::Complex64;
 use qcore_ir::{Circuit, Observable, Op};
-use qcore_sim::{NoiseModel, SeededRng, SimError, SimOptions, StateVector};
+use qcore_sim::{
+    MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions, StateVector,
+    TruncationReport,
+};
 
 /// A live quantum state that a program drives step by step, e.g. a game.
 ///
@@ -26,12 +29,34 @@ use qcore_sim::{NoiseModel, SeededRng, SimError, SimOptions, StateVector};
 ///
 /// The same seed, model and sequence of calls still give the same outcomes. A call
 /// that returns an error draws nothing.
+///
+/// A session made with [`Session::with_mps`] keeps a matrix-product state instead of
+/// a state vector, so it can hold far more than 30 qubits while their entanglement
+/// stays low (see `qcore_sim::mps`). Everything above holds for it too, with these
+/// differences:
+/// - peeks that return 2^n values (`probabilities`, `amplitudes`) need n ≤ 30, and
+///   `sample` returns indices, so it needs n ≤ 64;
+/// - `sample` takes one draw per qubit and shot instead of one per shot;
+/// - peeks may move the state's orthogonality centre, which changes amplitudes by
+///   rounding only;
+/// - [`Session::truncation`] reports how far truncation moved the state from the exact
+///   one; with `fail_on_truncation`, a call that would truncate returns
+///   [`SimError::TruncationRequired`] and leaves the session as it was.
 #[derive(Clone, Debug)]
 pub struct Session {
-    state: StateVector,
+    state: Engine,
     pending: Circuit,
     rng: SeededRng,
     noise: Option<NoiseModel>,
+    /// Dense amplitudes of an MPS state, filled by [`Session::amplitudes`].
+    dense: Vec<Complex64>,
+}
+
+/// The state a session drives.
+#[derive(Clone, Debug)]
+enum Engine {
+    StateVector(StateVector),
+    Mps(MpsState),
 }
 
 impl Session {
@@ -47,10 +72,28 @@ impl Session {
         options: SimOptions,
     ) -> Result<Self, SimError> {
         Ok(Session {
-            state: StateVector::zero_with(num_qubits, options)?,
+            state: Engine::StateVector(StateVector::zero_with(num_qubits, options)?),
             pending: Circuit::new(num_qubits, 0),
             rng: SeededRng::new(seed),
             noise: None,
+            dense: Vec::new(),
+        })
+    }
+
+    /// A session on a matrix-product state with the given truncation options, and the
+    /// errors of `noise` when given (see the type's documentation).
+    pub fn with_mps(
+        num_qubits: usize,
+        seed: u64,
+        options: MpsOptions,
+        noise: Option<NoiseModel>,
+    ) -> Result<Self, SimError> {
+        Ok(Session {
+            state: Engine::Mps(MpsState::zero_with(num_qubits, options)?),
+            pending: Circuit::new(num_qubits, 0),
+            rng: SeededRng::new(seed),
+            noise,
+            dense: Vec::new(),
         })
     }
 
@@ -69,7 +112,20 @@ impl Session {
     }
 
     pub fn num_qubits(&self) -> usize {
-        self.state.num_qubits()
+        match &self.state {
+            Engine::StateVector(sv) => sv.num_qubits(),
+            Engine::Mps(mps) => mps.num_qubits(),
+        }
+    }
+
+    /// For an MPS session, how much truncation the state has needed so far (after
+    /// running the queued gates); `None` for a state-vector session.
+    pub fn truncation(&mut self) -> Result<Option<TruncationReport>, SimError> {
+        self.flush()?;
+        Ok(match &self.state {
+            Engine::StateVector(_) => None,
+            Engine::Mps(mps) => Some(mps.report()),
+        })
     }
 
     /// The session's noise model, if it has one.
@@ -113,7 +169,10 @@ impl Session {
         self.check(qubit)?;
         self.flush()?;
         if self.noise.is_none() {
-            return Ok(self.state.measure(qubit, &mut self.rng));
+            return Ok(match &mut self.state {
+                Engine::StateVector(sv) => sv.measure(qubit, &mut self.rng),
+                Engine::Mps(mps) => mps.measure(qubit, &mut self.rng),
+            });
         }
         let mut read = Circuit::new(self.num_qubits(), 1);
         read.measure(qubit, 0)
@@ -125,48 +184,82 @@ impl Session {
     pub fn reset(&mut self, qubit: usize) -> Result<(), SimError> {
         self.check(qubit)?;
         self.flush()?;
-        self.state.reset(qubit, &mut self.rng);
+        match &mut self.state {
+            Engine::StateVector(sv) => sv.reset(qubit, &mut self.rng),
+            Engine::Mps(mps) => mps.reset(qubit, &mut self.rng),
+        }
         Ok(())
     }
 
-    /// Probability of each basis state, without collapsing.
+    /// Probability of each basis state, without collapsing. An MPS session needs at
+    /// most 30 qubits for this.
     pub fn probabilities(&mut self) -> Result<Vec<f64>, SimError> {
-        self.flush()?;
-        Ok(self.state.probabilities())
+        Ok(self.amplitudes()?.iter().map(|a| a.norm_sqr()).collect())
     }
 
     /// The state's amplitudes (qubit `q` is bit `q` of the index), without collapsing.
+    /// An MPS session needs at most 30 qubits for this.
     pub fn amplitudes(&mut self) -> Result<&[Complex64], SimError> {
         self.flush()?;
-        Ok(self.state.amplitudes())
+        match &self.state {
+            Engine::StateVector(sv) => Ok(sv.amplitudes()),
+            Engine::Mps(mps) => {
+                self.dense = mps.amplitudes()?;
+                Ok(&self.dense)
+            }
+        }
     }
 
     /// Probability that measuring `qubit` would give 1, without collapsing.
     pub fn probability(&mut self, qubit: usize) -> Result<f64, SimError> {
         self.check(qubit)?;
         self.flush()?;
-        let bit = 1usize << qubit;
-        Ok(self
-            .state
-            .amplitudes()
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| i & bit != 0)
-            .map(|(_, a)| a.norm_sqr())
-            .sum())
+        Ok(match &mut self.state {
+            Engine::StateVector(sv) => sv
+                .amplitudes()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i >> qubit & 1 == 1)
+                .map(|(_, a)| a.norm_sqr())
+                .sum(),
+            Engine::Mps(mps) => mps.probability(qubit),
+        })
     }
 
     /// Exact `⟨ψ|O|ψ⟩`, without collapsing.
     pub fn expectation(&mut self, observable: &Observable) -> Result<f64, SimError> {
         self.flush()?;
-        self.state.expectation(observable)
+        match &self.state {
+            Engine::StateVector(sv) => sv.expectation(observable),
+            Engine::Mps(mps) => mps.expectation(observable),
+        }
     }
 
-    /// Draws `shots` basis-state indices from the current state without collapsing it,
-    /// one draw from the session's generator per shot.
+    /// Draws `shots` basis-state indices from the current state without collapsing it:
+    /// one draw from the session's generator per shot, or one per qubit and shot for
+    /// an MPS session (which needs at most 64 qubits here, so indices fit).
     pub fn sample(&mut self, shots: usize) -> Result<Vec<usize>, SimError> {
+        let n = self.num_qubits();
+        if matches!(self.state, Engine::Mps(_)) && n > usize::BITS as usize {
+            return Err(SimError::TooManyQubits {
+                requested: n,
+                max: usize::BITS as usize,
+            });
+        }
         self.flush()?;
-        Ok(self.state.sample(shots, &mut self.rng))
+        Ok(match &mut self.state {
+            Engine::StateVector(sv) => sv.sample(shots, &mut self.rng),
+            Engine::Mps(mps) => mps
+                .sample(shots, &mut self.rng)
+                .into_iter()
+                .map(|bits| {
+                    bits.iter()
+                        .enumerate()
+                        .map(|(q, &b)| usize::from(b) << q)
+                        .sum()
+                })
+                .collect(),
+        })
     }
 
     fn check(&self, qubit: usize) -> Result<(), SimError> {
@@ -187,17 +280,43 @@ impl Session {
         }
         let n = self.num_qubits();
         let pending = std::mem::replace(&mut self.pending, Circuit::new(n, 0));
-        self.run(&pending).map(|_| ())
+        let out = self.run(&pending).map(|_| ());
+        if out.is_err() {
+            // The run changed nothing (see `run`); keep the gates queued.
+            self.pending = pending;
+        }
+        out
     }
 
     /// Runs a bound circuit of the session's size on the state, with the noise model's
     /// errors when there is one.
+    ///
+    /// An MPS run can fail half-way (`fail_on_truncation`); the state and the
+    /// generator are then restored, so a failed call changes nothing.
     fn run(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
-        match &self.noise {
-            Some(noise) => self
-                .state
-                .run_circuit_with_noise(circuit, noise, &mut self.rng),
-            None => self.state.run_circuit(circuit, &mut self.rng),
+        let rng = &mut self.rng;
+        match (&mut self.state, &self.noise) {
+            (Engine::StateVector(sv), Some(noise)) => {
+                sv.run_circuit_with_noise(circuit, noise, rng)
+            }
+            (Engine::StateVector(sv), None) => sv.run_circuit(circuit, rng),
+            (Engine::Mps(mps), noise) => {
+                // Only a run that may refuse to truncate can fail after touching the
+                // state, so only then is a snapshot worth its copy.
+                let snapshot = mps
+                    .options()
+                    .fail_on_truncation
+                    .then(|| (mps.clone(), rng.clone()));
+                let out = match noise {
+                    Some(noise) => mps.run_circuit_with_noise(circuit, noise, rng),
+                    None => mps.run_circuit(circuit, rng),
+                };
+                if let (Err(_), Some((state, generator))) = (&out, snapshot) {
+                    *mps = state;
+                    *rng = generator;
+                }
+                out
+            }
         }
     }
 }
@@ -578,5 +697,166 @@ mod tests {
         assert!((s.expectation(&zz).unwrap() - 1.0).abs() < 1e-12);
         s.measure(0).unwrap();
         assert!((s.expectation(&zz).unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    fn mps(seed: u64, noise: Option<&NoiseModel>) -> Session {
+        let exact = MpsOptions {
+            truncation_threshold: 0.0,
+            ..MpsOptions::default()
+        };
+        Session::with_mps(3, seed, exact, noise.cloned()).unwrap()
+    }
+
+    #[test]
+    fn mps_sessions_play_the_game_like_state_vector_sessions() {
+        for seed in 0..5 {
+            let (sv_out, sv_amps) = play_game(&mut Session::new(3, seed).unwrap());
+            let mut m = mps(seed, None);
+            let (mps_out, mps_amps) = play_game(&mut m);
+            assert_eq!(mps_out, sv_out, "seed {seed}");
+            for (a, b) in mps_amps.iter().zip(&sv_amps) {
+                assert!((a - b).norm() < 1e-12, "seed {seed}");
+            }
+            assert_eq!(m.truncation().unwrap().unwrap().truncations, 0);
+        }
+        assert_eq!(Session::new(2, 0).unwrap().truncation().unwrap(), None);
+    }
+
+    #[test]
+    fn noisy_mps_sessions_draw_like_one_mps_backend_shot() {
+        let gates = noisy_gates();
+        let c = with_measurements(&gates);
+        for noise in [pauli_model(), thermal_model()] {
+            let backend = qcore_sim::MpsBackend::default().with_noise(noise.clone());
+            let mut differs = 0;
+            for seed in 0..40 {
+                let shot = backend.run_shot(&c, &mut SeededRng::new(seed)).unwrap();
+                let mut s =
+                    Session::with_mps(2, seed, MpsOptions::default(), Some(noise.clone())).unwrap();
+                assert_eq!(s.apply(&c).unwrap(), shot, "seed {seed}");
+                // Queued gates then `measure` draw in the same order as well.
+                let mut q =
+                    Session::with_mps(2, seed, MpsOptions::default(), Some(noise.clone())).unwrap();
+                q.apply(&gates).unwrap();
+                let bits = vec![q.measure(0).unwrap(), q.measure(1).unwrap()];
+                differs += usize::from(bits != shot);
+            }
+            // `measure` reads one qubit per call, so its readout draws interleave
+            // differently from a two-clbit circuit; outcomes may differ, but not always.
+            assert!(differs < 40);
+        }
+    }
+
+    #[test]
+    fn mps_sessions_hold_many_qubits() {
+        let n = 120;
+        let mut ghz = Circuit::new(n, 0);
+        ghz.h(0).unwrap();
+        for q in 0..n - 1 {
+            ghz.cx(q, q + 1).unwrap();
+        }
+        let mut s = Session::with_mps(n, 4, MpsOptions::default(), None).unwrap();
+        s.apply(&ghz).unwrap();
+        assert!((s.probability(n - 1).unwrap() - 0.5).abs() < 1e-12);
+        let zz = format!("Z{}Z", "I".repeat(62));
+        let mut small = Session::with_mps(64, 4, MpsOptions::default(), None).unwrap();
+        let mut ghz64 = Circuit::new(64, 0);
+        ghz64.h(0).unwrap();
+        for q in 0..63 {
+            ghz64.cx(q, q + 1).unwrap();
+        }
+        small.apply(&ghz64).unwrap();
+        let obs = Observable::from_labels(&[(zz.as_str(), 1.0)]).unwrap();
+        assert!((small.expectation(&obs).unwrap() - 1.0).abs() < 1e-12);
+        let samples = small.sample(50).unwrap();
+        assert!(samples.iter().all(|&i| i == 0 || i == usize::MAX));
+        let first = s.measure(60).unwrap();
+        for q in (0..n).step_by(17) {
+            assert_eq!(s.measure(q).unwrap(), first);
+        }
+        let report = s.truncation().unwrap().unwrap();
+        assert_eq!((report.max_bond, report.truncations), (2, 0));
+        assert_eq!(
+            s.probabilities(),
+            Err(SimError::TooManyQubits {
+                requested: n,
+                max: 30
+            })
+        );
+        assert_eq!(
+            s.sample(1),
+            Err(SimError::TooManyQubits {
+                requested: n,
+                max: 64
+            })
+        );
+    }
+
+    #[test]
+    fn mps_samples_follow_the_probabilities() {
+        let mut s = mps(6, None);
+        let mut tilt = Circuit::new(3, 0);
+        tilt.ry(0.4, 0)
+            .unwrap()
+            .ry(1.1, 2)
+            .unwrap()
+            .cx(2, 0)
+            .unwrap();
+        s.apply(&layer(3, 0.45)).unwrap();
+        s.apply(&tilt).unwrap();
+        let probs = s.probabilities().unwrap();
+        let shots = 20_000;
+        let mut counts = [0usize; 8];
+        for i in s.sample(shots).unwrap() {
+            counts[i] += 1;
+        }
+        for (k, p) in counts.iter().zip(&probs) {
+            let f = *k as f64 / shots as f64;
+            let sigma = (p * (1.0 - p) / shots as f64).sqrt().max(1e-4);
+            assert!((f - p).abs() < 5.0 * sigma, "{f} vs {p}");
+        }
+        // Sampling does not collapse (moving the orthogonality centre only rounds).
+        for (a, b) in s.probabilities().unwrap().iter().zip(&probs) {
+            assert!((a - b).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn failed_mps_runs_leave_the_session_unchanged() {
+        let strict = MpsOptions {
+            max_bond: Some(1),
+            fail_on_truncation: true,
+            ..MpsOptions::default()
+        };
+        let mut h0 = Circuit::new(2, 0);
+        h0.h(0).unwrap();
+        let mut entangle = Circuit::new(2, 1);
+        // The measurement draws before the cx fails, so the generator must be restored.
+        entangle.measure(1, 0).unwrap().cx(0, 1).unwrap();
+        let mut s = Session::with_mps(2, 9, strict, None).unwrap();
+        s.apply(&h0).unwrap();
+        let before = s.amplitudes().unwrap().to_vec();
+        assert_eq!(
+            s.apply(&entangle),
+            Err(SimError::TruncationRequired { max_bond: 1 })
+        );
+        assert_eq!(s.amplitudes().unwrap(), &before[..]);
+        // The generator was restored too: the next draw is the one a fresh session makes.
+        let mut fresh = Session::with_mps(2, 9, strict, None).unwrap();
+        fresh.apply(&h0).unwrap();
+        assert_eq!(s.sample(64).unwrap(), fresh.sample(64).unwrap());
+        assert_eq!(s.measure(0).unwrap(), fresh.measure(0).unwrap());
+        // Queued gates that cannot run stay queued, and every peek reports why.
+        let mut cx = Circuit::new(2, 0);
+        cx.h(0).unwrap().cx(0, 1).unwrap();
+        s.apply(&cx).unwrap();
+        assert_eq!(
+            s.probability(1),
+            Err(SimError::TruncationRequired { max_bond: 1 })
+        );
+        assert_eq!(
+            s.truncation(),
+            Err(SimError::TruncationRequired { max_bond: 1 })
+        );
     }
 }

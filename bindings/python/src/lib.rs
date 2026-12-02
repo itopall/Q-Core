@@ -10,10 +10,11 @@ use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
 use qcore_sim::{
-    Backend, KrausChannel, NoiseModel, PauliChannel, ReadoutError, SimOptions, StabilizerBackend,
-    StateVector, StateVectorBackend,
+    Backend, KrausChannel, MpsBackend, MpsOptions, NoiseModel, PauliChannel, ReadoutError,
+    SimOptions, StabilizerBackend, StateVector, StateVectorBackend, TruncationReport,
 };
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -306,20 +307,72 @@ fn statevector<'py>(
     Ok(PyArray1::from_slice(py, simulate(circuit, s)?.amplitudes()))
 }
 
+/// MPS truncation options from Python's keyword arguments (Aer's defaults when unset).
+fn mps_options(max_bond: Option<usize>, truncation_threshold: Option<f64>) -> MpsOptions {
+    let default = MpsOptions::default();
+    MpsOptions {
+        max_bond,
+        truncation_threshold: truncation_threshold.unwrap_or(default.truncation_threshold),
+        ..default
+    }
+}
+
+/// Rejects MPS-only keyword arguments for other methods, so they never pass silently.
+fn check_mps_only(
+    method: &str,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+) -> PyResult<()> {
+    if method != "mps" && (max_bond.is_some() || truncation_threshold.is_some()) {
+        return Err(PyValueError::new_err(
+            "max_bond and truncation_threshold apply only to method=\"mps\"",
+        ));
+    }
+    Ok(())
+}
+
+fn mps_backend(
+    noise: Option<&PyNoiseModel>,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+) -> MpsBackend {
+    let b = MpsBackend::default().with_options(mps_options(max_bond, truncation_threshold));
+    match noise {
+        Some(n) => b.with_noise(n.inner.clone()),
+        None => b,
+    }
+}
+
+/// A truncation report as a dict with the fields of `qcore_sim::TruncationReport`.
+fn report_dict<'py>(py: Python<'py>, r: &TruncationReport) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("discarded_weight", r.discarded_weight)?;
+    d.set_item("fidelity_lower_bound", r.fidelity_lower_bound)?;
+    d.set_item("max_bond", r.max_bond)?;
+    d.set_item("truncations", r.truncations)?;
+    Ok(d)
+}
+
 /// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
 /// `noise`, each shot samples its gate and readout errors (quantum trajectories).
-/// `method` is `"statevector"` (any circuit, up to 24 qubits) or `"stabilizer"`
-/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only).
+/// `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
+/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only) or `"mps"`
+/// (any circuit, up to 1024 qubits, fast while entanglement stays low; `max_bond` and
+/// `truncation_threshold` set its truncation, see `run_mps`).
 #[pyfunction]
-#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector"))]
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
 fn run(
     circuit: &PyCircuit,
     shots: usize,
     seed: u64,
     noise: Option<&PyNoiseModel>,
     method: &str,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
 ) -> PyResult<BTreeMap<String, usize>> {
+    check_mps_only(method, max_bond, truncation_threshold)?;
     let backend: Box<dyn Backend> = match method {
+        "mps" => Box::new(mps_backend(noise, max_bond, truncation_threshold)),
         "statevector" => {
             let b = StateVectorBackend::default();
             Box::new(match noise {
@@ -336,13 +389,39 @@ fn run(
         }
         other => {
             return Err(PyValueError::new_err(format!(
-                "unknown method {other:?}: use \"statevector\" or \"stabilizer\""
+                "unknown method {other:?}: use \"statevector\", \"stabilizer\" or \"mps\""
             )))
         }
     };
     let counts =
         qcore_rt::run_on(backend.as_ref(), &circuit.inner, shots, seed).map_err(value_error)?;
     Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+/// As `run(..., method="mps")`, and also returns how much truncation the run needed:
+/// a dict with `discarded_weight` (summed over cuts), `fidelity_lower_bound`,
+/// `max_bond` (largest bond dimension reached) and `truncations` (cuts that dropped
+/// anything), each the worst over the shots.
+///
+/// Truncation follows Aer: after each split, singular values are dropped while their
+/// squared sum stays within `truncation_threshold` (default 1e-16) of the split's
+/// weight, then at most `max_bond` (default: no cap) are kept.
+#[pyfunction]
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None, max_bond = None, truncation_threshold = None))]
+fn run_mps<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+) -> PyResult<(BTreeMap<String, usize>, Bound<'py, PyDict>)> {
+    let backend = mps_backend(noise, max_bond, truncation_threshold);
+    let (counts, report) =
+        qcore_rt::run_mps(&backend, &circuit.inner, shots, seed).map_err(value_error)?;
+    let counts = counts.iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    Ok((counts, report_dict(py, &report)?))
 }
 
 /// Gate and readout errors for `run(..., noise=model)`.
@@ -479,6 +558,11 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 /// With `noise`, the session is one noisy trajectory: every gate it runs gets the
 /// model's error, and readout errors flip the bits `measure` and `apply` report (not
 /// the state). Peeks show the trajectory's current state.
+///
+/// With `method="mps"` the state is a matrix-product state: sessions of hundreds of
+/// qubits work while entanglement stays low. `probabilities` and `statevector` then
+/// need at most 30 qubits, `sample` at most 64, and `truncation()` reports how far
+/// truncation (`max_bond`, `truncation_threshold`, as in `run_mps`) moved the state.
 #[pyclass(name = "Session", module = "qcore")]
 struct PySession {
     inner: qcore_rt::Session,
@@ -487,19 +571,45 @@ struct PySession {
 #[pymethods]
 impl PySession {
     #[new]
-    #[pyo3(signature = (num_qubits, seed = 0, noise = None))]
-    fn new(num_qubits: usize, seed: u64, noise: Option<&PyNoiseModel>) -> PyResult<Self> {
-        match noise {
-            Some(n) => qcore_rt::Session::with_noise(
+    #[pyo3(signature = (num_qubits, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
+    fn new(
+        num_qubits: usize,
+        seed: u64,
+        noise: Option<&PyNoiseModel>,
+        method: &str,
+        max_bond: Option<usize>,
+        truncation_threshold: Option<f64>,
+    ) -> PyResult<Self> {
+        check_mps_only(method, max_bond, truncation_threshold)?;
+        let noise = noise.map(|n| n.inner.clone());
+        match (method, noise) {
+            ("statevector", Some(n)) => {
+                qcore_rt::Session::with_noise(num_qubits, seed, SimOptions::default(), n)
+            }
+            ("statevector", None) => qcore_rt::Session::new(num_qubits, seed),
+            ("mps", noise) => qcore_rt::Session::with_mps(
                 num_qubits,
                 seed,
-                SimOptions::default(),
-                n.inner.clone(),
+                mps_options(max_bond, truncation_threshold),
+                noise,
             ),
-            None => qcore_rt::Session::new(num_qubits, seed),
+            (other, _) => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown method {other:?}: use \"statevector\" or \"mps\""
+                )))
+            }
         }
         .map(|inner| PySession { inner })
         .map_err(value_error)
+    }
+
+    /// For an MPS session, how much truncation the state has needed so far (a dict as
+    /// returned by `run_mps`); `None` for a state-vector session.
+    fn truncation<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        match self.inner.truncation().map_err(value_error)? {
+            Some(r) => Ok(Some(report_dict(py, &r)?)),
+            None => Ok(None),
+        }
     }
 
     #[getter]
@@ -570,6 +680,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyParam>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
+    m.add_function(wrap_pyfunction!(run_mps, m)?)?;
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
     m.add_function(wrap_pyfunction!(maxcut_observable, m)?)?;

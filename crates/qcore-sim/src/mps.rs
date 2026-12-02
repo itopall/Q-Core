@@ -221,6 +221,11 @@ impl MpsState {
         self.sites.iter().skip(1).map(|s| s.l).collect()
     }
 
+    /// The truncation options this state runs with.
+    pub fn options(&self) -> MpsOptions {
+        self.options
+    }
+
     /// Truncation so far.
     pub fn report(&self) -> TruncationReport {
         self.report
@@ -519,6 +524,13 @@ impl MpsState {
         (p0, p1)
     }
 
+    /// Probability that measuring `q` gives 1, without collapsing (the orthogonality
+    /// centre moves to `q`; the state is unchanged).
+    pub fn probability(&mut self, q: Qubit) -> f64 {
+        let (p0, p1) = self.branch_weights(q);
+        p1 / (p0 + p1)
+    }
+
     /// Projective Z-basis measurement of `q` with one draw from `rng`; collapses the
     /// state and returns the outcome.
     pub fn measure(&mut self, q: Qubit, rng: &mut dyn RandomSource) -> bool {
@@ -798,6 +810,30 @@ impl MpsState {
         Ok(clbits)
     }
 
+    /// As [`MpsState::run_circuit`], with the errors of `noise`: each noisy gate's error
+    /// is drawn when the gate runs (Pauli channels one draw, Kraus channels sampled from
+    /// the state), then the readout error takes one draw per measured clbit, in clbit
+    /// order. This is the draw order of one shot of [`MpsBackend`].
+    pub fn run_circuit_with_noise(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        if circuit.num_qubits() != self.num_qubits() {
+            return Err(SimError::CircuitSizeMismatch {
+                state: self.num_qubits(),
+                circuit: circuit.num_qubits(),
+            });
+        }
+        statevector::check_bound(circuit)?;
+        let mut clbits = vec![false; circuit.num_clbits()];
+        let gate_noise = Some(noise).filter(|n| n.has_gate_errors());
+        self.run_ops(circuit, gate_noise, rng, &mut clbits)?;
+        noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+        Ok(clbits)
+    }
+
     /// Runs the ops, with gate errors from `noise` sampled after each noisy gate.
     fn run_ops(
         &mut self,
@@ -880,11 +916,10 @@ impl MpsBackend {
     ) -> Result<(Vec<bool>, TruncationReport), SimError> {
         self.check(circuit)?;
         let mut state = MpsState::zero_with(circuit.num_qubits(), self.options)?;
-        let mut clbits = vec![false; circuit.num_clbits()];
-        state.run_ops(circuit, self.gate_noise(), rng, &mut clbits)?;
-        if let Some(noise) = &self.noise {
-            noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
-        }
+        let clbits = match &self.noise {
+            Some(noise) => state.run_circuit_with_noise(circuit, noise, rng)?,
+            None => state.run_circuit(circuit, rng)?,
+        };
         Ok((clbits, state.report()))
     }
 

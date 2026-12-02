@@ -121,6 +121,34 @@ print(qcore.run(ghz, 10, seed=1, method="stabilizer").keys())   # all 0s or all 
 
 A non-Clifford gate (e.g. `t`) raises a `ValueError` naming the op.
 
+### Many qubits, little entanglement
+
+Any circuit, Clifford or not, runs on the matrix-product-state backend. Its cost
+follows entanglement rather than the qubit count, so chains, shallow
+nearest-neighbour layers, Trotter steps and QAOA on sparse graphs reach hundreds of
+qubits. Circuits that entangle everything are faster on the state vector.
+
+```python
+import qcore
+
+n = 200
+c = qcore.Circuit(n, n)
+for q in range(n):
+    c.ry(0.3, q)
+for q in range(n - 1):
+    c.rzz(0.5, q, q + 1)
+c.measure_all()
+counts = qcore.run(c, 100, seed=1, method="mps")
+counts, report = qcore.run_mps(c, 100, seed=1, max_bond=32)
+print(report)   # discarded_weight, fidelity_lower_bound, max_bond, truncations
+
+s = qcore.Session(n, seed=7, method="mps")   # a 200-qubit interactive session
+```
+
+Truncation follows Aer's `matrix_product_state` rules: singular values are dropped
+while their squared sum stays within `truncation_threshold` (default 1e-16), and at
+most `max_bond` are kept. `fidelity_lower_bound` says how far that moved the state.
+
 ### Noise
 
 Pauli or relaxation (T1/T2) errors after gates and readout errors, simulated with

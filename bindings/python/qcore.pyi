@@ -18,6 +18,10 @@ _PauliTerms = list[tuple[str, float]]
 _Edge = tuple[int, int, float]
 """A weighted graph edge `(i, j, w)`."""
 
+_TruncationReport = dict[str, Union[float, int]]
+"""MPS truncation: `discarded_weight`, `fidelity_lower_bound` (floats), `max_bond`,
+`truncations` (ints)."""
+
 @final
 class Param:
     """A circuit parameter: the angle `coeff × values[index]` once bound."""
@@ -87,9 +91,21 @@ class Session:
 
     With `noise`, every gate gets the model's error and readout errors flip the
     reported bits (not the state); peeks show the current noisy trajectory.
+
+    With `method="mps"` the state is a matrix-product state (hundreds of qubits while
+    entanglement stays low); `probabilities` and `statevector` then need at most 30
+    qubits and `sample` at most 64.
     """
 
-    def __new__(cls, num_qubits: int, seed: int = 0, noise: Optional[NoiseModel] = None) -> Session: ...
+    def __new__(
+        cls,
+        num_qubits: int,
+        seed: int = 0,
+        noise: Optional[NoiseModel] = None,
+        method: Literal["statevector", "mps"] = "statevector",
+        max_bond: Optional[int] = None,
+        truncation_threshold: Optional[float] = None,
+    ) -> Session: ...
     @property
     def num_qubits(self) -> int: ...
     def apply(self, circuit: Circuit) -> list[bool]:
@@ -105,6 +121,8 @@ class Session:
     def expectation(self, terms: _PauliTerms) -> float: ...
     def sample(self, shots: int) -> NDArray[np.int64]:
         """`shots` basis-state indices, shape `(shots,)`; the state does not collapse."""
+    def truncation(self) -> Optional[_TruncationReport]:
+        """How much truncation an MPS session has needed; `None` for a state vector."""
 
 def statevector(
     circuit: Circuit,
@@ -122,9 +140,21 @@ def run(
     shots: int,
     seed: int = 0,
     noise: Optional[NoiseModel] = None,
-    method: Literal["statevector", "stabilizer"] = "statevector",
+    method: Literal["statevector", "stabilizer", "mps"] = "statevector",
+    max_bond: Optional[int] = None,
+    truncation_threshold: Optional[float] = None,
 ) -> dict[str, int]:
     """Counts per bitstring, highest clbit first."""
+
+def run_mps(
+    circuit: Circuit,
+    shots: int,
+    seed: int = 0,
+    noise: Optional[NoiseModel] = None,
+    max_bond: Optional[int] = None,
+    truncation_threshold: Optional[float] = None,
+) -> tuple[dict[str, int], _TruncationReport]:
+    """Counts as `run(..., method="mps")`, and the worst truncation over the shots."""
 
 def expectation(
     circuit: Circuit,
