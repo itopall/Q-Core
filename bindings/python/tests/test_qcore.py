@@ -450,6 +450,43 @@ class MpsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qcore.run(small, 10, method="mps", truncation_threshold=1.5)
 
+    def test_run_auto_reports_the_method_it_ran(self):
+        # Clifford: the stabilizer, also past the state vector's limit.
+        counts, method = qcore.run_auto(self.ghz(300), 100, seed=2)
+        self.assertEqual(method, "stabilizer")
+        self.assertEqual(counts, qcore.run(self.ghz(300), 100, seed=2, method="stabilizer"))
+        # Not Clifford, small: the state vector.
+        small = qcore.Circuit(3, 3)
+        small.ry(0.3, 0)
+        small.cx(0, 1)
+        small.cx(1, 2)
+        small.measure_all()
+        counts, method = qcore.run_auto(small, 500, seed=5)
+        self.assertEqual(method, "statevector")
+        self.assertEqual(counts, qcore.run(small, 500, seed=5))
+        self.assertEqual(counts, qcore.run(small, 500, seed=5, method="auto"))
+        # Not Clifford, 24 qubits, low entanglement: MPS.
+        tilted = qcore.Circuit(24, 24)
+        tilted.ry(0.3, 0)
+        for q in range(23):
+            tilted.cx(q, q + 1)
+        tilted.measure_all()
+        counts, method = qcore.run_auto(tilted, 200, seed=6)
+        self.assertEqual(method, "mps")
+        self.assertEqual(counts, qcore.run(tilted, 200, seed=6, method="mps"))
+        # Kraus noise rules out the stabilizer.
+        noise = qcore.NoiseModel()
+        noise.add_amplitude_damping(0.05)
+        counts, method = qcore.run_auto(self.ghz(4), 300, seed=7, noise=noise)
+        self.assertEqual(method, "statevector")
+        self.assertEqual(counts, qcore.run(self.ghz(4), 300, seed=7, noise=noise))
+        with self.assertRaises(ValueError):
+            qcore.run(small, 10, method="auto", max_bond=8)
+        with self.assertRaises(ValueError):
+            qcore.Session(2, method="auto")
+        with self.assertRaises(ValueError):
+            qcore.estimate(qcore.Circuit(1), [("Z", 1.0)], 10, method="auto")
+
     def test_run_mps_reports_truncation(self):
         counts, report = qcore.run_mps(self.ghz(50), 100, seed=1)
         self.assertEqual(set(counts), {"0" * 50, "1" * 50})
