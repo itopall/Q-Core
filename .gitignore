@@ -4,3 +4,4 @@
 /.venv-fixtures
 __pycache__/
 /bindings/python/target
+/bindings/python/python/qcore/*.so

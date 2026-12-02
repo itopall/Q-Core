@@ -20,7 +20,7 @@ from qiskit_aer import AerSimulator
 
 RING4 = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
 TOLERANCE = 1e-10
-STUB = Path(__file__).resolve().parents[1] / "qcore.pyi"
+STUB = Path(__file__).resolve().parents[1] / "python" / "qcore" / "__init__.pyi"
 
 
 def zz_label(n, i, j):
@@ -422,11 +422,18 @@ def runtime_signature(obj):
 
 
 class StubTests(unittest.TestCase):
-    """`qcore.pyi` names every runtime class, function, method and parameter, and no more."""
+    """`qcore/__init__.pyi` names every runtime class, function, method and parameter, and no more."""
 
     @classmethod
     def setUpClass(cls):
         cls.tree = ast.parse(STUB.read_text(encoding="utf-8"))
+
+    def test_installed_package_ships_stubs(self):
+        # A wheel built from the sdist once lost both files (#60).
+        installed = Path(qcore.__file__).resolve().parent
+        self.assertEqual((installed / "__init__.pyi").read_text(encoding="utf-8"),
+                         STUB.read_text(encoding="utf-8"))
+        self.assertTrue((installed / "py.typed").is_file())
 
     def test_module_names_match(self):
         stub = {n.name for n in self.tree.body

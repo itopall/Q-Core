@@ -4,6 +4,8 @@ description = "OpenQASM 3 subset parser and exporter for Q-Core circuits."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 qcore-ir = { path = "../qcore-ir" }
