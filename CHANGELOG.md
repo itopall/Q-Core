@@ -7,8 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The Python distribution is renamed `qcore-sim` (the import name stays `qcore`)
+  and carries PyPI metadata; the package uses maturin's mixed layout so wheels
+  built from the sdist ship the type stubs and `py.typed` (#60). An environment
+  that has the old `qcore` distribution from a source build needs
+  `pip uninstall qcore` once.
+
 ### Added
 
+- License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
 - Shot-based expectation values: `qcore_rt::estimate`, `estimate_with_noise` and
   `estimate_on` (Python `qcore.estimate`) measure a Pauli observable in qubit-wise
   commuting groups and return the estimate with its standard error, on any backend

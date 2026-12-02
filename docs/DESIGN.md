@@ -152,7 +152,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
      per-shot variance from Aer's density matrix under the same noise.
 9. **Python bindings live outside the Cargo workspace** (`bindings/python`, built
    with maturin) so `cargo test --workspace` never links libpython. Observables
-   cross the boundary as `(label, coeff)` lists.
+   cross the boundary as `(label, coeff)` lists. The distribution is named
+   `qcore-sim` because `qcore` is taken on PyPI by an unrelated project; the
+   import name stays `qcore`, so the two cannot share an environment. The package
+   uses maturin's mixed layout (`python/qcore/`: re-exporting `__init__.py`,
+   `__init__.pyi`, `py.typed`, extension `qcore.qcore`) so wheels built from the
+   sdist keep the stubs (#60). Q-Core is licensed `MIT OR Apache-2.0`.
 10. **OpenQASM 3 is the interchange format,** limited to what `qiskit.qasm3.dumps`
     emits for Q-Core's gate set (`qcore-qasm`). Registers are flattened in
     declaration order; anything outside the subset fails with a line and column
@@ -263,7 +268,7 @@ population of 0, and errors cannot be set per qubit or per gate name; the
 shot-based estimator gives every group the same shot count and groups greedily
 (no shot allocation by variance, no grouping of general commuting terms); the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
-type stubs (`bindings/python/qcore.pyi`, checked against the runtime API by name
+type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name
 and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
 and are not compared; the QASM
 subset has no affine parameter expressions (`theta + 1`), no `negctrl`/`inv`/`pow`

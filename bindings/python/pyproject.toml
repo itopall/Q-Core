@@ -1,13 +1,41 @@
 [build-system]
-requires = ["maturin>=1.8,<2"]
+requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [project]
-name = "qcore"
+# The PyPI name `qcore` belongs to an unrelated project; the import name stays `qcore`.
+name = "qcore-sim"
 version = "0.1.0"
 description = "Python bindings for Q-Core, a quantum circuit simulator in Rust."
+readme = "README.md"
 requires-python = ">=3.9"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+authors = [{ name = "The Q-Core authors" }]
+keywords = ["quantum", "quantum-computing", "simulator", "statevector", "stabilizer", "mps", "qasm"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
 dependencies = ["numpy>=1.21"]
+
+[project.urls]
+Repository = "https://github.com/itopall/Q-Core"
+Changelog = "https://github.com/itopall/Q-Core/blob/main/CHANGELOG.md"
+Issues = "https://github.com/itopall/Q-Core/issues"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
+# Mixed layout: the extension builds as `qcore.qcore`, and `python/qcore/` adds the
+# re-exporting `__init__.py`, the stubs and `py.typed`. Keeping them in the package
+# directory makes wheels built from the sdist ship them too.
+python-source = "python"
+module-name = "qcore.qcore"
