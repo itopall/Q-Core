@@ -54,8 +54,9 @@ impl Default for SimOptions {
     /// All fusion on, SIMD on; parallel from 16 qubits; cache blocking with 2^16-amplitude
     /// (1 MiB) chunks; qubit remapping from 22 qubits. Measured on a 20-thread laptop CPU
     /// (2 MiB L2 per core, 24 MiB L3): threads win from 16 qubits, 2^15–2^16 chunks were
-    /// fastest at 20–24 qubits, and remapping saves 20–30 % once the state outgrows L3
-    /// (64 MiB at 22 qubits) but costs up to 27 % on states that fit (18–21 qubits).
+    /// fastest at 20–24 qubits, and remapping (batched permutations) saves 32–52 % once
+    /// the state outgrows L3 (64 MiB at 22 qubits), costs 23–68 % on states that fit
+    /// (18–20 qubits) and 4–5 % at 21 qubits (`docs/benchmarks/batched-permutation.md`).
     fn default() -> Self {
         SimOptions {
             fuse: true,

@@ -97,7 +97,49 @@ from the `main` build.
   has little left to gain and stays out.
 - **Random circuits gain more than QFT** because they move more qubits per
   permutation, which is where swaps were most expensive.
-- **Not re-measured here:**
-  - The 22-qubit threshold, which was set with swap passes. Cheaper permutations may
-    make remapping pay at 21 qubits.
-  - Single-threaded runs, which never remap and are unchanged.
+- **Not measured here:** single-threaded runs. They never remap, so they are
+  unchanged.
+
+## Threshold re-measured (issue #31)
+
+The 22-qubit default (`SimOptions::remap_min_qubits`) was set with swap passes
+(`qubit-remapping.md`). It was re-measured with the batched pass.
+
+The Python bindings only switch remapping on or off at the default threshold, so the
+measurement used a small Rust program outside the repository:
+
+- It depends on `qcore-qasm` and `qcore-sim` by path and is built with `--release`.
+- It parses the same Qiskit-exported circuits (random depth-20 and QFT, transpiled
+  to Q-Core's basis).
+- It times `StateVector::from_circuit_with` with `remap_min_qubits` set to 0 and to
+  `usize::MAX`, all other options at their defaults, on all cores.
+- The two settings alternate run by run, so drift hits both. Medians are over 41 runs
+  for n ≤ 21 and 15 runs above.
+
+Two full runs, in ms:
+
+| circuit | n | off, run 1 | on, run 1 | change | off, run 2 | on, run 2 | change |
+|---|---|---|---|---|---|---|---|
+| random-d20 | 18 | 12.5 | 17.0 | +36 % | 11.7 | 17.0 | +45 % |
+| random-d20 | 19 | 12.7 | 15.6 | +23 % | 13.2 | 16.4 | +24 % |
+| random-d20 | 20 | 12.9 | 16.7 | +29 % | 12.9 | 16.6 | +28 % |
+| random-d20 | 21 | 41.4 | 41.8 | +1 % | 40.1 | 41.7 | +4 % |
+| random-d20 | 22 | 445.3 | 231.8 | −48 % | 443.0 | 233.3 | −47 % |
+| random-d20 | 23 | 835.7 | 398.4 | −52 % | 807.7 | 398.4 | −51 % |
+| qft | 18 | 8.1 | 11.0 | +35 % | 5.6 | 9.4 | +68 % |
+| qft | 19 | 12.5 | 15.8 | +27 % | 9.8 | 14.2 | +44 % |
+| qft | 20 | 18.6 | 23.1 | +24 % | 19.5 | 26.3 | +35 % |
+| qft | 21 | 62.7 | 60.7 | −3 % | 60.2 | 62.9 | +5 % |
+| qft | 22 | 210.5 | 141.6 | −33 % | 201.6 | 138.0 | −32 % |
+| qft | 23 | 542.5 | 322.3 | −41 % | 511.8 | 303.4 | −41 % |
+
+**The threshold stays at 22.**
+
+- **Up to n = 20**, the state (≤ 16 MiB) fits in L3, and remapping loses 23–68 %:
+  more than with swaps, because more permutations now pass the cost rule.
+- **At n = 21** (32 MiB) it breaks even: −3 to +5 %.
+- **From n = 22** (64 MiB) it gains 32–52 %.
+
+The step from n = 21 to 22 is where the state stops fitting in cache. Off-time jumps
+from 40–63 ms to 200–450 ms there, so the threshold follows the cache size rather
+than the permutation cost. On a CPU with a larger L3 it would move up.
