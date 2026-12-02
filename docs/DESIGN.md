@@ -15,7 +15,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 3. **Backends declare capabilities** (max qubits, gate set, noise support) so the
    runtime can pick one. Built: StateVector (any gate, ≤ 30 qubits), Stabilizer
    (`qcore_sim::stabilizer`, M6) and MPS (`qcore_sim::mps`, M7). Planned:
-   DensityMatrix.
+   DensityMatrix (M8, design in `docs/benchmarks/density-matrix-model.md`).
    - The stabilizer backend is an Aaronson–Gottesman tableau with bit-packed rows:
      O(n) per gate, O(n²) per measurement, about n²/4 bytes. It runs Clifford ops
      only: H, S, S†, X/Y/Z, rotations by multiples of π/2, cx, cz, swap, cp/mcp with
@@ -258,32 +258,38 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
-| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Planned — design first, #57 |
+| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Design proposed — #74 (milestone defined in #57) |
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
 lists them.
 
-M8 scope and open questions (settled in a design record before any code, as M7
-was):
+M8 design (proposed in #74, `docs/benchmarks/density-matrix-model.md`; waiting
+for the owner's approval before any backend code):
 
 - **Purpose.** Exact noisy probabilities and expectations without sampling error,
   as the reference the trajectory paths (state vector, MPS) are checked against.
-  It does not replace them: memory is 4^n, so 16 · 4^n bytes is 256 MiB at 12
-  qubits and 4 GiB at 14 (the proposed hard limit).
-- **Layout.** Either store ρ as a 2n-qubit vector and reuse the state-vector
-  kernels (U on the row qubits, U* on the column qubits), which keeps fusion,
-  SIMD, blocking and the determinism rules for free, or write dedicated kernels
-  that touch ρ once per gate. The design record compares their cost on 8–14
-  qubits.
-- **Noise.** Pauli and Kraus channels become `Σ K ρ K†` on the gate's qubits;
-  readout error applies to the sampled bits, as in Aer. Mid-circuit measurement
-  and reset need a decision: dephase (average over outcomes) when only counts are
-  asked for, or sample and project per shot.
-- **Measurement.** Terminal measurements sample the diagonal once per run, through
-  `SeededRng`, so the same seed gives the same counts.
-- **Interfaces.** `run(..., method="density_matrix")`, a `Session` on ρ, and
-  Python `density_matrix(circuit, noise=...)` returning a `(2**n, 2**n)`
-  `complex128` array.
+  It does not replace them: memory is 16 · 4^n bytes, 256 MiB at 12 qubits (the
+  proposed default limit) and 4 GiB at 14 (the hard limit).
+- **Layout.** ρ is a 2n-qubit vector, row index in the high n bits (so the vector
+  is ρ in row-major order), driven by the state vector's kernel queue: fusion,
+  SIMD, blocking, remapping and the determinism rules carry over. One-qubit gates
+  are one `U ⊗ U*` pass on `(q, q+n)`; two-qubit gates a row pass plus a
+  conjugate column pass with the existing kernels. Measured against a 16×16
+  one-pass kernel for two-qubit gates, which was 2–7× slower on unitary gates.
+- **Noise.** Each error from `NoiseModel::kraus_for` becomes its superoperator
+  `Σ K ⊗ K*`: 4×4 folded into the one-qubit gate's pass, 16×16 through one new
+  kernel that skips zeros (Pauli channels: 64 of 256 entries). Readout errors
+  apply to the sampled bits. No draws for gate errors.
+- **Measurement and reset.** Reset is a channel (no draw), as in Aer. Terminal
+  measurements sample `Re diag(ρ)` once per run with the state vector's sampler.
+  Non-terminal measurements sample and project per shot after a shared prefix;
+  per-outcome branches are left out (2^k copies, no feed-forward to justify them).
+  `Session::measure` samples and projects, `Session::reset` is the channel.
+- **Interfaces.** `DensityMatrix` and `DensityMatrixBackend` in `qcore-sim`,
+  `run_on` and `Session::with_density_matrix` in `qcore-rt`; Python
+  `method="density_matrix"` for `run`, `estimate` and `Session`, plus
+  `density_matrix(circuit, noise=None)` returning a `(2**n, 2**n)` `complex128`
+  array.
 
 Known follow-ups:
 
