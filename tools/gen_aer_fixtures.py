@@ -9,6 +9,9 @@ simulated with AerSimulator(method="statevector"), and written to:
   plus Pauli expectation values from qiskit.quantum_info.Statevector;
 - fixtures/aer/m3_qasm.json         — Qiskit circuits transpiled to Q-Core's
   basis, exported with qiskit.qasm3.dumps, with their Aer state vectors;
+- fixtures/aer/m3_qasm_constructs.json — qiskit.qasm3.dumps output with `input`
+  parameters, custom `gate` definitions and (rewritten) multi-controlled phases,
+  with Aer state vectors of the bound circuits;
 - fixtures/aer/m5_noise.json        — measured circuits with Qiskit noise models
   (depolarizing_error, pauli_error, amplitude_damping_error, phase_damping_error,
   thermal_relaxation_error, ReadoutError) and their exact outcome probabilities
@@ -25,19 +28,23 @@ Pinned versions: tools/requirements-fixtures.txt.
 import json
 import math
 import pathlib
+import re
 
 import qiskit
 import qiskit_aer
 from qiskit import QuantumCircuit, qasm3, transpile
-from qiskit.circuit.library import QFTGate, grover_operator, qaoa_ansatz
+from qiskit.circuit import Parameter
+from qiskit.circuit.library import MCPhaseGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
 from qiskit.circuit.random import random_circuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
+from qiskit.transpiler import Target
 from qiskit_aer import AerSimulator
 
 FIXTURES = pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "aer"
 OUT = FIXTURES / "m1_statevectors.json"
 OUT_M2 = FIXTURES / "m2_variational.json"
 OUT_M3 = FIXTURES / "m3_qasm.json"
+OUT_M3_CONSTRUCTS = FIXTURES / "m3_qasm_constructs.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
 
@@ -156,6 +163,7 @@ def main():
     print(f"wrote {len(cases)} cases to {OUT}")
     write_m2()
     write_m3()
+    write_m3_constructs()
     write_m5()
     write_m6()
 
@@ -324,6 +332,120 @@ def write_m3():
     OUT_M3.write_text(json.dumps({"generator": GENERATOR, "basis": QCORE_BASIS, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} QASM cases to {OUT_M3}")
 
+
+
+# M3 constructs: `input` parameters, `gate` definitions, multi-controlled phases.
+
+
+def qaoa_line4_p2_unbound():
+    cost = SparsePauliOp([zz_label(4, 0, 1), zz_label(4, 1, 2), zz_label(4, 2, 3)], [-0.5, -1.0, -0.25])
+    return to_qcore_basis(qaoa_ansatz(cost, reps=2))
+
+
+def custom_gates_n4():
+    # Not transpiled, so qasm3.dumps writes `gate` definitions: a plain one, a
+    # parameterised one, and one whose body calls both.
+    bell = QuantumCircuit(2, name="bell")
+    bell.h(0)
+    bell.cx(0, 1)
+    b = Parameter("b")
+    pair = QuantumCircuit(2, name="pair")
+    pair.ry(b, 0)
+    pair.cz(0, 1)
+    pair.rz(b / 2, 1)
+    pair.cp(-b, 1, 0)
+    layer = QuantumCircuit(3, name="layer")
+    layer.append(bell.to_gate(), [0, 1])
+    layer.append(pair.assign_parameters([0.7]).to_gate(), [1, 2])
+    layer.t(2)
+    qc = QuantumCircuit(4)
+    qc.append(layer.to_gate(), [0, 1, 2])
+    qc.append(pair.assign_parameters([-1.3]).to_gate(), [3, 0])
+    qc.append(bell.to_gate(), [2, 3])
+    return qc
+
+
+def custom_gate_with_inputs_n3():
+    # A parameterised gate called with `input` parameters.
+    a = Parameter("a")
+    rot = QuantumCircuit(2, name="rot")
+    rot.rx(a, 0)
+    rot.cx(0, 1)
+    rot.rz(-2 * a, 1)
+    theta, phi = Parameter("theta"), Parameter("phi")
+    qc = QuantumCircuit(3)
+    # Not |+>: rx would only add a global phase to that eigenstate.
+    qc.ry(0.4, 0)
+    qc.h(1)
+    qc.ry(-0.9, 2)
+    qc.append(rot.assign_parameters({a: 3 * theta}).to_gate(), [0, 1])
+    qc.append(rot.assign_parameters({a: phi / 2}).to_gate(), [2, 1])
+    qc.ry(theta, 2)
+    return qc
+
+
+def with_mcphase(qc):
+    """`qc` in Q-Core's basis with multi-controlled phases kept, as Q-Core exports it.
+
+    Qiskit 2.6 neither writes nor reads `ctrl @` modifiers: `qasm3.dumps` either
+    decomposes MCPhaseGate in a `gate` definition (with gates outside Q-Core's set)
+    or, when `mcphase` is declared a basis gate, calls it without a definition. The
+    second form is rewritten to `ctrl(n) @ p(λ)`, the only change to Qiskit's text.
+    """
+    lam = Parameter("λ")
+    target = Target.from_configuration(
+        basis_gates=QCORE_BASIS + ["mcphase"],
+        num_qubits=qc.num_qubits,
+        custom_name_mapping={"mcphase": MCPhaseGate(lam, qc.num_qubits - 1)},
+    )
+    tqc = transpile(qc, target=target, optimization_level=0, seed_transpiler=1)
+    text = qasm3.dumps(tqc, basis_gates=["mcphase"])
+    assert "gate " not in text, text
+
+    def ctrl(m):
+        operands = m.group(2).split(", ")
+        return f"ctrl({len(operands) - 1}) @ p({m.group(1)}) {m.group(2)};"
+
+    text, count = re.subn(r"^mcphase\((.*)\) (.*);$", ctrl, text, flags=re.MULTILINE)
+    assert count > 0 and "mcphase" not in text, text
+    return tqc, text
+
+
+# (name, circuit, parameter values in circuit.parameters order — the order in which
+# qasm3.dumps declares the inputs — or None for a bound circuit)
+M3_CONSTRUCT_CASES = [
+    ("qaoa_line4_p2_params", qaoa_line4_p2_unbound(), [0.31, -0.62, 0.45, 1.17]),
+    ("efficient_su2_n3_params", to_qcore_basis(efficient_su2(3, reps=1)),
+     [0.1 + 0.37 * k * (-1) ** k for k in range(12)]),
+    ("custom_gates_n4", custom_gates_n4(), None),
+    ("custom_gate_inputs_n3", custom_gate_with_inputs_n3(), [0.83, -0.29]),
+]
+
+# Grover with the oracle's multi-controlled Z kept as one op.
+M3_MCZ_CASES = [
+    ("grover_n4_m3_12_k2_mcz", grover(4, [3, 12], 2)),
+    ("grover_n5_m1_7_30_k1_mcz", grover(5, [1, 7, 30], 1)),
+]
+
+
+def write_m3_constructs():
+    cases = []
+    for name, qc, values in M3_CONSTRUCT_CASES:
+        case = {"name": name, "num_qubits": qc.num_qubits, "qasm": qasm3.dumps(qc)}
+        if values is not None:
+            assert len(values) == qc.num_parameters, name
+            case["params"] = values
+            qc = qc.assign_parameters(values)
+        case["compare"] = "global_phase"
+        case["amplitudes"] = [[float(a.real), float(a.imag)] for a in statevector(qc)]
+        cases.append(case)
+    for name, qc in M3_MCZ_CASES:
+        tqc, text = with_mcphase(qc)
+        case = {"name": name, "num_qubits": tqc.num_qubits, "qasm": text, "compare": "global_phase"}
+        case["amplitudes"] = [[float(a.real), float(a.imag)] for a in statevector(tqc)]
+        cases.append(case)
+    OUT_M3_CONSTRUCTS.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} QASM construct cases to {OUT_M3_CONSTRUCTS}")
 
 
 # ---------------------------------------------------------------- M5: noise
