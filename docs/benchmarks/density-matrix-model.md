@@ -1,7 +1,16 @@
 # DensityMatrix backend (M8): design record and cost model
 
 **Status:** approved by the owner (#74, PR #77), with the answers to the open
-points recorded at the end. The implementation has its own issue.
+points recorded at the end, and implemented in #78 with this design. Changes
+during implementation:
+
+- Diagonal and X-shaped one-qubit gates run as a row pass and a column pass (the
+  state vector's cheap scale and swap kernels) instead of a dense 4×4 pass.
+- Shots share the ops before the first measurement of any kind (the design said
+  before the first non-terminal one), which is simpler and differs only when a
+  terminal measurement comes before a non-terminal one; with only terminal
+  measurements the whole run is shared, as designed.
+- `Session::density_matrix` also returns |ψ⟩⟨ψ| for state-vector and MPS sessions.
 
 **Recommendation: implement** a fourth `Backend`, `DensityMatrixBackend`, that
 stores ρ as a 2n-qubit vector and drives it with the state vector's own kernel

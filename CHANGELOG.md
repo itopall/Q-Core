@@ -22,6 +22,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- DensityMatrix backend (M8): exact mixed states with every gate error applied as
+  a channel, no trajectories, up to 12 qubits by default and 14 at most.
+  `qcore_sim::DensityMatrix` / `DensityMatrixBackend`,
+  `qcore_rt::Session::with_density_matrix`, Python `method="density_matrix"` for
+  `run`, `estimate` and `Session`, `density_matrix(circuit, noise=None)` and
+  `Session.density_matrix()`. Matches Aer's density matrix within 1e-10
+  (`fixtures/aer/m8_density_matrix.json`); `method="auto"` never picks it. Design
+  in `docs/benchmarks/density-matrix-model.md`.
+  ([#74](https://github.com/itopall/Q-Core/issues/74),
+  [#78](https://github.com/itopall/Q-Core/issues/78))
 - OpenQASM 3: affine angle expressions over `input` parameters (`2*theta - pi/4`,
   `a + b`) and the `negctrl @`, `inv @` and `pow(k) @` modifiers, all lowered to
   existing ops (#73).

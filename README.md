@@ -12,7 +12,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | Path | Role |
 |---|---|
 | `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables |
-| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector, stabilizer, matrix-product state); expectation values; noise models |
+| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector, stabilizer, matrix-product state, density matrix); expectation values; noise models |
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, interactive `Session` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
@@ -242,6 +242,19 @@ entangle.h(0)
 entangle.cx(0, 1)
 s.apply(entangle)
 print(s.measure(0), s.measure(1))   # usually equal, sometimes not
+```
+
+For exact noisy results without sampling error, the density-matrix method applies
+every gate error as a channel to ρ (16 · 4^n bytes: up to 12 qubits by default, 14
+at most). It is the reference the trajectory methods are checked against, and
+`method="auto"` never picks it:
+
+```python
+rho = qcore.density_matrix(entangle, noise=noise)    # (4, 4) complex128 array
+counts = qcore.run(bell, 10_000, seed=1, noise=noise, method="density_matrix")
+s = qcore.Session(2, seed=7, noise=noise, method="density_matrix")
+s.apply(entangle)
+print(s.expectation([("ZZ", 1.0)]))                 # exact Tr(ρ ZZ)
 ```
 
 ### Running Qiskit circuits on Q-Core
