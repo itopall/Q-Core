@@ -53,12 +53,12 @@ impl Exec {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn avx2_available() -> bool {
+pub(crate) fn avx2_available() -> bool {
     is_x86_feature_detected!("avx2")
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn avx2_available() -> bool {
+pub(crate) fn avx2_available() -> bool {
     false
 }
 
