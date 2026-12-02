@@ -17,7 +17,7 @@ quantum advantage.
 | Path | Role |
 |---|---|
 | `crates/qcore-ir` | Circuit IR — the contract every frontend compiles to; `Angle`, `Observable` |
-| `crates/qcore-sim` | `Backend` trait, `StateVector`, gate matrices, `SeededRng`, expectation, `NoiseModel` |
+| `crates/qcore-sim` | `Backend` trait, `StateVector`, `StabilizerState`, gate matrices, `SeededRng`, expectation, `NoiseModel` |
 | `crates/qcore-rt` | `run` / `run_on` → `Counts`; `expectation`; `Session` (apply / measure / peek) |
 | `crates/qcore-algo` | Reference algorithms; `tests/aer_*.rs` cross-check Aer |
 | `crates/qcore-qasm` | OpenQASM 3 subset `parse` / `to_qasm3`; `tests/qiskit_exports.rs` parses real Qiskit output |
