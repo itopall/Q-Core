@@ -144,7 +144,10 @@ every shot (branch sharing would be the next step); Kraus noise is one-qubit onl
 population of 0, `Session` has no noise yet, and errors cannot be set per qubit or
 per gate name;
 expectation values are exact only — no shot-based estimator yet; the Python
-module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
+module returns NumPy arrays for amplitudes, probabilities and samples and ships
+type stubs (`bindings/python/qcore.pyi`, checked against the runtime API by name
+and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
+and are not compared; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`
 modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
 exported; fusion stops at two-qubit blocks on purpose — a cost model showed
