@@ -17,6 +17,13 @@ const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 /// cap only bounds the run time if rounding ever stalls a rotation.
 const MAX_SWEEPS: usize = 60;
 
+/// Smallest column count (of the taller orientation) for which the SVD runs Jacobi on
+/// the triangular factor of a pivoted QR. Below it the QR and the extra products cost
+/// more than the sweeps they save: measured on the MPS benchmark circuits, 4–8 is the
+/// optimum (GHZ chains, whose splits are 4 × 2, ran 2.6× slower with 2), and 16 or
+/// more loses up to 40 % on χ = 4–10 circuits (`docs/benchmarks/mps-speedup.md`).
+const PRECONDITION_MIN_COLS: usize = 8;
+
 /// `A = Q R` for an `m × n` matrix, with `k = min(m, n)`: `Q` is `m × k` with
 /// orthonormal columns, `R` is `k × n` upper triangular. Rank-deficient input is fine:
 /// `Q` stays orthonormal and `R` gets zero rows.
@@ -28,12 +35,42 @@ pub(crate) struct Qr {
 
 /// Householder QR of the row-major `m × n` matrix `a`.
 pub(crate) fn qr(a: &[Complex64], m: usize, n: usize) -> Qr {
+    householder(a, m, n, None)
+}
+
+/// Householder QR with column pivoting: `A P = Q R`, where column `j` of `A P` is
+/// column `perm[j]` of `A`. Each step moves the remaining column of largest norm
+/// (the first one on ties) to the front, so `|R_jj|` does not increase.
+fn qr_pivoted(a: &[Complex64], m: usize, n: usize) -> (Qr, Vec<usize>) {
+    let mut perm: Vec<usize> = (0..n).collect();
+    let f = householder(a, m, n, Some(&mut perm));
+    (f, perm)
+}
+
+fn householder(a: &[Complex64], m: usize, n: usize, mut perm: Option<&mut Vec<usize>>) -> Qr {
     debug_assert_eq!(a.len(), m * n);
     let k = m.min(n);
     let mut w = a.to_vec();
     // Reflector j acts on rows j..m and is stored as a unit vector (or none for H = I).
     let mut reflectors: Vec<Option<Vec<Complex64>>> = Vec::with_capacity(k);
     for j in 0..k {
+        if let Some(perm) = perm.as_deref_mut() {
+            let tail_norm = |c: usize| (j..m).map(|i| w[i * n + c].norm_sqr()).sum::<f64>();
+            let mut best = j;
+            let mut best_norm = tail_norm(j);
+            for c in j + 1..n {
+                let x = tail_norm(c);
+                if x > best_norm {
+                    (best, best_norm) = (c, x);
+                }
+            }
+            if best != j {
+                for i in 0..m {
+                    w.swap(i * n + j, i * n + best);
+                }
+                perm.swap(j, best);
+            }
+        }
         let norm = (j..m).map(|i| w[i * n + j].norm_sqr()).sum::<f64>().sqrt();
         if norm == 0.0 {
             reflectors.push(None);
@@ -106,8 +143,9 @@ pub(crate) struct Svd {
 /// `m · ε` relative; their norms are the singular values, the normalised columns `U`,
 /// and the accumulated rotations `V`. Wide matrices are handled through `A†`. Jacobi
 /// gets small singular values to high relative accuracy, which the truncation rule
-/// reads. A column whose norm is exactly zero gets a zero `U` column; callers drop
-/// those values.
+/// reads. Matrices with two or more columns are first reduced by a pivoted QR (see
+/// the body). An exactly zero singular value may get a zero `U` column and a zero `V†`
+/// row; callers drop those values.
 pub(crate) fn svd(a: &[Complex64], m: usize, n: usize) -> Svd {
     debug_assert_eq!(a.len(), m * n);
     if m < n {
@@ -121,6 +159,46 @@ pub(crate) fn svd(a: &[Complex64], m: usize, n: usize) -> Svd {
             k: t.k,
         };
     }
+    if n < PRECONDITION_MIN_COLS {
+        return jacobi(a, m, n);
+    }
+    // QR preconditioning (Drmač–Veselić): A P = Q R with column pivoting, then Jacobi
+    // on the n × n matrix R† = U₁ S V₁†. So R = V₁ S U₁† and A = (Q V₁) S (P U₁)†.
+    // The pivoted R† is already close to having orthogonal columns, so Jacobi needs far
+    // fewer sweeps, and it works on n rows instead of m.
+    let (f, perm) = qr_pivoted(a, m, n);
+    let t = jacobi(&adjoint(&f.r, n, n), n, n);
+    let v1 = adjoint(&t.vh, n, n);
+    let mut u = vec![ZERO; m * n];
+    for i in 0..m {
+        let row = &mut u[i * n..(i + 1) * n];
+        for l in 0..n {
+            let x = f.q[i * n + l];
+            for (o, y) in row.iter_mut().zip(&v1[l * n..(l + 1) * n]) {
+                *o += x * y;
+            }
+        }
+    }
+    // Row r of (P U₁)† is the conjugate of column r of U₁, with entry j landing on
+    // column perm[j] of A.
+    let mut vh = vec![ZERO; n * n];
+    for r in 0..n {
+        for (j, &c) in perm.iter().enumerate() {
+            vh[r * n + c] = t.u[j * n + r].conj();
+        }
+    }
+    Svd {
+        u,
+        s: t.s,
+        vh,
+        k: n,
+    }
+}
+
+/// One-sided Jacobi SVD of the row-major `m × n` matrix `a`, `m ≥ n`, without
+/// preconditioning.
+fn jacobi(a: &[Complex64], m: usize, n: usize) -> Svd {
+    debug_assert!(m >= n);
     // Work column-major: column c of A is cols[c * m .. (c + 1) * m].
     let mut cols = vec![ZERO; m * n];
     for i in 0..m {
@@ -134,13 +212,18 @@ pub(crate) fn svd(a: &[Complex64], m: usize, n: usize) -> Svd {
         v[c * n + c] = Complex64::new(1.0, 0.0);
     }
     let tol = (m as f64) * f64::EPSILON;
+    let col_norm = |cols: &[Complex64], c: usize| -> f64 {
+        cols[c * m..(c + 1) * m].iter().map(|z| z.norm_sqr()).sum()
+    };
     for _ in 0..MAX_SWEEPS {
         let mut rotated = false;
+        // Squared column norms, exact at the start of each sweep and updated in closed
+        // form after each rotation (‖w_i‖² − t·g, ‖w_j‖² + t·g).
+        let mut d: Vec<f64> = (0..n).map(|c| col_norm(&cols, c)).collect();
         for i in 0..n.saturating_sub(1) {
             for j in i + 1..n {
                 let (ci, cj) = (&cols[i * m..(i + 1) * m], &cols[j * m..(j + 1) * m]);
-                let alpha: f64 = ci.iter().map(|z| z.norm_sqr()).sum();
-                let beta: f64 = cj.iter().map(|z| z.norm_sqr()).sum();
+                let (alpha, beta) = (d[i], d[j]);
                 let gamma: Complex64 = ci.iter().zip(cj).map(|(x, y)| x.conj() * y).sum();
                 let g = gamma.norm();
                 if g == 0.0 || g <= tol * (alpha * beta).sqrt() {
@@ -158,6 +241,8 @@ pub(crate) fn svd(a: &[Complex64], m: usize, n: usize) -> Svd {
                 let s = c * t;
                 rotate(&mut cols, m, i, j, c, s, phase);
                 rotate(&mut v, n, i, j, c, s, phase);
+                d[i] = (alpha - t * g).max(0.0);
+                d[j] = beta + t * g;
             }
         }
         if !rotated {
@@ -299,6 +384,82 @@ mod tests {
         let f = qr(&a, 4, 3);
         assert!(max_diff(&matmul(&f.q, &f.r, 4, 3, 3), &a) < 1e-13);
         assert!(orthonormality_error(&f.q, 4, 3) < 1e-13);
+    }
+
+    #[test]
+    fn pivoted_qr_reconstructs_the_permuted_matrix_with_decreasing_diagonal() {
+        let mut rng = SeededRng::new(6);
+        for (m, n) in SHAPES {
+            let a = random(m, n, &mut rng);
+            let (f, perm) = qr_pivoted(&a, m, n);
+            let qr = matmul(&f.q, &f.r, m, f.k, n);
+            for i in 0..m {
+                for (j, &c) in perm.iter().enumerate() {
+                    assert!((qr[i * n + j] - a[i * n + c]).norm() < 1e-13, "{m}x{n}");
+                }
+            }
+            assert!(orthonormality_error(&f.q, m, f.k) < 1e-13, "{m}x{n}");
+            let diag: Vec<f64> = (0..f.k).map(|i| f.r[i * n + i].norm()).collect();
+            assert!(
+                diag.windows(2).all(|w| w[0] >= w[1] * (1.0 - 1e-12)),
+                "{m}x{n}: {diag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn svd_keeps_graded_singular_values_to_high_relative_accuracy() {
+        // U diag(1, 1e-2, …, 1e-14) V† with random unitaries from QR (8 columns, so the
+        // preconditioned path): every value comes back to within rounding of the input
+        // (~1e-16 absolute), as the truncation rule needs.
+        let mut rng = SeededRng::new(7);
+        let (m, n) = (16, 8);
+        let u = qr(&random(m, n, &mut rng), m, n).q;
+        let v = qr(&random(n, n, &mut rng), n, n).q;
+        let want: Vec<f64> = (0..n).map(|i| 10f64.powi(-2 * i as i32)).collect();
+        let mut us = u.clone();
+        for i in 0..m {
+            for c in 0..n {
+                us[i * n + c] *= want[c];
+            }
+        }
+        let a = matmul(&us, &adjoint(&v, n, n), m, n, n);
+        let f = svd(&a, m, n);
+        for (got, want) in f.s.iter().zip(&want) {
+            // Absolute error at the scale of the largest value, ~1e-16.
+            assert!(
+                (got - want).abs() < 1e-14 * want + 1e-15,
+                "{got:e} vs {want:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn svd_of_rank_deficient_matrices_reconstructs() {
+        let mut rng = SeededRng::new(8);
+        // 12 × 9 of rank 2: the 2-site splits of a low-entanglement state look like this.
+        let a = matmul(&random(12, 2, &mut rng), &random(2, 9, &mut rng), 12, 2, 9);
+        for (m, n, a) in [(12, 9, a.clone()), (9, 12, adjoint(&a, 12, 9))] {
+            let f = svd(&a, m, n);
+            let mut us = f.u.clone();
+            for i in 0..m {
+                for c in 0..f.k {
+                    us[i * f.k + c] *= f.s[c];
+                }
+            }
+            assert!(
+                max_diff(&matmul(&us, &f.vh, m, f.k, n), &a) < 1e-13,
+                "{m}x{n}"
+            );
+            assert!(f.s[2] < 1e-14 * f.s[0], "{m}x{n}: {:?}", f.s);
+            // The two kept columns of U and rows of V† are orthonormal.
+            let u2: Vec<Complex64> = (0..m)
+                .flat_map(|i| f.u[i * f.k..i * f.k + 2].to_vec())
+                .collect();
+            assert!(orthonormality_error(&u2, m, 2) < 1e-13, "{m}x{n}");
+            let v2 = adjoint(&f.vh[..2 * n], 2, n);
+            assert!(orthonormality_error(&v2, n, 2) < 1e-13, "{m}x{n}");
+        }
     }
 
     #[test]

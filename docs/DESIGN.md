@@ -31,13 +31,26 @@ First consumer: **algorithms**, because their results are mathematically checkab
      - Truncation follows Aer's rule (relative discarded weight ≤ 1e-16 by default,
        optional bond cap). Every run reports its discarded weight and a fidelity
        lower bound (`TruncationReport`, `qcore_rt::run_mps`), and
-       `fail_on_truncation` turns a binding cap into an error.
-     - Distant two-qubit gates swap the second qubit next to the first and back.
-       Phases on 3+ qubits are a bond-dimension-2 operator over their span plus one
-       compression sweep, so there is no limit on their size.
+       `fail_on_truncation` turns a binding cap into an error. The bound is
+       `cos²(Σ arcsin √ε)` over the cuts: each cut turns the state by that angle and
+       angles add. Until #63 it was `Π (1 − ε)`, which a test showed can exceed the
+       true fidelity once there are several cuts.
+     - Distant two-qubit gates swap the second qubit next to the first and back,
+       except diagonal ones (`cz`, `cp`, a fused `rzz`), which are a
+       bond-dimension-2 operator over their span plus one compression sweep (#63), as
+       phases on 3+ qubits always were, so there is no limit on their size.
+     - Gate fusion (`MpsOptions::fuse`, default on, runs without gate errors only):
+       one-qubit gates fold into a pending matrix per qubit and into the next
+       two-qubit gate on that qubit; later gates on the same pair multiply into the
+       block, so `rzz` (cx, rz, cx) costs one SVD instead of two. Blocks on disjoint
+       qubits stay open side by side; an op needing one of their qubits, a
+       measurement or a reset applies them first (#63).
      - Terminal measurements are sampled sequentially from the canonical form.
        Pauli, Kraus and readout noise run as trajectories.
-     - QR and the one-sided Jacobi SVD are Q-Core's own (`linalg.rs`). `faer`
+     - QR and the one-sided Jacobi SVD are Q-Core's own (`linalg.rs`). From 8
+       columns up the SVD is QR-preconditioned (Drmač–Veselić): a column-pivoted QR,
+       then Jacobi on R†, which converges in about 3.5 sweeps instead of 6.5; column
+       norms are updated in closed form within a sweep (#63). `faer`
        documents its results as not portable across platforms and can select FMA
        at run time, and `nalgebra` depends on `matrixmultiply`, which does; both
        conflict with the CPU-independence invariant. All MPS work is sequential.
@@ -257,12 +270,14 @@ was):
 
 Known follow-ups:
 
-- The MPS backend has no gate fusion and no automatic backend choice. MPS
+- The MPS backend has no automatic backend choice (a separate decision). MPS
   sessions take Observables of at most 64 qubits (the `PauliString` limit), so
   larger ones need a label-based `expectation` there.
-- Its cost model puts most of the time on circuits that need large bond dimensions
-  in the SVD; QR-preconditioned Jacobi is the next step.
-- Distant diagonal gates could use the operator path instead of swaps.
+- After #63 the SVD still takes 83–89 % of MPS time
+  (`docs/benchmarks/mps-speedup.md`). Next candidates: a blocked or parallel Jacobi
+  that keeps a fixed reduction order, and the operator path for non-diagonal distant
+  gates (`cx` has operator Schmidt rank 2), which the diagonal case suggests would
+  gain little.
 
 On the stabilizer backend, measuring all n qubits costs O(n³) per
 shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
