@@ -12,6 +12,10 @@ simulated with AerSimulator(method="statevector"), and written to:
 - fixtures/aer/m3_qasm_constructs.json — qiskit.qasm3.dumps output with `input`
   parameters, custom `gate` definitions and (rewritten) multi-controlled phases,
   with Aer state vectors of the bound circuits;
+- fixtures/aer/m3_qasm_modifiers.json — affine angle expressions as qasm3.dumps writes
+  them, and `inv @` / `pow(k) @` / `negctrl @` calls (Qiskit 2.6 writes no modifiers,
+  so those call lines are Qiskit's text rewritten), with Aer state vectors of
+  circuits built from Qiskit's own `inverse()`, `power()` and `ctrl_state`;
 - fixtures/aer/m5_noise.json        — measured circuits with Qiskit noise models
   (depolarizing_error, pauli_error, amplitude_damping_error, phase_damping_error,
   thermal_relaxation_error, ReadoutError) and their exact outcome probabilities
@@ -48,7 +52,7 @@ import qiskit
 import qiskit_aer
 from qiskit import QuantumCircuit, qasm3, transpile
 from qiskit.circuit import Parameter
-from qiskit.circuit.library import MCPhaseGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
+from qiskit.circuit.library import MCPhaseGate, PhaseGate, XGate, ZGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
 from qiskit.circuit.random import random_circuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit.transpiler import Target
@@ -59,6 +63,7 @@ OUT = FIXTURES / "m1_statevectors.json"
 OUT_M2 = FIXTURES / "m2_variational.json"
 OUT_M3 = FIXTURES / "m3_qasm.json"
 OUT_M3_CONSTRUCTS = FIXTURES / "m3_qasm_constructs.json"
+OUT_M3_MODIFIERS = FIXTURES / "m3_qasm_modifiers.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
 OUT_M7 = FIXTURES / "m7_mps.json"
@@ -181,6 +186,7 @@ def main():
     write_m2()
     write_m3()
     write_m3_constructs()
+    write_m3_modifiers()
     write_m5()
     write_m6()
     write_m7()
@@ -466,6 +472,167 @@ def write_m3_constructs():
         cases.append(case)
     OUT_M3_CONSTRUCTS.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} QASM construct cases to {OUT_M3_CONSTRUCTS}")
+
+
+# M3 modifiers: affine angle expressions, `inv @`, `pow(k) @`, `negctrl @`.
+
+
+def _blk_circuit(a=None):
+    """A three-qubit block named `blk`, with a rotation by `a` inside when given."""
+    body = QuantumCircuit(3, name="blk")
+    body.h(0)
+    body.t(0)
+    body.cx(0, 1)
+    body.rx(0.7 if a is None else a, 1)
+    body.cp(1.1, 2, 0)
+    body.s(2)
+    body.swap(1, 2)
+    body.ry(-0.4, 0)
+    body.rz(2.3 if a is None else a + 0.3, 2)
+    body.cz(1, 0)
+    return body
+
+
+def _prep(qc):
+    # Not computational-basis states, so a wrong sign or order changes the state.
+    qc.ry(0.4, 0)
+    qc.h(1)
+    qc.ry(-0.9, 2)
+    qc.rx(0.35, 1)
+
+
+def affine_expressions_n3():
+    theta, phi = Parameter("theta"), Parameter("phi")
+    qc = QuantumCircuit(3)
+    _prep(qc)
+    qc.rz(2 * theta - math.pi / 4, 0)
+    qc.rx(theta + phi + 1, 1)
+    qc.p(phi / 2 - theta, 2)
+    qc.cp(theta - 1, 0, 2)
+    qc.ry(0.5 - theta, 1)
+    qc.cx(1, 2)
+    qc.rz(3 * phi + 0.25, 2)
+    return qc
+
+
+def affine_custom_gate_n3():
+    # The gate body holds `a + 0.3`; it is called with affine arguments.
+    a = Parameter("a")
+    theta, phi = Parameter("theta"), Parameter("phi")
+    qc = QuantumCircuit(3)
+    _prep(qc)
+    qc.append(_blk_circuit(a).assign_parameters({a: theta - 1}).to_gate(), [0, 1, 2])
+    qc.append(_blk_circuit(a).assign_parameters({a: phi / 2 + 0.5}).to_gate(), [2, 0, 1])
+    return qc
+
+
+def _modifier_case(name, circuit, replacements, values=None):
+    """`circuit(marked)`: with `marked`, the circuit whose `qasm3.dumps` text is
+    rewritten (each marker line becomes its modifier line); otherwise the reference
+    circuit built from Qiskit's own `inverse()`, `power()` or `ctrl_state`."""
+    text = qasm3.dumps(circuit(True))
+    for old, new in replacements.items():
+        if old.startswith("re:"):  # a call whose gate name Qiskit generates
+            text, count = re.subn("^" + old[3:] + "$", new, text, flags=re.MULTILINE)
+            assert count == 1, (old, text)
+        else:
+            assert text.count("\n" + old + "\n") == 1, (old, text)
+            text = text.replace("\n" + old + "\n", "\n" + new + "\n")
+    ref = circuit(False)
+    case = {"name": name, "num_qubits": ref.num_qubits, "qasm": text, "compare": "global_phase"}
+    if values is not None:
+        case["params"] = values
+        ref = ref.assign_parameters(values)
+    case["amplitudes"] = [[float(a.real), float(a.imag)] for a in statevector(ref)]
+    return case
+
+
+def modifier_cases():
+    def inv_circuit(marked):
+        qc = QuantumCircuit(3)
+        _prep(qc)
+        blk = _blk_circuit().to_gate()
+        qc.append(blk if marked else blk.inverse(), [0, 1, 2])
+        qc.append(blk if marked else blk.inverse(), [2, 0, 1])
+        qc.rx(0.2, 1)
+        return qc
+
+    def pow_circuit(marked):
+        qc = QuantumCircuit(3)
+        _prep(qc)
+        blk = _blk_circuit().to_gate()
+        qc.append(blk if marked else blk.power(3), [0, 1, 2])
+        qc.append(blk if marked else blk.power(-2), [2, 0, 1])
+        qc.rx(0.2, 1)
+        return qc
+
+    def inv_affine_circuit(marked):
+        # The block's rotation takes the affine argument 2*theta - 1.
+        a, theta = Parameter("a"), Parameter("theta")
+        gate = _blk_circuit(a).assign_parameters({a: 2 * theta - 1}).to_gate()
+        qc = QuantumCircuit(3)
+        _prep(qc)
+        qc.append(gate if marked else gate.inverse(), [1, 2, 0])
+        qc.ry(0.3, 0)
+        return qc
+
+    def negctrl_circuit(marked):
+        qc = QuantumCircuit(3)
+        _prep(qc)
+        if marked:
+            qc.cp(0.83, 0, 1)
+            qc.cx(1, 2)
+            qc.cz(2, 0)
+            qc.cp(1.27, 1, 2)
+            qc.cp(1.9, 0, 2)
+        else:
+            qc.append(PhaseGate(0.83).control(1, ctrl_state=0), [0, 1])
+            qc.append(XGate().control(1, ctrl_state=0), [1, 2])
+            qc.append(ZGate().control(1, ctrl_state=0), [2, 0])
+            # q[0] must be 1 and q[1] must be 0: ctrl_state bit k is control k.
+            qc.append(PhaseGate(1.27).control(2, ctrl_state=1), [0, 1, 2])
+            qc.append(ZGate().control(2, ctrl_state=0), [0, 1, 2])
+        qc.rx(0.2, 1)
+        return qc
+
+    return [
+        _modifier_case(
+            "inv_custom_gate_n3", inv_circuit,
+            {"blk q[0], q[1], q[2];": "inv @ blk q[0], q[1], q[2];",
+             "blk q[2], q[0], q[1];": "inv @ blk q[2], q[0], q[1];"}),
+        _modifier_case(
+            "pow_custom_gate_n3", pow_circuit,
+            {"blk q[0], q[1], q[2];": "pow(3) @ blk q[0], q[1], q[2];",
+             "blk q[2], q[0], q[1];": "pow(-2) @ blk q[2], q[0], q[1];"}),
+        _modifier_case(
+            "inv_affine_gate_argument_n3", inv_affine_circuit,
+            {r"re:(_blk_\d+\(theta\) q\[1\], q\[2\], q\[0\]);": r"inv @ \1;"},
+            values=[0.62]),
+        _modifier_case(
+            "negctrl_n3", negctrl_circuit,
+            {"cp(0.83) q[0], q[1];": "negctrl @ p(0.83) q[0], q[1];",
+             "cx q[1], q[2];": "negctrl @ x q[1], q[2];",
+             "cz q[2], q[0];": "negctrl @ z q[2], q[0];",
+             "cp(1.27) q[1], q[2];": "ctrl @ negctrl @ p(1.27) q[0], q[1], q[2];",
+             "cp(1.9) q[0], q[2];": "negctrl(2) @ z q[0], q[1], q[2];"}),
+    ]
+
+
+def write_m3_modifiers():
+    cases = []
+    # Values in `qc.parameters` order (phi, theta), the order qasm3.dumps declares inputs.
+    for name, qc, values in [
+        ("affine_expressions_n3", affine_expressions_n3(), [-1.21, 0.37]),
+        ("affine_custom_gate_n3", affine_custom_gate_n3(), [-1.21, 0.37]),
+    ]:
+        assert qc.num_parameters == len(values), name
+        case = {"name": name, "num_qubits": qc.num_qubits, "qasm": qasm3.dumps(qc),
+                "compare": "global_phase", "params": values}
+        case["amplitudes"] = [[float(a.real), float(a.imag)] for a in statevector(qc.assign_parameters(values))]
+        cases.append(case)
+    cases.extend(modifier_cases())
+    OUT_M3_MODIFIERS.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} QASM modifier cases to {OUT_M3_MODIFIERS}")
 
 
 # ---------------------------------------------------------------- M5: noise

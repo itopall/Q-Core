@@ -23,76 +23,140 @@ const UNSUPPORTED: &[&str] = &[
     "opaque", "return", "extern",
 ];
 
-/// Gate modifiers; only `ctrl` is supported.
+/// Gate modifiers.
 const MODIFIERS: &[&str] = &["ctrl", "negctrl", "inv", "pow"];
 
 /// Built-in constants, which cannot be redeclared.
 const CONSTANTS: &[&str] = &["pi", "π", "tau", "τ", "euler", "ℇ"];
 
-const NOT_LINEAR: &str = "angle must be a constant or a constant multiple of one `input` parameter";
+const NOT_LINEAR: &str =
+    "angle must be a constant or a sum of constant multiples of `input` parameters";
 
 const CTRL_GATES: &str =
-    "`ctrl @` is supported only on p, phase, cp, cphase, z, cz, and on x with one control";
+    "`ctrl @` and `negctrl @` are supported only on p, phase, cp, cphase, z, cz, and on x with one control";
 
-/// The value of an angle expression: a number, or a constant multiple of one
-/// `input` parameter (the only forms an `Angle` can hold).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Val {
-    Num(f64),
-    Param { index: usize, coeff: f64 },
+/// Largest `|k|` accepted by `pow(k) @`.
+const MAX_POW: i64 = 1 << 20;
+
+/// Largest number of ops one modified call may expand to.
+const MAX_EXPANSION: usize = 1 << 22;
+
+/// The value of an angle expression: an affine form `constant + Σ coeff·params[index]`.
+/// A bare `Angle` holds only one of those terms, but rotations and phases add
+/// (`Rz(a + b) = Rz(a)·Rz(b)`), so a form lowers to one gate per term.
+#[derive(Clone, Debug, PartialEq)]
+struct Val {
+    terms: Vec<(usize, f64)>,
+    constant: f64,
 }
 
 impl Val {
-    fn angle(self) -> Angle {
-        match self {
-            Val::Num(v) => Angle::Value(v),
-            Val::Param { index, coeff } => Angle::Param { index, coeff },
+    fn num(constant: f64) -> Val {
+        Val {
+            terms: Vec::new(),
+            constant,
         }
     }
 
-    fn neg(self) -> Val {
-        match self {
-            Val::Num(v) => Val::Num(-v),
-            Val::Param { index, coeff } => Val::Param {
-                index,
-                coeff: -coeff,
-            },
+    fn param(index: usize) -> Val {
+        Val {
+            terms: vec![(index, 1.0)],
+            constant: 0.0,
         }
+    }
+
+    fn is_const(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    fn scale(mut self, k: f64) -> Val {
+        for t in &mut self.terms {
+            t.1 *= k;
+        }
+        self.constant *= k;
+        self
+    }
+
+    fn neg(mut self) -> Val {
+        for t in &mut self.terms {
+            t.1 = -t.1;
+        }
+        self.constant = -self.constant;
+        self
+    }
+
+    fn add(mut self, other: Val) -> Val {
+        for (index, coeff) in other.terms {
+            match self.terms.iter_mut().find(|t| t.0 == index) {
+                Some(t) => t.1 += coeff,
+                None => self.terms.push((index, coeff)),
+            }
+        }
+        self.constant += other.constant;
+        self
+    }
+
+    /// The angles whose sum is this value: one per parameter term, then the constant
+    /// (left out when it is zero and a term exists).
+    fn angles(&self) -> Vec<Angle> {
+        let mut out: Vec<Angle> = self
+            .terms
+            .iter()
+            .map(|&(index, coeff)| Angle::Param { index, coeff })
+            .collect();
+        if out.is_empty() || self.constant != 0.0 {
+            out.push(Angle::Value(self.constant));
+        }
+        out
     }
 }
 
-fn build_op(name: &str, params: &[Val], q: &[usize]) -> Op {
+/// The ops for one call of the standard gate `name`; a parameter that is an affine
+/// form gives one op per term.
+fn build_op(name: &str, params: &[Val], q: &[usize]) -> Vec<Op> {
     let gate = |g: Gate| Op::Gate {
         gate: g,
         target: q[0],
     };
-    let angle = || params[0].angle();
+    let single = |g: Gate| vec![gate(g)];
+    let rotation = |f: fn(Angle) -> Gate| -> Vec<Op> {
+        params[0].angles().into_iter().map(|a| gate(f(a))).collect()
+    };
     match name {
-        "id" => gate(Gate::I),
-        "x" => gate(Gate::X),
-        "y" => gate(Gate::Y),
-        "z" => gate(Gate::Z),
-        "h" => gate(Gate::H),
-        "s" => gate(Gate::S),
-        "sdg" => gate(Gate::Sdg),
-        "t" => gate(Gate::T),
-        "tdg" => gate(Gate::Tdg),
-        "rx" => gate(Gate::Rx(angle())),
-        "ry" => gate(Gate::Ry(angle())),
-        "rz" => gate(Gate::Rz(angle())),
-        "p" | "phase" => gate(Gate::Phase(angle())),
-        "cx" | "CX" => Op::Cx {
+        "id" => single(Gate::I),
+        "x" => single(Gate::X),
+        "y" => single(Gate::Y),
+        "z" => single(Gate::Z),
+        "h" => single(Gate::H),
+        "s" => single(Gate::S),
+        "sdg" => single(Gate::Sdg),
+        "t" => single(Gate::T),
+        "tdg" => single(Gate::Tdg),
+        "rx" => rotation(Gate::Rx),
+        "ry" => rotation(Gate::Ry),
+        "rz" => rotation(Gate::Rz),
+        "p" | "phase" => rotation(Gate::Phase),
+        "cx" | "CX" => vec![Op::Cx {
             control: q[0],
             target: q[1],
-        },
-        "cz" => Op::Cz { a: q[0], b: q[1] },
-        "swap" => Op::Swap { a: q[0], b: q[1] },
+        }],
+        "cz" => vec![Op::Cz { a: q[0], b: q[1] }],
+        "swap" => vec![Op::Swap { a: q[0], b: q[1] }],
         // Only names accepted by `gate_arity` reach here; the last one is cp/cphase.
-        _ => Op::Mcp {
-            qubits: vec![q[0], q[1]],
-            lambda: angle(),
-        },
+        _ => mcp(q, &params[0]),
     }
+}
+
+/// A phase on the state where every qubit of `q` is 1, one op per term of `lambda`.
+fn mcp(q: &[usize], lambda: &Val) -> Vec<Op> {
+    lambda
+        .angles()
+        .into_iter()
+        .map(|a| Op::Mcp {
+            qubits: q.to_vec(),
+            lambda: a,
+        })
+        .collect()
 }
 
 /// True when `ctrl @` with `controls` controls on the standard gate `name` is an op
@@ -105,23 +169,61 @@ fn controllable(name: &str, controls: usize) -> bool {
     }
 }
 
-/// The op for `ctrl(n) @ name(params) q...`; `name` passed `controllable`.
-fn build_controlled(name: &str, controls: usize, params: &[Val], q: &[usize]) -> Op {
+/// The ops for `ctrl(n) @ name(params) q...`; `name` passed `controllable`.
+fn build_controlled(name: &str, controls: usize, params: &[Val], q: &[usize]) -> Vec<Op> {
     match name {
-        "x" => Op::Cx {
+        "x" => vec![Op::Cx {
             control: q[0],
             target: q[1],
-        },
-        "z" if controls == 1 => Op::Cz { a: q[0], b: q[1] },
-        "z" | "cz" => Op::Mcp {
-            qubits: q.to_vec(),
-            lambda: Angle::Value(PI),
-        },
+        }],
+        "z" if controls == 1 => vec![Op::Cz { a: q[0], b: q[1] }],
+        "z" | "cz" => mcp(q, &Val::num(PI)),
         // p, phase, cp, cphase: a phase on the state where every qubit is 1.
-        _ => Op::Mcp {
-            qubits: q.to_vec(),
-            lambda: params[0].angle(),
+        _ => mcp(q, &params[0]),
+    }
+}
+
+/// The inverse of one lowered op: self-inverse gates stay, `s`/`t` swap with their
+/// adjoints, angles change sign.
+fn invert(op: Op) -> Option<Op> {
+    Some(match op {
+        Op::Gate { gate, target } => Op::Gate {
+            gate: match gate {
+                Gate::S => Gate::Sdg,
+                Gate::Sdg => Gate::S,
+                Gate::T => Gate::Tdg,
+                Gate::Tdg => Gate::T,
+                Gate::Rx(a) => Gate::Rx(a.scaled(-1.0)),
+                Gate::Ry(a) => Gate::Ry(a.scaled(-1.0)),
+                Gate::Rz(a) => Gate::Rz(a.scaled(-1.0)),
+                Gate::Phase(a) => Gate::Phase(a.scaled(-1.0)),
+                g @ (Gate::I | Gate::X | Gate::Y | Gate::Z | Gate::H) => g,
+            },
+            target,
         },
+        Op::Mcp { qubits, lambda } => Op::Mcp {
+            qubits,
+            lambda: lambda.scaled(-1.0),
+        },
+        op @ (Op::Cx { .. } | Op::Cz { .. } | Op::Swap { .. }) => op,
+        _ => return None,
+    })
+}
+
+/// The modifiers in front of one gate call.
+struct Mods {
+    /// One entry per control qubit, in operand order; true for `negctrl`.
+    controls: Vec<bool>,
+    /// Net power: `inv @` negates it, `pow(k) @` multiplies it by `k`.
+    exponent: i64,
+}
+
+impl Mods {
+    fn none() -> Mods {
+        Mods {
+            controls: Vec::new(),
+            exponent: 1,
+        }
     }
 }
 
@@ -266,38 +368,12 @@ impl Parser {
 
     fn expr(&mut self) -> Result<Val, ParseError> {
         let mut v = self.term()?;
-        loop {
-            if self.is_sym("+") || self.is_sym("-") {
-                let t = self.next();
-                let rhs = self.term()?;
-                v = self.add(&t, v, rhs, t.tok == Tok::Sym("-"))?;
-            } else {
-                return Ok(v);
-            }
+        while self.is_sym("+") || self.is_sym("-") {
+            let sub = self.next().tok == Tok::Sym("-");
+            let rhs = self.term()?;
+            v = v.add(if sub { rhs.neg() } else { rhs });
         }
-    }
-
-    fn add(&self, at: &Token, a: Val, b: Val, sub: bool) -> Result<Val, ParseError> {
-        let b = if sub { b.neg() } else { b };
-        Ok(match (a, b) {
-            (Val::Num(x), Val::Num(y)) => Val::Num(x + y),
-            (
-                Val::Param { index, coeff: c },
-                Val::Param {
-                    index: other,
-                    coeff: d,
-                },
-            ) if index == other => Val::Param {
-                index,
-                coeff: c + d,
-            },
-            (p @ Val::Param { .. }, Val::Num(z)) | (Val::Num(z), p @ Val::Param { .. })
-                if z == 0.0 =>
-            {
-                p
-            }
-            _ => return self.err(at, NOT_LINEAR),
-        })
+        Ok(v)
     }
 
     fn term(&mut self) -> Result<Val, ParseError> {
@@ -306,30 +382,29 @@ impl Parser {
             if self.is_sym("*") {
                 let t = self.next();
                 let rhs = self.unary()?;
-                v = match (v, rhs) {
-                    (Val::Num(x), Val::Num(y)) => Val::Num(x * y),
-                    (Val::Num(k), Val::Param { index, coeff })
-                    | (Val::Param { index, coeff }, Val::Num(k)) => Val::Param {
-                        index,
-                        coeff: coeff * k,
-                    },
-                    _ => return self.err(&t, NOT_LINEAR),
+                v = match (v.is_const(), rhs.is_const()) {
+                    (_, true) => v.scale(rhs.constant),
+                    (true, false) => rhs.scale(v.constant),
+                    (false, false) => return self.err(&t, NOT_LINEAR),
                 };
             } else if self.is_sym("/") {
                 let t = self.next();
-                let d = match self.unary()? {
-                    Val::Num(d) => d,
-                    Val::Param { .. } => return self.err(&t, NOT_LINEAR),
-                };
-                if d == 0.0 {
+                let d = self.unary()?;
+                if !d.is_const() {
+                    return self.err(&t, NOT_LINEAR);
+                }
+                if d.constant == 0.0 {
                     return self.err(&t, "division by zero");
                 }
-                v = match v {
-                    Val::Num(x) => Val::Num(x / d),
-                    Val::Param { index, coeff } => Val::Param {
-                        index,
-                        coeff: coeff / d,
-                    },
+                v = if v.is_const() {
+                    Val::num(v.constant / d.constant)
+                } else {
+                    // Divide each term, not multiply by 1/d: matches `coeff / d`.
+                    for t in &mut v.terms {
+                        t.1 /= d.constant;
+                    }
+                    v.constant /= d.constant;
+                    v
                 };
             } else {
                 return Ok(v);
@@ -351,19 +426,19 @@ impl Parser {
     fn primary(&mut self) -> Result<Val, ParseError> {
         let t = self.next();
         match &t.tok {
-            Tok::Num(v) => Ok(Val::Num(*v)),
+            Tok::Num(v) => Ok(Val::num(*v)),
             Tok::Ident(name) => {
                 if let Some(frame) = self.frames.last() {
                     if let Some((_, v)) = frame.params.iter().find(|(n, _)| n == name) {
-                        return Ok(*v);
+                        return Ok(v.clone());
                     }
                 } else if let Some(index) = self.inputs.iter().position(|n| n == name) {
-                    return Ok(Val::Param { index, coeff: 1.0 });
+                    return Ok(Val::param(index));
                 }
                 match name.as_str() {
-                    "pi" | "π" => Ok(Val::Num(PI)),
-                    "tau" | "τ" => Ok(Val::Num(TAU)),
-                    "euler" | "ℇ" => Ok(Val::Num(E)),
+                    "pi" | "π" => Ok(Val::num(PI)),
+                    "tau" | "τ" => Ok(Val::num(TAU)),
+                    "euler" | "ℇ" => Ok(Val::num(E)),
                     _ if !self.frames.is_empty() => self.err(
                         &t,
                         format!("unknown name `{name}` (a gate body sees only its own parameters)"),
@@ -645,7 +720,9 @@ impl Parser {
             w if UNSUPPORTED.contains(&w) => {
                 self.err(&t, format!("OpenQASM feature `{w}` is not supported by Q-Core"))
             }
-            w if gate_arity(w).is_some() || self.find_gate(w).is_some() => self.gate_call(&t, 0),
+            w if gate_arity(w).is_some() || self.find_gate(w).is_some() => {
+                self.gate_call(&t, Mods::none())
+            }
             _ if self.registers.iter().any(|r| r.name == word && r.kind == Kind::Bit) => {
                 // `c[i] = measure q[j];`
                 let c = self.operand(Kind::Bit)?;
@@ -668,7 +745,7 @@ impl Parser {
         match &t.tok {
             Tok::Ident(w) if MODIFIERS.contains(&w.as_str()) => self.modified_call(&t),
             Tok::Ident(w) if gate_arity(w).is_some() || self.find_gate(w).is_some() => {
-                self.gate_call(&t, 0)
+                self.gate_call(&t, Mods::none())
             }
             Tok::Ident(w) => self.err(
                 &t,
@@ -757,43 +834,65 @@ impl Parser {
         }
     }
 
-    /// `ctrl @ ... name(params) qubits;`
+    /// `ctrl @ negctrl(n) @ inv @ pow(k) @ ... name(params) qubits;`
     fn modified_call(&mut self, at: &Token) -> Result<(), ParseError> {
-        let mut controls = 0usize;
+        let mut mods = Mods::none();
         loop {
             let t = self.peek().clone();
-            match &t.tok {
-                Tok::Ident(w) if w == "ctrl" => {
+            let Tok::Ident(w) = &t.tok else {
+                return self.gate_call(at, mods);
+            };
+            match w.as_str() {
+                "ctrl" | "negctrl" => {
                     self.next();
                     let mut n = 1;
                     if self.is_sym("(") {
                         self.next();
                         let vt = self.peek().clone();
-                        n = match self.expr()? {
-                            Val::Num(v)
-                                if v >= 1.0 && v.fract() == 0.0 && v <= MAX_PHYSICAL as f64 =>
-                            {
-                                v as usize
-                            }
-                            _ => {
-                                return self.err(
-                                    &vt,
-                                    "the `ctrl` count must be a constant positive integer",
-                                )
-                            }
-                        };
+                        let v = self.expr()?;
+                        if !(v.is_const()
+                            && v.constant >= 1.0
+                            && v.constant.fract() == 0.0
+                            && v.constant <= MAX_PHYSICAL as f64)
+                        {
+                            return self.err(
+                                &vt,
+                                format!("the `{w}` count must be a constant positive integer"),
+                            );
+                        }
+                        n = v.constant as usize;
                         self.expect_sym(")")?;
                     }
                     self.expect_sym("@")?;
-                    controls += n;
+                    mods.controls.extend(std::iter::repeat_n(w == "negctrl", n));
                 }
-                Tok::Ident(w) if MODIFIERS.contains(&w.as_str()) => {
-                    return self.err(
-                        &t,
-                        format!("gate modifier `{w}` is not supported (only `ctrl @`)"),
-                    )
+                "inv" => {
+                    self.next();
+                    self.expect_sym("@")?;
+                    mods.exponent = -mods.exponent;
                 }
-                _ => return self.gate_call(at, controls),
+                "pow" => {
+                    self.next();
+                    self.expect_sym("(")?;
+                    let vt = self.peek().clone();
+                    let v = self.expr()?;
+                    if !(v.is_const()
+                        && v.constant.fract() == 0.0
+                        && v.constant.abs() <= MAX_POW as f64)
+                    {
+                        return self.err(
+                            &vt,
+                            format!("the `pow` exponent must be a constant integer of at most {MAX_POW} in size"),
+                        );
+                    }
+                    self.expect_sym(")")?;
+                    self.expect_sym("@")?;
+                    mods.exponent *= v.constant as i64;
+                    if mods.exponent.abs() > MAX_POW {
+                        return self.err(&vt, format!("the net power exceeds {MAX_POW}"));
+                    }
+                }
+                _ => return self.gate_call(at, mods),
             }
         }
     }
@@ -809,9 +908,9 @@ impl Parser {
         Ok(())
     }
 
-    /// A call of a standard or defined gate, after `controls` control qubits from
-    /// `ctrl @` modifiers.
-    fn gate_call(&mut self, at: &Token, controls: usize) -> Result<(), ParseError> {
+    /// A call of a standard or defined gate, with the modifiers in front of it.
+    fn gate_call(&mut self, at: &Token, mods: Mods) -> Result<(), ParseError> {
+        let controls = mods.controls.len();
         let (name, nt) = self.expect_ident()?;
         let custom = self.find_gate(&name);
         let (num_params, num_qubits) = match (gate_arity(&name), custom) {
@@ -845,13 +944,75 @@ impl Parser {
         }
         self.expect_sym(";")?;
         for tuple in self.broadcast(at, &operands)? {
+            let start = self.ops.len();
             match custom {
                 Some(g) => self.expand(at, g, &params, &tuple)?,
-                None if controls > 0 => {
-                    self.push_op(build_controlled(&name, controls, &params, &tuple), at)
+                None => {
+                    let ops = if controls > 0 {
+                        build_controlled(&name, controls, &params, &tuple)
+                    } else {
+                        build_op(&name, &params, &tuple)
+                    };
+                    for op in ops {
+                        self.push_op(op, at);
+                    }
                 }
-                None => self.push_op(build_op(&name, &params, &tuple), at),
             }
+            if mods.exponent != 1 || mods.controls.contains(&true) {
+                self.apply_modifiers(at, start, &mods, &tuple)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rewrites the ops pushed since `start` (one call of the gate) for `inv`/`pow`
+    /// (inverse, then repeat) and `negctrl` (X on each negated control around it all).
+    fn apply_modifiers(
+        &mut self,
+        at: &Token,
+        start: usize,
+        mods: &Mods,
+        tuple: &[usize],
+    ) -> Result<(), ParseError> {
+        let body: Vec<(Op, usize, usize)> = self.ops.drain(start..).collect();
+        let times = mods.exponent.unsigned_abs() as usize;
+        if times == 0 {
+            // pow(0) is the identity; the qubits were still checked as operands.
+            return Ok(());
+        }
+        if body.len().saturating_mul(times) > MAX_EXPANSION {
+            return self.err(at, "the modified gate expands to too many operations");
+        }
+        let body = if mods.exponent < 0 {
+            let mut inverted = Vec::with_capacity(body.len());
+            for (op, line, col) in body.into_iter().rev() {
+                match invert(op) {
+                    Some(op) => inverted.push((op, line, col)),
+                    None => return self.err(at, "this operation cannot be inverted"),
+                }
+            }
+            inverted
+        } else {
+            body
+        };
+        let flips: Vec<usize> = mods
+            .controls
+            .iter()
+            .zip(tuple)
+            .filter_map(|(&negated, &q)| negated.then_some(q))
+            .collect();
+        let x = |target| Op::Gate {
+            gate: Gate::X,
+            target,
+        };
+        for &q in &flips {
+            self.push_op(x(q), at);
+        }
+        for _ in 0..times {
+            self.ops.extend(body.iter().cloned());
+        }
+        for &q in &flips {
+            self.push_op(x(q), at);
         }
         Ok(())
     }
@@ -880,7 +1041,7 @@ impl Parser {
                 .params
                 .iter()
                 .cloned()
-                .zip(params.iter().copied())
+                .zip(params.iter().cloned())
                 .collect(),
             qubits: def
                 .qubits
