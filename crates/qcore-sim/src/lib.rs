@@ -12,7 +12,10 @@ pub mod stabilizer;
 pub mod statevector;
 
 pub use mps::{MpsBackend, MpsOptions, MpsState, TruncationReport};
-pub use noise::{KrausChannel, NoiseError, NoiseModel, PauliChannel, ReadoutError};
+pub use noise::{
+    KrausChannel, NoiseError, NoiseModel, PauliChannel, QuantumError, ReadoutError,
+    TwoQubitKrausChannel,
+};
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
 pub use statevector::{SimOptions, StateVector};

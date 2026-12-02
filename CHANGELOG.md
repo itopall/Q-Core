@@ -18,6 +18,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 ### Added
 
 - License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
+- Noise per gate name and qubits (`NoiseModel::with_gate_error`, Python `gates=` /
+  `qubits=` on every `add_*` method), two-qubit Kraus channels
+  (`TwoQubitKrausChannel`, Python `add_kraus`) and thermal relaxation with an
+  excited-state population (`thermal_relaxation_with_excited_population`, Python
+  `excited_state_population=`). Existing models keep their counts per seed. Checked
+  against Aer's density matrix (`fixtures/aer/noise_rules.json`).
+  ([#66](https://github.com/itopall/Q-Core/issues/66))
 - Shot-based expectation values: `qcore_rt::estimate`, `estimate_with_noise` and
   `estimate_on` (Python `qcore.estimate`) measure a Pauli observable in qubit-wise
   commuting groups and return the estimate with its standard error, on any backend

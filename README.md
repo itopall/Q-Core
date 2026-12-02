@@ -200,6 +200,22 @@ bell.measure_all()
 print(qcore.run(bell, 10_000, seed=1, noise=noise))   # mostly 00 / 11, some 01 / 10
 ```
 
+Errors can also follow named gates (Aer's names) or specific qubits; the most
+specific rule wins. Two-qubit Kraus errors take 4×4 operators in Qiskit's order:
+
+```python
+import numpy as np
+
+noise = qcore.NoiseModel()
+noise.add_depolarizing(0.01)                                    # every one-qubit gate
+noise.add_depolarizing(0.05, gates=["h"], qubits=[0])           # h on qubit 0 only
+noise.add_thermal_relaxation(50.0, 30.0, 0.1, excited_state_population=0.05,
+                             gates=["rx", "ry"])
+k0 = np.eye(4, dtype=complex); k0[3, 3] = np.sqrt(0.9)
+k1 = np.zeros((4, 4), dtype=complex); k1[0, 3] = np.sqrt(0.1)   # |11> -> |00>
+noise.add_kraus([k0, k1], gates=["cx"])
+```
+
 A `Session` takes the same model, so a game can play on noisy qubits. Each session is
 one trajectory: gates get errors as they run, readout errors flip the reported bit
 (not the state), and the same seed and calls still give the same outcomes:

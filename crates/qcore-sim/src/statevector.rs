@@ -382,6 +382,13 @@ impl StateVector {
         kernels::apply_1q(&mut self.amps, m, q, e);
     }
 
+    /// Applies the 4×4 matrix `m` (index `bit(q0) + 2·bit(q1)`, need not be unitary) to
+    /// qubits `q0`, `q1`, element-wise like every other kernel.
+    pub(crate) fn apply_2q_matrix(&mut self, m: &crate::gates::Mat4, q0: Qubit, q1: Qubit) {
+        let e = self.exec();
+        kernels::apply_2q(&mut self.amps, m, q0, q1, e);
+    }
+
     pub fn apply_cx(&mut self, control: Qubit, target: Qubit) {
         let e = self.exec();
         kernels::apply_cx(&mut self.amps, control, target, e);

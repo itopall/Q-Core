@@ -9,9 +9,14 @@
 //! Kraus channels (amplitude damping, thermal relaxation) depend on the state, so they
 //! are sampled during the run: after each noisy gate one sequential pass computes
 //! `p_i = ‖K_i ψ‖²`, one draw picks `i`, and `K_i / √p_i` is applied with the one-qubit
-//! kernel. Averaged over shots this is exactly `ρ → Σ K_i ρ K_i†`.
+//! kernel. Averaged over shots this is exactly `ρ → Σ K_i ρ K_i†`. Two-qubit Kraus
+//! channels work the same way with a 4×4 operator.
+//!
+//! Errors attach to gates through the model's all-gate slots (`with_one_qubit_error`,
+//! `with_one_qubit_kraus`, `with_two_qubit_error`) or through rules
+//! ([`NoiseModel::with_gate_error`]) that name gates and/or qubits.
 
-use crate::gates::Mat2;
+use crate::gates::{Mat2, Mat4};
 use crate::rng::RandomSource;
 use crate::statevector::StateVector;
 use crate::SimError;
@@ -34,6 +39,10 @@ pub enum NoiseError {
     NotTracePreserving { deviation: f64 },
     /// Relaxation times must be positive, the gate time non-negative, and T2 ≤ 2·T1.
     InvalidRelaxationTimes { t1: f64, t2: f64, time: f64 },
+    /// A gate name a noise rule cannot attach to (see [`NoiseModel::with_gate_error`]).
+    UnknownGate { name: String },
+    /// A rule's qubits are not distinct or not as many as its error acts on.
+    InvalidQubits { qubits: Vec<usize>, expected: usize },
 }
 
 impl fmt::Display for NoiseError {
@@ -60,6 +69,14 @@ impl fmt::Display for NoiseError {
             NoiseError::InvalidRelaxationTimes { t1, t2, time } => write!(
                 f,
                 "invalid relaxation times T1 = {t1}, T2 = {t2}, time = {time}: need T1, T2 > 0, time ≥ 0, T2 ≤ 2·T1"
+            ),
+            NoiseError::UnknownGate { name } => write!(
+                f,
+                "no noise rule for gate {name:?}: use id, x, y, z, h, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap or cp"
+            ),
+            NoiseError::InvalidQubits { qubits, expected } => write!(
+                f,
+                "noise rule qubits {qubits:?}: need {expected} distinct qubits"
             ),
         }
     }
@@ -243,6 +260,20 @@ impl KrausChannel {
         ])
     }
 
+    /// Generalised amplitude damping: amplitude damping towards |0⟩ with weight `1 − p1`
+    /// and towards |1⟩ with weight `p1`, so populations relax towards `(1 − p1, p1)`.
+    fn generalized_amplitude_damping(gamma: f64, p1: f64) -> Result<Self, NoiseError> {
+        let g = probability(gamma)?;
+        let (w0, w1) = ((1.0 - p1).sqrt(), p1.sqrt());
+        let (keep, jump) = ((1.0 - g).sqrt(), g.sqrt());
+        Self::new(vec![
+            [[real(w0), ZERO], [ZERO, real(w0 * keep)]],
+            [[ZERO, real(w0 * jump)], [ZERO, ZERO]],
+            [[real(w1 * keep), ZERO], [ZERO, real(w1)]],
+            [[ZERO, ZERO], [real(w1 * jump), ZERO]],
+        ])
+    }
+
     /// Phase damping (pure dephasing): coherences shrink by `√(1 − lambda)`.
     pub fn phase_damping(lambda: f64) -> Result<Self, NoiseError> {
         let l = probability(lambda)?;
@@ -258,6 +289,23 @@ impl KrausChannel {
     /// damping with γ = 1 − e^{−t/T1} followed by phase damping with
     /// λ = 1 − e^{−2t(1/T2 − 1/(2·T1))}.
     pub fn thermal_relaxation(t1: f64, t2: f64, time: f64) -> Result<Self, NoiseError> {
+        Self::thermal_relaxation_with_excited_population(t1, t2, time, 0.0)
+    }
+
+    /// Thermal relaxation towards the equilibrium populations `(1 − p1, p1)`, as
+    /// Qiskit's `thermal_relaxation_error(t1, t2, time, excited_state_population=p1)`:
+    /// populations relax to equilibrium by `e^{−t/T1}`, coherences decay by
+    /// `e^{−t/T2}`. Built as generalised amplitude damping (γ = 1 − e^{−t/T1}, towards
+    /// |0⟩ with weight `1 − p1` and towards |1⟩ with weight `p1`) followed by the same
+    /// phase damping as [`Self::thermal_relaxation`]. With `p1 = 0` the operators are
+    /// exactly those of [`Self::thermal_relaxation`].
+    pub fn thermal_relaxation_with_excited_population(
+        t1: f64,
+        t2: f64,
+        time: f64,
+        p1: f64,
+    ) -> Result<Self, NoiseError> {
+        let p1 = probability(p1)?;
         let ok = t1.is_finite() && t2.is_finite() && time.is_finite();
         if !ok || t1 <= 0.0 || t2 <= 0.0 || time < 0.0 || t2 > 2.0 * t1 * (1.0 + 1e-12) {
             return Err(NoiseError::InvalidRelaxationTimes { t1, t2, time });
@@ -265,7 +313,11 @@ impl KrausChannel {
         let gamma = 1.0 - (-time / t1).exp();
         let dephasing = (1.0 / t2 - 0.5 / t1).max(0.0);
         let lambda = 1.0 - (-2.0 * time * dephasing).exp();
-        let a = Self::amplitude_damping(gamma)?;
+        let a = if p1 == 0.0 {
+            Self::amplitude_damping(gamma)?
+        } else {
+            Self::generalized_amplitude_damping(gamma, p1)?
+        };
         let p = Self::phase_damping(lambda)?;
         let mut ops = Vec::with_capacity(4);
         for pk in &p.ops {
@@ -301,23 +353,257 @@ impl KrausChannel {
     /// Picks operator `i` with probability `probs[i] / Σ probs` (one draw) and returns
     /// `K_i / √p_i`, the update that keeps the state normalised.
     pub(crate) fn choose(&self, probs: &[f64], rng: &mut dyn RandomSource) -> Mat2 {
-        let total: f64 = probs.iter().sum();
-        let r = rng.next_f64() * total;
-        let last = probs.iter().rposition(|&p| p > 0.0).unwrap_or(0);
-        let mut below = 0.0;
-        let pick = probs
-            .iter()
-            .position(|&p| {
-                below += p;
-                r < below
-            })
-            .unwrap_or(last);
+        let pick = pick(probs, rng);
         let scale = real(1.0 / probs[pick].sqrt());
         let k = self.ops[pick];
         [
             [k[0][0] * scale, k[0][1] * scale],
             [k[1][0] * scale, k[1][1] * scale],
         ]
+    }
+}
+
+/// Index `i` with probability `probs[i] / Σ probs`, from one draw.
+pub(crate) fn pick(probs: &[f64], rng: &mut dyn RandomSource) -> usize {
+    let total: f64 = probs.iter().sum();
+    let r = rng.next_f64() * total;
+    let last = probs.iter().rposition(|&p| p > 0.0).unwrap_or(0);
+    let mut below = 0.0;
+    probs
+        .iter()
+        .position(|&p| {
+            below += p;
+            r < below
+        })
+        .unwrap_or(last)
+}
+
+/// A two-qubit channel given by 4×4 Kraus operators `K_i` with `Σ K_i† K_i = I`.
+///
+/// Rows and columns use Qiskit's order: index `x_0 + 2·x_1`, where `x_0` is the bit of
+/// the gate's first qubit and `x_1` that of its second.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TwoQubitKrausChannel {
+    ops: Vec<Mat4>,
+}
+
+impl TwoQubitKrausChannel {
+    /// A channel from its Kraus operators; `Σ K†K` must equal the identity within 1e-10.
+    /// All-zero operators are dropped.
+    pub fn new(ops: Vec<Mat4>) -> Result<Self, NoiseError> {
+        let ops: Vec<Mat4> = ops
+            .into_iter()
+            .filter(|k| k.iter().flatten().any(|x| *x != ZERO))
+            .collect();
+        let finite = ops
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|x| x.re.is_finite() && x.im.is_finite());
+        let mut deviation: f64 = 0.0;
+        for r in 0..4 {
+            for c in 0..4 {
+                let sum: Complex64 = ops
+                    .iter()
+                    .map(|k| (0..4).map(|i| k[i][r].conj() * k[i][c]).sum::<Complex64>())
+                    .sum();
+                let want = if r == c { ONE } else { ZERO };
+                deviation = deviation.max((sum - want).norm());
+            }
+        }
+        if ops.is_empty() || !finite || !deviation.is_finite() || deviation > 1e-10 {
+            return Err(NoiseError::NotTracePreserving {
+                deviation: if finite { deviation } else { f64::NAN },
+            });
+        }
+        Ok(Self { ops })
+    }
+
+    /// Independent one-qubit channels: `first` on the gate's first qubit, `second` on
+    /// its second (Qiskit's `second.tensor(first)`), with operators `B_j ⊗ A_i` in
+    /// `i`-major order.
+    pub fn product(first: &KrausChannel, second: &KrausChannel) -> Self {
+        let mut ops = Vec::with_capacity(first.ops.len() * second.ops.len());
+        for a in &first.ops {
+            for b in &second.ops {
+                let mut k = [[ZERO; 4]; 4];
+                for (r, row) in k.iter_mut().enumerate() {
+                    for (c, cell) in row.iter_mut().enumerate() {
+                        *cell = a[r & 1][c & 1] * b[r >> 1][c >> 1];
+                    }
+                }
+                ops.push(k);
+            }
+        }
+        // Each factor is trace preserving, so the product is: Σ (B†B ⊗ A†A) = I ⊗ I.
+        Self { ops }
+    }
+
+    /// The Kraus operators `K_i`.
+    pub(crate) fn ops(&self) -> &[Mat4] {
+        &self.ops
+    }
+
+    /// Picks operator `i` with probability `probs[i] / Σ probs` (one draw) and returns
+    /// `K_i / √p_i`.
+    pub(crate) fn choose(&self, probs: &[f64], rng: &mut dyn RandomSource) -> Mat4 {
+        let pick = pick(probs, rng);
+        let scale = real(1.0 / probs[pick].sqrt());
+        let mut k = self.ops[pick];
+        for x in k.iter_mut().flatten() {
+            *x *= scale;
+        }
+        k
+    }
+
+    /// Applies one sampled operator to qubits `(q0, q1)` of `state`: one sequential pass
+    /// for the probabilities `‖K_i ψ‖²`, one draw, then `K_i / √p_i`.
+    pub(crate) fn apply(
+        &self,
+        state: &mut StateVector,
+        q0: Qubit,
+        q1: Qubit,
+        rng: &mut dyn RandomSource,
+    ) {
+        let (b0, b1) = (1usize << q0, 1usize << q1);
+        let amps = state.amplitudes();
+        let mut probs = vec![0.0; self.ops.len()];
+        for i in (0..amps.len()).filter(|i| i & (b0 | b1) == 0) {
+            let x = [amps[i], amps[i | b0], amps[i | b1], amps[i | b0 | b1]];
+            for (p, k) in probs.iter_mut().zip(&self.ops) {
+                for row in k {
+                    *p +=
+                        (row[0] * x[0] + row[1] * x[1] + row[2] * x[2] + row[3] * x[3]).norm_sqr();
+                }
+            }
+        }
+        let m = self.choose(&probs, rng);
+        state.apply_2q_matrix(&m, q0, q1);
+    }
+}
+
+/// An error a noise rule attaches to gates ([`NoiseModel::with_gate_error`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum QuantumError {
+    Pauli(PauliChannel),
+    Kraus(KrausChannel),
+    TwoQubitKraus(TwoQubitKrausChannel),
+}
+
+impl QuantumError {
+    pub fn num_qubits(&self) -> usize {
+        match self {
+            QuantumError::Pauli(p) => p.num_qubits(),
+            QuantumError::Kraus(_) => 1,
+            QuantumError::TwoQubitKraus(_) => 2,
+        }
+    }
+}
+
+impl From<PauliChannel> for QuantumError {
+    fn from(c: PauliChannel) -> Self {
+        QuantumError::Pauli(c)
+    }
+}
+
+impl From<KrausChannel> for QuantumError {
+    fn from(c: KrausChannel) -> Self {
+        QuantumError::Kraus(c)
+    }
+}
+
+impl From<TwoQubitKrausChannel> for QuantumError {
+    fn from(c: TwoQubitKrausChannel) -> Self {
+        QuantumError::TwoQubitKraus(c)
+    }
+}
+
+/// Gate names a rule can name, with the number of qubits of each gate.
+const GATE_NAMES: [(&str, usize); 17] = [
+    ("id", 1),
+    ("x", 1),
+    ("y", 1),
+    ("z", 1),
+    ("h", 1),
+    ("s", 1),
+    ("sdg", 1),
+    ("t", 1),
+    ("tdg", 1),
+    ("rx", 1),
+    ("ry", 1),
+    ("rz", 1),
+    ("p", 1),
+    ("cx", 2),
+    ("cz", 2),
+    ("swap", 2),
+    ("cp", 2),
+];
+
+/// The name of `op` as a noise rule names it, if a rule can name it (Aer's names; a
+/// one-qubit `mcp` is `p`, a two-qubit one `cp`).
+fn gate_name(op: &Op) -> Option<&'static str> {
+    Some(match op {
+        Op::Gate { gate, .. } => match gate {
+            Gate::I => "id",
+            Gate::X => "x",
+            Gate::Y => "y",
+            Gate::Z => "z",
+            Gate::H => "h",
+            Gate::S => "s",
+            Gate::Sdg => "sdg",
+            Gate::T => "t",
+            Gate::Tdg => "tdg",
+            Gate::Rx(_) => "rx",
+            Gate::Ry(_) => "ry",
+            Gate::Rz(_) => "rz",
+            Gate::Phase(_) => "p",
+        },
+        Op::Cx { .. } => "cx",
+        Op::Cz { .. } => "cz",
+        Op::Swap { .. } => "swap",
+        Op::Mcp { qubits, .. } => match qubits.len() {
+            1 => "p",
+            2 => "cp",
+            _ => return None,
+        },
+        Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => return None,
+    })
+}
+
+/// One `with_gate_error` call.
+#[derive(Clone, Debug, PartialEq)]
+struct Rule {
+    /// Gate names; empty for every gate with as many qubits as the error.
+    gates: Vec<String>,
+    /// The op's qubits, in order; `None` for any qubits.
+    qubits: Option<Vec<Qubit>>,
+    error: QuantumError,
+}
+
+impl Rule {
+    fn matches(&self, name: &str, qubits: &[Qubit]) -> bool {
+        qubits.len() == self.error.num_qubits()
+            && (self.gates.is_empty() || self.gates.iter().any(|g| g == name))
+            && self.qubits.as_deref().is_none_or(|q| q == qubits)
+    }
+}
+
+/// A gate error as Kraus operators on the op's qubits, for exact (density-matrix)
+/// simulation: Pauli channels become `√p_P · P` plus `√(1 − Σ p) · I`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum KrausOps {
+    One(Vec<Mat2>, Qubit),
+    /// Operators in Qiskit's order (`x_0 + 2·x_1`) on `(q0, q1)`, the op's qubit order.
+    Two(Vec<Mat4>, Qubit, Qubit),
+}
+
+fn pauli_matrix(p: Option<Pauli>) -> Mat2 {
+    let i = Complex64::new(0.0, 1.0);
+    match p {
+        None => [[ONE, ZERO], [ZERO, ONE]],
+        Some(Pauli::X) => [[ZERO, ONE], [ONE, ZERO]],
+        Some(Pauli::Y) => [[ZERO, -i], [i, ZERO]],
+        Some(Pauli::Z) => [[ONE, ZERO], [ZERO, -ONE]],
     }
 }
 
@@ -338,12 +624,15 @@ pub(crate) enum After<'a> {
     Paulis(Vec<Op>),
     /// A Kraus channel on this qubit, to be sampled from the state.
     Kraus(&'a KrausChannel, Qubit),
+    /// A two-qubit Kraus channel on the op's qubits `(q0, q1)`, in their order.
+    TwoQubitKraus(&'a TwoQubitKrausChannel, Qubit, Qubit),
 }
 
 /// The error a noise model attaches to one op.
 enum Attached<'a> {
     Pauli(&'a PauliChannel),
     Kraus(&'a KrausChannel, Qubit),
+    TwoQubitKraus(&'a TwoQubitKrausChannel, Qubit, Qubit),
 }
 
 /// Misreading a measured bit: it is recorded flipped with these probabilities. The
@@ -383,12 +672,17 @@ impl ReadoutError {
 /// one Pauli channel after every two-qubit gate (`cx`, `cz`, `swap` and two-qubit
 /// `cp`/`mcp`; multi-controlled phases on more qubits get none), and a readout error on
 /// every measured clbit.
+///
+/// Rules from [`NoiseModel::with_gate_error`] refine this per gate name and qubits. Each
+/// gate gets exactly one error: the last added rule naming its qubits that matches,
+/// else the last added rule without qubits that matches, else the all-gate slot.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoiseModel {
     one_qubit: Option<PauliChannel>,
     one_qubit_kraus: Option<KrausChannel>,
     two_qubit: Option<PauliChannel>,
     readout: Option<ReadoutError>,
+    rules: Vec<Rule>,
 }
 
 impl NoiseModel {
@@ -421,6 +715,55 @@ impl NoiseModel {
         Ok(self)
     }
 
+    /// Attaches `error` to the gates named in `gates` (Aer's names: `id`, `x`, `y`, `z`,
+    /// `h`, `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `p`, `cx`, `cz`, `swap`, `cp`;
+    /// empty for every gate with as many qubits as the error) when they act on exactly
+    /// `qubits`, in that order (`None` for any qubits), as Aer's `add_quantum_error` /
+    /// `add_all_qubit_quantum_error`. The error replaces, for those gates, the all-gate
+    /// slot and any earlier rule of the same kind (with or without qubits); errors are
+    /// not composed. For a two-qubit error, its first qubit is the gate's first qubit
+    /// (the control of `cx`).
+    pub fn with_gate_error(
+        mut self,
+        error: impl Into<QuantumError>,
+        gates: &[&str],
+        qubits: Option<&[Qubit]>,
+    ) -> Result<Self, NoiseError> {
+        let error = error.into();
+        let size = error.num_qubits();
+        for &name in gates {
+            match GATE_NAMES.iter().find(|(n, _)| *n == name) {
+                None => {
+                    return Err(NoiseError::UnknownGate {
+                        name: name.to_owned(),
+                    })
+                }
+                Some(&(_, arity)) if arity != size => {
+                    return Err(NoiseError::WrongChannelSize {
+                        expected: arity,
+                        found: size,
+                    })
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(qs) = qubits {
+            let distinct = qs.iter().enumerate().all(|(i, q)| !qs[..i].contains(q));
+            if qs.len() != size || !distinct {
+                return Err(NoiseError::InvalidQubits {
+                    qubits: qs.to_vec(),
+                    expected: size,
+                });
+            }
+        }
+        self.rules.push(Rule {
+            gates: gates.iter().map(|g| (*g).to_owned()).collect(),
+            qubits: qubits.map(<[Qubit]>::to_vec),
+            error,
+        });
+        Ok(self)
+    }
+
     /// Adds `error` to every measured clbit.
     pub fn with_readout_error(mut self, error: ReadoutError) -> Self {
         self.readout = Some(error);
@@ -429,25 +772,92 @@ impl NoiseModel {
 
     /// True when any gate has an error channel (each shot then needs its own run).
     pub fn has_gate_errors(&self) -> bool {
-        self.one_qubit.is_some() || self.one_qubit_kraus.is_some() || self.two_qubit.is_some()
+        self.one_qubit.is_some()
+            || self.one_qubit_kraus.is_some()
+            || self.two_qubit.is_some()
+            || !self.rules.is_empty()
     }
 
     /// True when errors depend on the state, so they are sampled during the run.
     pub(crate) fn has_kraus(&self) -> bool {
         self.one_qubit_kraus.is_some()
+            || self
+                .rules
+                .iter()
+                .any(|r| !matches!(r.error, QuantumError::Pauli(_)))
     }
 
     fn attached(&self, op: &Op) -> Option<Attached<'_>> {
         let qubits = op.qubits();
-        match op {
-            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => None,
-            _ if qubits.len() == 1 => match &self.one_qubit_kraus {
+        let name = gate_name(op)?;
+        let rule = |with_qubits: bool| {
+            self.rules
+                .iter()
+                .rev()
+                .find(|r| r.qubits.is_some() == with_qubits && r.matches(name, &qubits))
+        };
+        if let Some(rule) = rule(true).or_else(|| rule(false)) {
+            return Some(match &rule.error {
+                QuantumError::Pauli(p) => Attached::Pauli(p),
+                QuantumError::Kraus(k) => Attached::Kraus(k, qubits[0]),
+                QuantumError::TwoQubitKraus(k) => Attached::TwoQubitKraus(k, qubits[0], qubits[1]),
+            });
+        }
+        match qubits.len() {
+            1 => match &self.one_qubit_kraus {
                 Some(k) => Some(Attached::Kraus(k, qubits[0])),
                 None => self.one_qubit.as_ref().map(Attached::Pauli),
             },
-            _ if qubits.len() == 2 => self.two_qubit.as_ref().map(Attached::Pauli),
+            2 => self.two_qubit.as_ref().map(Attached::Pauli),
             _ => None,
         }
+    }
+
+    /// The error after `op` as Kraus operators on its qubits, or `None` for no error.
+    /// For backends that apply channels exactly (the planned density matrix, M8).
+    // Not used by a backend yet; the tests check it against the trajectory channels.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn kraus_for(&self, op: &Op) -> Option<KrausOps> {
+        let qubits = op.qubits();
+        Some(match self.attached(op)? {
+            Attached::Kraus(k, q) => KrausOps::One(k.ops().to_vec(), q),
+            Attached::TwoQubitKraus(k, q0, q1) => KrausOps::Two(k.ops().to_vec(), q0, q1),
+            Attached::Pauli(channel) => {
+                let rest = 1.0 - channel.terms.iter().map(|(_, p)| p).sum::<f64>();
+                let terms = std::iter::once((vec![None; channel.num_qubits], rest.max(0.0)))
+                    .chain(channel.terms.iter().cloned());
+                match qubits[..] {
+                    [q] => KrausOps::One(
+                        terms
+                            .map(|(ps, p)| {
+                                let m = pauli_matrix(ps[0]);
+                                let s = real(p.sqrt());
+                                [[m[0][0] * s, m[0][1] * s], [m[1][0] * s, m[1][1] * s]]
+                            })
+                            .collect(),
+                        q,
+                    ),
+                    [q0, q1] => KrausOps::Two(
+                        terms
+                            .map(|(ps, p)| {
+                                let (a, b) = (pauli_matrix(ps[0]), pauli_matrix(ps[1]));
+                                let s = real(p.sqrt());
+                                let mut k = [[ZERO; 4]; 4];
+                                for (r, row) in k.iter_mut().enumerate() {
+                                    for (c, cell) in row.iter_mut().enumerate() {
+                                        *cell = a[r & 1][c & 1] * b[r >> 1][c >> 1] * s;
+                                    }
+                                }
+                                k
+                            })
+                            .collect(),
+                        q0,
+                        q1,
+                    ),
+                    _ => return None,
+                }
+            }
+        })
     }
 
     /// The error after `op` in a trajectory: Pauli gates sampled now (one draw from
@@ -469,6 +879,7 @@ impl NoiseModel {
                 After::Paulis(ops)
             }
             Some(Attached::Kraus(channel, q)) => After::Kraus(channel, q),
+            Some(Attached::TwoQubitKraus(channel, q0, q1)) => After::TwoQubitKraus(channel, q0, q1),
             None => After::Paulis(Vec::new()),
         }
     }
@@ -527,6 +938,11 @@ impl NoiseModel {
                     state.run_ops(&queued, rng, clbits)?;
                     queued = Circuit::new(n, m);
                     channel.apply(state, q, rng);
+                }
+                Some(Attached::TwoQubitKraus(channel, q0, q1)) => {
+                    state.run_ops(&queued, rng, clbits)?;
+                    queued = Circuit::new(n, m);
+                    channel.apply(state, q0, q1, rng);
                 }
                 None => {}
             }
@@ -610,6 +1026,110 @@ pub(crate) fn measured_clbits(circuit: &Circuit) -> Vec<bool> {
 mod tests {
     use super::*;
     use crate::SeededRng;
+
+    /// `‖Σ K†K − I‖_max` for 4×4 operators.
+    fn deviation4(ops: &[Mat4]) -> f64 {
+        let mut worst: f64 = 0.0;
+        for r in 0..4 {
+            for c in 0..4 {
+                let sum: Complex64 = ops
+                    .iter()
+                    .map(|k| (0..4).map(|i| k[i][r].conj() * k[i][c]).sum::<Complex64>())
+                    .sum();
+                worst = worst.max((sum - if r == c { ONE } else { ZERO }).norm());
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn product_of_channels_is_trace_preserving_with_qiskit_order() {
+        let a = KrausChannel::amplitude_damping(0.3).unwrap();
+        let b =
+            KrausChannel::thermal_relaxation_with_excited_population(40.0, 30.0, 3.0, 0.1).unwrap();
+        let p = TwoQubitKrausChannel::product(&a, &b);
+        assert_eq!(p.ops().len(), a.ops().len() * b.ops().len());
+        assert!(deviation4(p.ops()) < 1e-14);
+        // Index x0 + 2·x1: the first factor acts on bit 0. Decay of the first qubit
+        // alone moves |01⟩ (index 1) to |00⟩.
+        let lone = TwoQubitKrausChannel::product(
+            &KrausChannel::amplitude_damping(1.0).unwrap(),
+            &KrausChannel::new(vec![[[ONE, ZERO], [ZERO, ONE]]]).unwrap(),
+        );
+        let moved: f64 = lone.ops().iter().map(|k| k[0][1].norm_sqr()).sum();
+        assert!((moved - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn kraus_for_gives_every_error_as_trace_preserving_operators() {
+        let model = NoiseModel::new()
+            .with_one_qubit_error(PauliChannel::new(&[("X", 0.1), ("Z", 0.2)]).unwrap())
+            .unwrap()
+            .with_two_qubit_error(PauliChannel::new(&[("ZX", 0.3), ("YI", 0.1)]).unwrap())
+            .unwrap()
+            .with_gate_error(KrausChannel::amplitude_damping(0.2).unwrap(), &["h"], None)
+            .unwrap();
+        let x = Op::Gate {
+            gate: Gate::X,
+            target: 3,
+        };
+        let Some(KrausOps::One(ops, 3)) = model.kraus_for(&x) else {
+            panic!("one-qubit Pauli as Kraus")
+        };
+        assert_eq!(ops.len(), 3);
+        // √0.7·I, √0.1·X, √0.2·Z.
+        assert!((ops[0][0][0].re - 0.7f64.sqrt()).abs() < 1e-15);
+        assert!((ops[1][0][1].re - 0.1f64.sqrt()).abs() < 1e-15);
+        assert!((ops[2][1][1].re + 0.2f64.sqrt()).abs() < 1e-15);
+        let cx = Op::Cx {
+            control: 2,
+            target: 0,
+        };
+        let Some(KrausOps::Two(ops, 2, 0)) = model.kraus_for(&cx) else {
+            panic!("two-qubit Pauli as Kraus")
+        };
+        assert!(deviation4(&ops) < 1e-15);
+        // "ZX": X on the first qubit (bit 0), Z on the second: K|00⟩ = √0.3 |01⟩ (index 1).
+        assert!((ops[1][1][0].re - 0.3f64.sqrt()).abs() < 1e-15);
+        let h = Op::Gate {
+            gate: Gate::H,
+            target: 1,
+        };
+        assert_eq!(
+            model.kraus_for(&h),
+            Some(KrausOps::One(
+                KrausChannel::amplitude_damping(0.2).unwrap().ops,
+                1
+            ))
+        );
+        assert_eq!(model.kraus_for(&Op::Measure { qubit: 0, clbit: 0 }), None);
+        assert_eq!(NoiseModel::new().kraus_for(&x), None);
+    }
+
+    #[test]
+    fn excited_population_relaxes_populations_and_keeps_t2() {
+        // ρ = |+⟩⟨+|: after the channel ρ11 = p1 + (1/2 − p1)·e^{−t/T1} and
+        // |ρ01| = e^{−t/T2} / 2.
+        let (t1, t2, t, p1) = (20.0, 30.0, 7.0, 0.15);
+        let k = KrausChannel::thermal_relaxation_with_excited_population(t1, t2, t, p1).unwrap();
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let psi = [real(h), real(h)];
+        let mut rho = [[ZERO; 2]; 2];
+        for op in k.ops() {
+            let v = [
+                op[0][0] * psi[0] + op[0][1] * psi[1],
+                op[1][0] * psi[0] + op[1][1] * psi[1],
+            ];
+            for r in 0..2 {
+                for c in 0..2 {
+                    rho[r][c] += v[r] * v[c].conj();
+                }
+            }
+        }
+        let want11 = p1 + (0.5 - p1) * (-t / t1).exp();
+        assert!((rho[1][1].re - want11).abs() < 1e-14);
+        assert!((rho[0][1].norm() - 0.5 * (-t / t2).exp()).abs() < 1e-14);
+    }
 
     #[test]
     fn depolarizing_follows_qiskits_convention() {
