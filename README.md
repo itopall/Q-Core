@@ -216,6 +216,23 @@ circuit = qcore.from_qasm3(qasm3.dumps(qc))
 print(qcore.statevector(circuit)[:4], circuit.to_qasm3()[:60])
 ```
 
+## Releasing
+
+`.github/workflows/release.yml` builds the Python release artifacts in a
+`manylinux_2_28` container: x86_64 wheels for CPython 3.9–3.14 and the sdist. Each
+wheel is smoke-tested on its Python version and the full suite runs on 3.12.
+
+1. Set `version` in `bindings/python/pyproject.toml` (and the Cargo manifests),
+   update `CHANGELOG.md`, merge.
+2. Create the GitHub release with its tag, `vX.Y.Z`, on the merge commit. The tag
+   push starts the workflow, which checks that the tag matches the version and
+   attaches the wheels, the sdist and `SHA256SUMS` to that release.
+3. To publish on PyPI, run the workflow by hand on the same tag with
+   `publish: true` (Actions → Release → Run workflow, or
+   `gh workflow run release.yml --ref vX.Y.Z -f publish=true`). Upload uses PyPI
+   trusted publishing: the PyPI project `qcore-sim` needs a trusted publisher for
+   this repository, workflow `release.yml` and environment `pypi`.
+
 ## Benchmark
 
 ```bash
