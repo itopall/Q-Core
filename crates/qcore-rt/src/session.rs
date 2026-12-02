@@ -3,7 +3,7 @@
 use num_complex::Complex64;
 use qcore_ir::{Circuit, Observable, Op};
 use qcore_sim::{
-    MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions, StateVector,
+    DensityMatrix, MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions, StateVector,
     TruncationReport,
 };
 
@@ -42,13 +42,24 @@ use qcore_sim::{
 /// - [`Session::truncation`] reports how far truncation moved the state from the exact
 ///   one; with `fail_on_truncation`, a call that would truncate returns
 ///   [`SimError::TruncationRequired`] and leaves the session as it was.
+///
+/// A session made with [`Session::with_density_matrix`] keeps the density matrix ρ
+/// (at most 14 qubits): the exact average over all trajectories of a noisy device.
+/// - gate errors are applied as channels and draw nothing; readout errors flip the
+///   reported bits as above;
+/// - [`Session::measure`] draws its outcome from ρ and projects ρ onto it;
+///   [`Session::reset`] is a channel and draws nothing;
+/// - peeks show ρ: `probabilities` is its diagonal, `expectation` is `Tr(ρO)`,
+///   [`Session::density_matrix`] returns it, and [`Session::amplitudes`] returns
+///   [`SimError::MixedState`] (a mixed state has no amplitude vector).
 #[derive(Clone, Debug)]
 pub struct Session {
     state: Engine,
     pending: Circuit,
     rng: SeededRng,
     noise: Option<NoiseModel>,
-    /// Dense amplitudes of an MPS state, filled by [`Session::amplitudes`].
+    /// Dense amplitudes of an MPS state, filled by [`Session::amplitudes`], or a pure
+    /// state's density matrix, filled by [`Session::density_matrix`].
     dense: Vec<Complex64>,
 }
 
@@ -57,6 +68,7 @@ pub struct Session {
 enum Engine {
     StateVector(StateVector),
     Mps(MpsState),
+    DensityMatrix(DensityMatrix),
 }
 
 impl Session {
@@ -97,6 +109,23 @@ impl Session {
         })
     }
 
+    /// A session on a density matrix (at most 14 qubits), with the errors of `noise`
+    /// applied as channels when given (see the type's documentation).
+    pub fn with_density_matrix(
+        num_qubits: usize,
+        seed: u64,
+        options: SimOptions,
+        noise: Option<NoiseModel>,
+    ) -> Result<Self, SimError> {
+        Ok(Session {
+            state: Engine::DensityMatrix(DensityMatrix::zero_with(num_qubits, options)?),
+            pending: Circuit::new(num_qubits, 0),
+            rng: SeededRng::new(seed),
+            noise,
+            dense: Vec::new(),
+        })
+    }
+
     /// A session whose gates and measurements carry the errors of `noise` (see the
     /// type's documentation). An empty model gives the same outcomes as
     /// [`Session::with_options`].
@@ -115,15 +144,16 @@ impl Session {
         match &self.state {
             Engine::StateVector(sv) => sv.num_qubits(),
             Engine::Mps(mps) => mps.num_qubits(),
+            Engine::DensityMatrix(dm) => dm.num_qubits(),
         }
     }
 
     /// For an MPS session, how much truncation the state has needed so far (after
-    /// running the queued gates); `None` for a state-vector session.
+    /// running the queued gates); `None` for other sessions.
     pub fn truncation(&mut self) -> Result<Option<TruncationReport>, SimError> {
         self.flush()?;
         Ok(match &self.state {
-            Engine::StateVector(_) => None,
+            Engine::StateVector(_) | Engine::DensityMatrix(_) => None,
             Engine::Mps(mps) => Some(mps.report()),
         })
     }
@@ -172,6 +202,7 @@ impl Session {
             return Ok(match &mut self.state {
                 Engine::StateVector(sv) => sv.measure(qubit, &mut self.rng),
                 Engine::Mps(mps) => mps.measure(qubit, &mut self.rng),
+                Engine::DensityMatrix(dm) => dm.measure(qubit, &mut self.rng),
             });
         }
         let mut read = Circuit::new(self.num_qubits(), 1);
@@ -180,13 +211,15 @@ impl Session {
         Ok(self.run(&read)?[0])
     }
 
-    /// Resets `qubit` to |0⟩ (measure, then flip on 1).
+    /// Resets `qubit` to |0⟩ (measure, then flip on 1; a channel without a draw on a
+    /// density matrix).
     pub fn reset(&mut self, qubit: usize) -> Result<(), SimError> {
         self.check(qubit)?;
         self.flush()?;
         match &mut self.state {
             Engine::StateVector(sv) => sv.reset(qubit, &mut self.rng),
             Engine::Mps(mps) => mps.reset(qubit, &mut self.rng),
+            Engine::DensityMatrix(dm) => dm.reset(qubit),
         }
         Ok(())
     }
@@ -194,11 +227,16 @@ impl Session {
     /// Probability of each basis state, without collapsing. An MPS session needs at
     /// most 30 qubits for this.
     pub fn probabilities(&mut self) -> Result<Vec<f64>, SimError> {
+        self.flush()?;
+        if let Engine::DensityMatrix(dm) = &mut self.state {
+            return Ok(dm.probabilities());
+        }
         Ok(self.amplitudes()?.iter().map(|a| a.norm_sqr()).collect())
     }
 
     /// The state's amplitudes (qubit `q` is bit `q` of the index), without collapsing.
-    /// An MPS session needs at most 30 qubits for this.
+    /// An MPS session needs at most 30 qubits for this; a density-matrix session has
+    /// no amplitudes ([`SimError::MixedState`]).
     pub fn amplitudes(&mut self) -> Result<&[Complex64], SimError> {
         self.flush()?;
         match &self.state {
@@ -207,6 +245,32 @@ impl Session {
                 self.dense = mps.amplitudes()?;
                 Ok(&self.dense)
             }
+            Engine::DensityMatrix(_) => Err(SimError::MixedState),
+        }
+    }
+
+    /// The density matrix in row-major order (entry `r · 2^n + c` is `ρ[r][c]`),
+    /// without collapsing: ρ itself for a density-matrix session, |ψ⟩⟨ψ| for the
+    /// others. Needs at most 14 qubits.
+    pub fn density_matrix(&mut self) -> Result<&[Complex64], SimError> {
+        let n = self.num_qubits();
+        if n > DensityMatrix::HARD_MAX_QUBITS {
+            return Err(SimError::TooManyQubits {
+                requested: n,
+                max: DensityMatrix::HARD_MAX_QUBITS,
+            });
+        }
+        self.flush()?;
+        if !matches!(self.state, Engine::DensityMatrix(_)) {
+            let psi = self.amplitudes()?.to_vec();
+            let dim = psi.len();
+            self.dense = (0..dim * dim)
+                .map(|i| psi[i / dim] * psi[i % dim].conj())
+                .collect();
+        }
+        match &mut self.state {
+            Engine::DensityMatrix(dm) => Ok(dm.matrix()),
+            _ => Ok(&self.dense),
         }
     }
 
@@ -223,15 +287,17 @@ impl Session {
                 .map(|(_, a)| a.norm_sqr())
                 .sum(),
             Engine::Mps(mps) => mps.probability(qubit),
+            Engine::DensityMatrix(dm) => dm.probability(qubit),
         })
     }
 
-    /// Exact `⟨ψ|O|ψ⟩`, without collapsing.
+    /// Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix), without collapsing.
     pub fn expectation(&mut self, observable: &Observable) -> Result<f64, SimError> {
         self.flush()?;
-        match &self.state {
+        match &mut self.state {
             Engine::StateVector(sv) => sv.expectation(observable),
             Engine::Mps(mps) => mps.expectation(observable),
+            Engine::DensityMatrix(dm) => dm.expectation(observable),
         }
     }
 
@@ -249,6 +315,7 @@ impl Session {
         self.flush()?;
         Ok(match &mut self.state {
             Engine::StateVector(sv) => sv.sample(shots, &mut self.rng),
+            Engine::DensityMatrix(dm) => dm.sample(shots, &mut self.rng),
             Engine::Mps(mps) => mps
                 .sample(shots, &mut self.rng)
                 .into_iter()
@@ -300,6 +367,10 @@ impl Session {
                 sv.run_circuit_with_noise(circuit, noise, rng)
             }
             (Engine::StateVector(sv), None) => sv.run_circuit(circuit, rng),
+            (Engine::DensityMatrix(dm), Some(noise)) => {
+                dm.run_circuit_with_noise(circuit, noise, rng)
+            }
+            (Engine::DensityMatrix(dm), None) => dm.run_circuit(circuit, rng),
             (Engine::Mps(mps), noise) => {
                 // Only a run that may refuse to truncate can fail after touching the
                 // state, so only then is a snapshot worth its copy.
@@ -858,5 +929,79 @@ mod tests {
             s.truncation(),
             Err(SimError::TruncationRequired { max_bond: 1 })
         );
+    }
+
+    fn dm_session(seed: u64, noise: Option<NoiseModel>) -> Session {
+        Session::with_density_matrix(2, seed, SimOptions::default(), noise).unwrap()
+    }
+
+    #[test]
+    fn density_matrix_sessions_peek_the_exact_noisy_state() {
+        for noise in [pauli_model(), thermal_model()] {
+            let mut s = dm_session(0, Some(noise.clone()));
+            s.apply(&noisy_gates()).unwrap();
+            let mut want = qcore_sim::DensityMatrix::from_circuit_with(
+                &noisy_gates(),
+                Some(&noise),
+                SimOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(s.density_matrix().unwrap(), want.matrix());
+            assert_eq!(s.probabilities().unwrap(), want.probabilities());
+            let zz = Observable::from_labels(&[("ZZ", 1.0), ("XI", 0.5)]).unwrap();
+            assert_eq!(s.expectation(&zz).unwrap(), want.expectation(&zz).unwrap());
+            assert_eq!(s.amplitudes(), Err(SimError::MixedState));
+            // The batch distribution through the backend, and a pure session's ρ.
+            let backend = qcore_sim::DensityMatrixBackend::default().with_noise(noise.clone());
+            let counts =
+                crate::run_on(&backend, &with_measurements(&noisy_gates()), 2000, 4).unwrap();
+            assert_eq!(counts.shots(), 2000);
+        }
+        let mut pure = Session::new(2, 0).unwrap();
+        pure.apply(&noisy_gates()).unwrap();
+        let psi = pure.amplitudes().unwrap().to_vec();
+        let rho = pure.density_matrix().unwrap();
+        // Entry (r, c) = (1, 2) sits at r · 4 + c.
+        assert_eq!(rho[6], psi[1] * psi[2].conj());
+    }
+
+    #[test]
+    fn density_matrix_sessions_match_batch_runs() {
+        // Measure-and-reset rounds on one session follow the exact distribution.
+        const ROUNDS: usize = 20_000;
+        let noise = thermal_model();
+        let gates = noisy_gates();
+        let mut s = dm_session(3, Some(noise.clone()));
+        let mut counts = [0usize; 4];
+        for _ in 0..ROUNDS {
+            s.apply(&gates).unwrap();
+            let b = [s.measure(0).unwrap(), s.measure(1).unwrap()];
+            counts[b[0] as usize + 2 * b[1] as usize] += 1;
+            s.reset(0).unwrap();
+            s.reset(1).unwrap();
+        }
+        let backend = qcore_sim::DensityMatrixBackend::default().with_noise(noise);
+        let batch = crate::run_on(&backend, &with_measurements(&gates), ROUNDS, 1).unwrap();
+        for (k, label) in ["00", "01", "10", "11"].iter().enumerate() {
+            let b = batch.get(label) as f64 / ROUNDS as f64;
+            let f = counts[k] as f64 / ROUNDS as f64;
+            let p = (b + f) / 2.0;
+            let sigma = (2.0 * p * (1.0 - p) / ROUNDS as f64)
+                .sqrt()
+                .max(1.0 / ROUNDS as f64);
+            assert!((f - b).abs() < 5.0 * sigma, "{label}: {f} vs {b}");
+        }
+        // Same seed, same calls, same outcomes; a reset draws nothing.
+        let play = |seed| {
+            let mut s = dm_session(seed, Some(thermal_model()));
+            (0..50)
+                .map(|_| {
+                    s.apply(&gates).unwrap();
+                    s.reset(1).unwrap();
+                    s.measure(0).unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(play(8), play(8));
     }
 }
