@@ -386,8 +386,9 @@ module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name
 and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
 and are not compared; the QASM
-subset has no affine parameter expressions (`theta + 1`), no `negctrl`/`inv`/`pow`
-and no controlled forms of other gates (e.g. `ccx`), and Qiskit's own exporter
+subset takes only affine parameter expressions (#73), `pow(k) @` only for a constant
+integer k, and `ctrl @`/`negctrl @` only on the phase gates, `z`, `cz` and `x` with
+one control, so other controlled forms (e.g. `ccx`) are missing; Qiskit's own exporter
 still writes multi-controlled phases as definitions outside the subset (transpile
 them away, or keep `mcphase` and rewrite it as the fixtures do); fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
