@@ -1,11 +1,12 @@
 //! Noisy runs (quantum trajectories) against Aer's exact noisy distributions
 //! (`fixtures/aer/m5_noise.json`, produced by `tools/gen_aer_fixtures.py` with Qiskit's
-//! own `depolarizing_error`, `pauli_error` and `ReadoutError`). Q-Core rebuilds each
+//! own `depolarizing_error`, `pauli_error`, `amplitude_damping_error`,
+//! `phase_damping_error`, `thermal_relaxation_error` and `ReadoutError`). Q-Core rebuilds each
 //! noise model from the fixture's parameters with its own constructors, so the test
 //! also checks that the conventions agree.
 
 use qcore_qasm::parse;
-use qcore_sim::{NoiseModel, PauliChannel, ReadoutError};
+use qcore_sim::{KrausChannel, NoiseModel, PauliChannel, ReadoutError};
 use serde_json::Value;
 
 const SHOTS: usize = 40_000;
@@ -33,9 +34,24 @@ fn channel(entry: &Value, num_qubits: usize) -> PauliChannel {
     PauliChannel::new(&refs).unwrap()
 }
 
+/// The fixture's one-qubit Kraus channel, if it names one.
+fn kraus(entry: &Value) -> Option<KrausChannel> {
+    if let Some(g) = entry["amplitude_damping"].as_f64() {
+        return Some(KrausChannel::amplitude_damping(g).unwrap());
+    }
+    if let Some(l) = entry["phase_damping"].as_f64() {
+        return Some(KrausChannel::phase_damping(l).unwrap());
+    }
+    let t = entry["thermal_relaxation"].as_array()?;
+    let t: Vec<f64> = t.iter().map(|x| x.as_f64().unwrap()).collect();
+    Some(KrausChannel::thermal_relaxation(t[0], t[1], t[2]).unwrap())
+}
+
 fn noise_model(spec: &Value) -> NoiseModel {
     let mut model = NoiseModel::new();
-    if !spec["one_qubit"].is_null() {
+    if let Some(k) = kraus(&spec["one_qubit"]) {
+        model = model.with_one_qubit_kraus(k);
+    } else if !spec["one_qubit"].is_null() {
         model = model
             .with_one_qubit_error(channel(&spec["one_qubit"], 1))
             .unwrap();
@@ -56,7 +72,7 @@ fn noise_model(spec: &Value) -> NoiseModel {
 fn noisy_counts_match_aer_density_matrix_probabilities() {
     let fixtures = load();
     let cases = fixtures["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 5, "fixture cases");
+    assert_eq!(cases.len(), 9, "fixture cases");
     for (i, case) in cases.iter().enumerate() {
         let name = case["name"].as_str().unwrap();
         let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();

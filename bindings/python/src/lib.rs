@@ -8,7 +8,7 @@ use num_complex::Complex64;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
-use qcore_sim::{NoiseModel, PauliChannel, ReadoutError, SimOptions, StateVector};
+use qcore_sim::{KrausChannel, NoiseModel, PauliChannel, ReadoutError, SimOptions, StateVector};
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -317,9 +317,11 @@ fn run(
 
 /// Gate and readout errors for `run(..., noise=model)`.
 ///
-/// One Pauli channel follows every one-qubit gate and one every two-qubit gate
-/// (`cx`, `cz`, `swap`, `cp`); a readout error flips measured bits. Labels follow
-/// Qiskit: the rightmost character acts on the gate's first qubit.
+/// One channel follows every one-qubit gate (Pauli, or amplitude damping / phase damping
+/// / thermal relaxation) and one Pauli channel every two-qubit gate (`cx`, `cz`,
+/// `swap`, `cp`); a readout error flips measured bits. Labels follow Qiskit: the
+/// rightmost character acts on the gate's first qubit. Setting a one-qubit error
+/// replaces the previous one.
 #[pyclass(name = "NoiseModel", module = "qcore")]
 #[derive(Clone, Default)]
 struct PyNoiseModel {
@@ -357,6 +359,28 @@ impl PyNoiseModel {
     fn add_pauli(&mut self, terms: Vec<(String, f64)>) -> PyResult<()> {
         let refs: Vec<(&str, f64)> = terms.iter().map(|(l, p)| (l.as_str(), *p)).collect();
         self.set_channel(PauliChannel::new(&refs).map_err(value_error)?)
+    }
+
+    /// Amplitude damping (T1 decay) with probability `gamma` after every one-qubit gate.
+    fn add_amplitude_damping(&mut self, gamma: f64) -> PyResult<()> {
+        let channel = KrausChannel::amplitude_damping(gamma).map_err(value_error)?;
+        self.inner = self.inner.clone().with_one_qubit_kraus(channel);
+        Ok(())
+    }
+
+    /// Phase damping (pure dephasing) with parameter `lam` after every one-qubit gate.
+    fn add_phase_damping(&mut self, lam: f64) -> PyResult<()> {
+        let channel = KrausChannel::phase_damping(lam).map_err(value_error)?;
+        self.inner = self.inner.clone().with_one_qubit_kraus(channel);
+        Ok(())
+    }
+
+    /// Thermal relaxation over `time` with times `t1`, `t2` (same unit, `t2 <= 2*t1`)
+    /// after every one-qubit gate, as Qiskit's `thermal_relaxation_error`.
+    fn add_thermal_relaxation(&mut self, t1: f64, t2: f64, time: f64) -> PyResult<()> {
+        let channel = KrausChannel::thermal_relaxation(t1, t2, time).map_err(value_error)?;
+        self.inner = self.inner.clone().with_one_qubit_kraus(channel);
+        Ok(())
     }
 
     /// Readout error: a true 0 is recorded as 1 with `p1_given_0`, a true 1 as 0 with

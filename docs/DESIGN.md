@@ -87,13 +87,24 @@ First consumer: **algorithms**, because their results are mathematically checkab
     rather than being approximated. Global phase is not carried.
 11. **Noise is simulated with quantum trajectories on the state vector**
     (`qcore_sim::noise`):
-    - A `NoiseModel` holds one Pauli channel after every one-qubit gate and one after
-      every two-qubit gate (`cx`, `cz`, `swap`, two-qubit `cp`/`mcp`; multi-controlled
-      phases on 3+ qubits get none), plus a readout error on every measured clbit.
-    - Each shot first samples its errors from the seeded generator, one draw per
-      noisy gate in op order, and inserts them as X/Y/Z gates. The noisy circuit then
-      runs on the normal fast path, so memory stays 2^n instead of a density
+    - A `NoiseModel` holds one channel after every one-qubit gate (Pauli, or a Kraus
+      channel: amplitude damping, phase damping, thermal relaxation) and one Pauli
+      channel after every two-qubit gate (`cx`, `cz`, `swap`, two-qubit `cp`/`mcp`;
+      multi-controlled phases on 3+ qubits get none), plus a readout error on every
+      measured clbit.
+    - Pauli errors: each shot first samples them from the seeded generator, one draw
+      per noisy gate in op order, and inserts them as X/Y/Z gates. The noisy circuit
+      then runs on the normal fast path, so memory stays 2^n instead of a density
       matrix's 4^n.
+    - Kraus errors depend on the state, so they are sampled during the run. The gates
+      queued since the last noisy point run fused. Then one sequential pass computes
+      `p_i = ‖K_i ψ‖²`, one draw picks `i`, and `K_i / √p_i` is applied with the
+      one-qubit kernel. Results stay independent of the thread count.
+    - Models with only Pauli channels keep the pre-sampling path, so their counts per
+      seed did not change when Kraus channels were added (#39).
+    - Thermal relaxation is amplitude damping with γ = 1 − e^{−t/T1}, followed by
+      phase damping with λ = 1 − e^{−2t(1/T2 − 1/(2·T1))}, for T2 ≤ 2·T1 and
+      excited-state population 0, as in Qiskit's default.
     - Readout errors flip the recorded bit, not the state, as in Aer.
     - With readout errors only and terminal measurements, the circuit is still
       simulated once and sampled.
@@ -110,14 +121,14 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
-| M5 | Noise: Pauli channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37 |
-| Later | Stabilizer backend; non-unitary noise (amplitude damping / T1) | — | — |
+| M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
+| Later | Stabilizer backend | — | — |
 
 Known follow-ups: circuits with mid-circuit measurement or reset still re-simulate
-every shot (branch sharing would be the next step); noise covers Pauli channels and
-readout only — amplitude damping and thermal relaxation need state-dependent Kraus
-sampling, `Session` has no noise yet, and errors cannot be set per qubit or per gate
-name;
+every shot (branch sharing would be the next step); Kraus noise is one-qubit only
+(two-qubit errors are Pauli channels), thermal relaxation assumes an excited-state
+population of 0, `Session` has no noise yet, and errors cannot be set per qubit or
+per gate name;
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`

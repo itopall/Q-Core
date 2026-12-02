@@ -8,7 +8,7 @@ pub mod noise;
 pub mod rng;
 pub mod statevector;
 
-pub use noise::{NoiseError, NoiseModel, PauliChannel, ReadoutError};
+pub use noise::{KrausChannel, NoiseError, NoiseModel, PauliChannel, ReadoutError};
 pub use rng::{RandomSource, SeededRng};
 pub use statevector::{SimOptions, StateVector};
 
@@ -207,17 +207,17 @@ impl Backend for StateVectorBackend {
             });
         }
         statevector::check_bound(circuit)?;
-        let noisy;
-        let to_run = match &self.noise {
-            Some(noise) if noise.has_gate_errors() => {
-                noisy = noise.sample_errors(circuit, rng);
-                &noisy
-            }
-            _ => circuit,
-        };
         let mut sv = StateVector::zero_with(circuit.num_qubits(), self.options)?;
         let mut clbits = vec![false; circuit.num_clbits()];
-        sv.run_ops(to_run, rng, &mut clbits)?;
+        match &self.noise {
+            Some(noise) if noise.has_kraus() => {
+                noise.run_trajectory(&mut sv, circuit, rng, &mut clbits)?;
+            }
+            Some(noise) if noise.has_gate_errors() => {
+                sv.run_ops(&noise.sample_errors(circuit, rng), rng, &mut clbits)?;
+            }
+            _ => sv.run_ops(circuit, rng, &mut clbits)?,
+        }
         if let Some(noise) = &self.noise {
             noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
         }
