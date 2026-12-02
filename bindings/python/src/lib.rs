@@ -475,6 +475,10 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 /// once and returns its classical bits; `measure` and `reset` collapse the state;
 /// `probabilities`, `statevector`, `probability`, `expectation` and `sample` peek
 /// without collapsing. The same `seed` and the same calls give the same outcomes.
+///
+/// With `noise`, the session is one noisy trajectory: every gate it runs gets the
+/// model's error, and readout errors flip the bits `measure` and `apply` report (not
+/// the state). Peeks show the trajectory's current state.
 #[pyclass(name = "Session", module = "qcore")]
 struct PySession {
     inner: qcore_rt::Session,
@@ -483,11 +487,19 @@ struct PySession {
 #[pymethods]
 impl PySession {
     #[new]
-    #[pyo3(signature = (num_qubits, seed = 0))]
-    fn new(num_qubits: usize, seed: u64) -> PyResult<Self> {
-        qcore_rt::Session::new(num_qubits, seed)
-            .map(|inner| PySession { inner })
-            .map_err(value_error)
+    #[pyo3(signature = (num_qubits, seed = 0, noise = None))]
+    fn new(num_qubits: usize, seed: u64, noise: Option<&PyNoiseModel>) -> PyResult<Self> {
+        match noise {
+            Some(n) => qcore_rt::Session::with_noise(
+                num_qubits,
+                seed,
+                SimOptions::default(),
+                n.inner.clone(),
+            ),
+            None => qcore_rt::Session::new(num_qubits, seed),
+        }
+        .map(|inner| PySession { inner })
+        .map_err(value_error)
     }
 
     #[getter]

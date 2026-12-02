@@ -229,16 +229,8 @@ impl Backend for StateVectorBackend {
         let mut sv = StateVector::zero_with(circuit.num_qubits(), self.options)?;
         let mut clbits = vec![false; circuit.num_clbits()];
         match &self.noise {
-            Some(noise) if noise.has_kraus() => {
-                noise.run_trajectory(&mut sv, circuit, rng, &mut clbits)?;
-            }
-            Some(noise) if noise.has_gate_errors() => {
-                sv.run_ops(&noise.sample_errors(circuit, rng), rng, &mut clbits)?;
-            }
-            _ => sv.run_ops(circuit, rng, &mut clbits)?,
-        }
-        if let Some(noise) = &self.noise {
-            noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+            Some(noise) => noise.run(&mut sv, circuit, rng, &mut clbits)?,
+            None => sv.run_ops(circuit, rng, &mut clbits)?,
         }
         Ok(clbits)
     }
