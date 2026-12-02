@@ -3,10 +3,15 @@
 //!
 //! Both are written here rather than taken from a crate so that results stay
 //! identical on every CPU and thread count (see `docs/benchmarks/mps-backend-model.md`):
-//! the loops are sequential, use plain `Complex64` arithmetic (Rust never contracts
-//! `a * b + c` into a fused multiply-add on its own) and visit elements in a fixed order.
+//! the arithmetic is plain `f64` (Rust never contracts `a * b + c` into a fused
+//! multiply-add on its own), every sum runs in a fixed order set by the length alone
+//! ([`LANES`]), and the AVX2 build of the loops rounds exactly like the scalar one.
+//! The only threads are those of [`sweeps_blocked`], whose tasks share no data.
 //!
-//! Matrices are row-major `&[Complex64]` slices with explicit dimensions.
+//! Matrices are row-major `&[Complex64]` slices with explicit dimensions at the
+//! interface. Inside, QR and Jacobi work on split columns: column-major, each column's
+//! real parts followed by its imaginary parts, so the loops run over contiguous `f64`
+//! and vectorise (`docs/benchmarks/mps-jacobi.md`).
 
 use num_complex::Complex64;
 
@@ -24,6 +29,13 @@ const MAX_SWEEPS: usize = 60;
 /// more loses up to 40 % on χ = 4–10 circuits (`docs/benchmarks/mps-speedup.md`).
 const PRECONDITION_MIN_COLS: usize = 8;
 
+/// Smallest column count of the matrix Jacobi rotates from which the sweeps run in
+/// blocks on `rayon` threads ([`sweeps_blocked`]). Below it the cyclic order on one
+/// thread is faster: it needs fewer sweeps, and a step has too little work for a
+/// fork-join. Measured on the MPS benchmark: 64 is slower than one thread on QFT,
+/// 128 gains about 1.3× on QFT-16, 192 less (`docs/benchmarks/mps-jacobi.md`).
+const PARALLEL_MIN_COLS: usize = 128;
+
 /// `A = Q R` for an `m × n` matrix, with `k = min(m, n)`: `Q` is `m × k` with
 /// orthonormal columns, `R` is `k × n` upper triangular. Rank-deficient input is fine:
 /// `Q` stays orthonormal and `R` gets zero rows.
@@ -35,7 +47,7 @@ pub(crate) struct Qr {
 
 /// Householder QR of the row-major `m × n` matrix `a`.
 pub(crate) fn qr(a: &[Complex64], m: usize, n: usize) -> Qr {
-    householder(a, m, n, None)
+    householder(a, m, n, None, crate::kernels::avx2_available())
 }
 
 /// Householder QR with column pivoting: `A P = Q R`, where column `j` of `A P` is
@@ -43,19 +55,73 @@ pub(crate) fn qr(a: &[Complex64], m: usize, n: usize) -> Qr {
 /// (the first one on ties) to the front, so `|R_jj|` does not increase.
 fn qr_pivoted(a: &[Complex64], m: usize, n: usize) -> (Qr, Vec<usize>) {
     let mut perm: Vec<usize> = (0..n).collect();
-    let f = householder(a, m, n, Some(&mut perm));
+    let f = householder(a, m, n, Some(&mut perm), crate::kernels::avx2_available());
     (f, perm)
 }
 
-fn householder(a: &[Complex64], m: usize, n: usize, mut perm: Option<&mut Vec<usize>>) -> Qr {
+/// `‖x‖²` of `re + i·im` through the AVX2 build when `avx2` is set.
+fn norm_sqr_parts(re: &[f64], im: &[f64], avx2: bool) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
+        // SAFETY: `avx2` is true only if the CPU reported AVX2 (`householder`).
+        return unsafe { avx2::norm_sqr_parts(re, im) };
+    }
+    let _ = avx2;
+    inner::norm_sqr_parts(re, im)
+}
+
+/// [`inner::reflect`] through the AVX2 build when `avx2` is set.
+fn reflect(vr: &[f64], vi: &[f64], wr: &mut [f64], wi: &mut [f64], avx2: bool) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
+        // SAFETY: `avx2` is true only if the CPU reported AVX2 (`householder`).
+        unsafe { avx2::reflect(vr, vi, wr, wi) };
+        return;
+    }
+    let _ = avx2;
+    inner::reflect(vr, vi, wr, wi);
+}
+
+/// Householder QR on split columns: the matrix is held column-major with each
+/// column's `m` real parts, then its `m` imaginary parts, so that every loop runs over
+/// contiguous memory. `avx2` selects the AVX2 build (honoured only when the CPU has
+/// it); both builds give bit-identical results.
+fn householder(
+    a: &[Complex64],
+    m: usize,
+    n: usize,
+    mut perm: Option<&mut Vec<usize>>,
+    avx2: bool,
+) -> Qr {
     debug_assert_eq!(a.len(), m * n);
+    let avx2 = avx2 && crate::kernels::avx2_available();
     let k = m.min(n);
-    let mut w = a.to_vec();
-    // Reflector j acts on rows j..m and is stored as a unit vector (or none for H = I).
-    let mut reflectors: Vec<Option<Vec<Complex64>>> = Vec::with_capacity(k);
+    let mut w = vec![0.0; 2 * m * n];
+    for i in 0..m {
+        for c in 0..n {
+            let z = a[i * n + c];
+            w[c * 2 * m + i] = z.re;
+            w[c * 2 * m + m + i] = z.im;
+        }
+    }
+    // Rows j..m of column c, as (re, im).
+    fn tail(w: &[f64], m: usize, c: usize, j: usize) -> (&[f64], &[f64]) {
+        let col = &w[c * 2 * m..(c + 1) * 2 * m];
+        (&col[j..m], &col[m + j..])
+    }
+    fn tail_mut(w: &mut [f64], m: usize, c: usize, j: usize) -> (&mut [f64], &mut [f64]) {
+        let (re, im) = w[c * 2 * m..(c + 1) * 2 * m].split_at_mut(m);
+        (&mut re[j..], &mut im[j..])
+    }
+    // Reflector j acts on rows j..m and is stored as a unit vector (re, im), or none
+    // for H = I.
+    let mut reflectors: Vec<Option<(Vec<f64>, Vec<f64>)>> = Vec::with_capacity(k);
     for j in 0..k {
         if let Some(perm) = perm.as_deref_mut() {
-            let tail_norm = |c: usize| (j..m).map(|i| w[i * n + c].norm_sqr()).sum::<f64>();
+            let tail_norm = |c: usize| {
+                let (re, im) = tail(&w, m, c, j);
+                norm_sqr_parts(re, im, avx2)
+            };
             let mut best = j;
             let mut best_norm = tail_norm(j);
             for c in j + 1..n {
@@ -65,18 +131,18 @@ fn householder(a: &[Complex64], m: usize, n: usize, mut perm: Option<&mut Vec<us
                 }
             }
             if best != j {
-                for i in 0..m {
-                    w.swap(i * n + j, i * n + best);
-                }
+                let (lo, hi) = w.split_at_mut(best * 2 * m);
+                lo[j * 2 * m..(j + 1) * 2 * m].swap_with_slice(&mut hi[..2 * m]);
                 perm.swap(j, best);
             }
         }
-        let norm = (j..m).map(|i| w[i * n + j].norm_sqr()).sum::<f64>().sqrt();
+        let (xr, xi) = tail(&w, m, j, j);
+        let norm = norm_sqr_parts(xr, xi, avx2).sqrt();
         if norm == 0.0 {
             reflectors.push(None);
             continue;
         }
-        let x0 = w[j * n + j];
+        let x0 = Complex64::new(xr[0], xi[0]);
         // alpha = -e^{i arg x0} ‖x‖ avoids cancellation in v0 = x0 - alpha.
         let phase = if x0.norm() == 0.0 {
             Complex64::new(1.0, 0.0)
@@ -84,48 +150,52 @@ fn householder(a: &[Complex64], m: usize, n: usize, mut perm: Option<&mut Vec<us
             x0 / x0.norm()
         };
         let alpha = -phase * norm;
-        let mut v: Vec<Complex64> = (j..m).map(|i| w[i * n + j]).collect();
-        v[0] -= alpha;
-        let vnorm = v.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
+        let (mut vr, mut vi) = (xr.to_vec(), xi.to_vec());
+        vr[0] -= alpha.re;
+        vi[0] -= alpha.im;
+        let vnorm = norm_sqr_parts(&vr, &vi, avx2).sqrt();
         if vnorm == 0.0 {
             reflectors.push(None);
             continue;
         }
-        for z in &mut v {
-            *z /= vnorm;
+        for x in vr.iter_mut().chain(vi.iter_mut()) {
+            *x /= vnorm;
         }
-        // Apply H = I - 2 v v† to the trailing columns j..n.
+        // Apply H to the trailing columns j..n.
         for c in j..n {
-            let dot: Complex64 = (j..m).map(|i| v[i - j].conj() * w[i * n + c]).sum();
-            let scale = dot * 2.0;
-            for i in j..m {
-                w[i * n + c] -= v[i - j] * scale;
-            }
+            let (wr, wi) = tail_mut(&mut w, m, c, j);
+            reflect(&vr, &vi, wr, wi, avx2);
         }
-        reflectors.push(Some(v));
+        reflectors.push(Some((vr, vi)));
     }
     let mut r = vec![ZERO; k * n];
-    for i in 0..k {
-        for c in i..n {
-            r[i * n + c] = w[i * n + c];
+    for c in 0..n {
+        let col = &w[c * 2 * m..(c + 1) * 2 * m];
+        for i in 0..k.min(c + 1) {
+            r[i * n + c] = Complex64::new(col[i], col[m + i]);
         }
     }
-    // Q = H_0 H_1 … H_{k-1} applied to the first k columns of the identity.
-    let mut q = vec![ZERO; m * k];
-    for i in 0..k {
-        q[i * k + i] = Complex64::new(1.0, 0.0);
+    // Q = H_0 H_1 … H_{k-1} applied to the first k columns of the identity, also on
+    // split columns.
+    let mut q = vec![0.0; 2 * m * k];
+    for c in 0..k {
+        q[c * 2 * m + c] = 1.0;
     }
-    for (j, v) in reflectors.iter().enumerate().rev() {
-        let Some(v) = v else { continue };
+    for (j, h) in reflectors.iter().enumerate().rev() {
+        let Some((vr, vi)) = h else { continue };
         for c in 0..k {
-            let dot: Complex64 = (j..m).map(|i| v[i - j].conj() * q[i * k + c]).sum();
-            let scale = dot * 2.0;
-            for i in j..m {
-                q[i * k + c] -= v[i - j] * scale;
-            }
+            let (wr, wi) = tail_mut(&mut q, m, c, j);
+            reflect(vr, vi, wr, wi, avx2);
         }
     }
-    Qr { q, r, k }
+    let mut qm = vec![ZERO; m * k];
+    for c in 0..k {
+        let col = &q[c * 2 * m..(c + 1) * 2 * m];
+        for i in 0..m {
+            qm[i * k + c] = Complex64::new(col[i], col[m + i]);
+        }
+    }
+    Qr { q: qm, r, k }
 }
 
 /// `A = U diag(s) V†` for an `m × n` matrix, with `k = min(m, n)`: `u` is `m × k` with
@@ -196,67 +266,41 @@ pub(crate) fn svd(a: &[Complex64], m: usize, n: usize) -> Svd {
 }
 
 /// One-sided Jacobi SVD of the row-major `m × n` matrix `a`, `m ≥ n`, without
-/// preconditioning.
+/// preconditioning, with the AVX2 build of the sweeps where the CPU has it.
 fn jacobi(a: &[Complex64], m: usize, n: usize) -> Svd {
+    jacobi_with(a, m, n, crate::kernels::avx2_available())
+}
+
+/// [`jacobi`] with the AVX2 build chosen by `avx2` (only honoured when the CPU has it).
+/// Both builds give bit-identical results.
+fn jacobi_with(a: &[Complex64], m: usize, n: usize, avx2: bool) -> Svd {
     debug_assert!(m >= n);
-    // Work column-major: column c of A is cols[c * m .. (c + 1) * m].
-    let mut cols = vec![ZERO; m * n];
+    let avx2 = avx2 && crate::kernels::avx2_available();
+    // Work column-major with real and imaginary parts apart, so that the loops are
+    // plain element-wise `f64` arithmetic: column c of A is w[c * 2m .. (c + 1) * 2m],
+    // its m real parts first, then its m imaginary parts.
+    let mut w = vec![0.0; 2 * m * n];
     for i in 0..m {
         for c in 0..n {
-            cols[c * m + i] = a[i * n + c];
+            let z = a[i * n + c];
+            w[c * 2 * m + i] = z.re;
+            w[c * 2 * m + m + i] = z.im;
         }
     }
-    // V column-major as well (n × n), starting at the identity.
-    let mut v = vec![ZERO; n * n];
+    // V the same way (n × n), starting at the identity.
+    let mut v = vec![0.0; 2 * n * n];
     for c in 0..n {
-        v[c * n + c] = Complex64::new(1.0, 0.0);
+        v[c * 2 * n + c] = 1.0;
     }
     let tol = (m as f64) * f64::EPSILON;
-    let col_norm = |cols: &[Complex64], c: usize| -> f64 {
-        cols[c * m..(c + 1) * m].iter().map(|z| z.norm_sqr()).sum()
-    };
-    for _ in 0..MAX_SWEEPS {
-        let mut rotated = false;
-        // Squared column norms, exact at the start of each sweep and updated in closed
-        // form after each rotation (‖w_i‖² − t·g, ‖w_j‖² + t·g).
-        let mut d: Vec<f64> = (0..n).map(|c| col_norm(&cols, c)).collect();
-        for i in 0..n.saturating_sub(1) {
-            for j in i + 1..n {
-                let (ci, cj) = (&cols[i * m..(i + 1) * m], &cols[j * m..(j + 1) * m]);
-                let (alpha, beta) = (d[i], d[j]);
-                let gamma: Complex64 = ci.iter().zip(cj).map(|(x, y)| x.conj() * y).sum();
-                let g = gamma.norm();
-                if g == 0.0 || g <= tol * (alpha * beta).sqrt() {
-                    continue;
-                }
-                rotated = true;
-                let phase = gamma / g;
-                let zeta = (beta - alpha) / (2.0 * g);
-                let t = if zeta == 0.0 {
-                    1.0
-                } else {
-                    zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt())
-                };
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = c * t;
-                rotate(&mut cols, m, i, j, c, s, phase);
-                rotate(&mut v, n, i, j, c, s, phase);
-                d[i] = (alpha - t * g).max(0.0);
-                d[j] = beta + t * g;
-            }
-        }
-        if !rotated {
-            break;
-        }
+    if n >= PARALLEL_MIN_COLS {
+        sweeps_blocked(&mut w, &mut v, m, n, tol, avx2);
+    } else {
+        sweeps_cyclic(&mut w, &mut v, m, n, tol, avx2);
     }
-    let norms: Vec<f64> = (0..n)
-        .map(|c| {
-            cols[c * m..(c + 1) * m]
-                .iter()
-                .map(|z| z.norm_sqr())
-                .sum::<f64>()
-                .sqrt()
-        })
+    let norms: Vec<f64> = w
+        .chunks_exact(2 * m)
+        .map(|c| inner::norm_sqr(c).sqrt())
         .collect();
     let mut order: Vec<usize> = (0..n).collect();
     // Stable sort, descending, so ties keep column order and results are reproducible.
@@ -268,32 +312,377 @@ fn jacobi(a: &[Complex64], m: usize, n: usize) -> Svd {
     for (dst, &src) in order.iter().enumerate() {
         let sigma = norms[src];
         s.push(sigma);
+        let col = &w[src * 2 * m..(src + 1) * 2 * m];
         if sigma > 0.0 {
             for i in 0..m {
-                u[i * k + dst] = cols[src * m + i] / sigma;
+                u[i * k + dst] = Complex64::new(col[i] / sigma, col[m + i] / sigma);
             }
         }
         // Row dst of V† is the conjugate of column src of V.
+        let vc = &v[src * 2 * n..(src + 1) * 2 * n];
         for c in 0..n {
-            vh[dst * n + c] = v[src * n + c].conj();
+            vh[dst * n + c] = Complex64::new(vc[c], -vc[n + c]);
         }
     }
     Svd { u, s, vh, k }
 }
 
-/// Rotates columns `i` and `j` (length `len`, column-major in `w`):
-/// `w_i ← c w_i − s φ̄ w_j`, `w_j ← s φ w_i + c w_j`, a unitary that zeroes `w_i† w_j`.
-fn rotate(w: &mut [Complex64], len: usize, i: usize, j: usize, c: f64, s: f64, phase: Complex64) {
-    let (lo, hi) = w.split_at_mut(j * len);
-    let wi = &mut lo[i * len..(i + 1) * len];
-    let wj = &mut hi[..len];
-    let a = phase.conj() * s;
-    let b = phase * s;
-    for (x, y) in wi.iter_mut().zip(wj.iter_mut()) {
-        let (xi, yj) = (*x, *y);
-        *x = xi * c - a * yj;
-        *y = b * xi + yj * c;
+/// Cyclic-by-rows sweeps: pairs `(0, 1), (0, 2), …, (n − 2, n − 1)`, one after the
+/// other. Squared column norms are exact at the start of each sweep.
+fn sweeps_cyclic(w: &mut [f64], v: &mut [f64], m: usize, n: usize, tol: f64, avx2: bool) {
+    for _ in 0..MAX_SWEEPS {
+        let mut rotated = false;
+        let mut d: Vec<f64> = w.chunks_exact(2 * m).map(inner::norm_sqr).collect();
+        for i in 0..n.saturating_sub(1) {
+            for j in i + 1..n {
+                let (wi, wj) = column_pair(w, 2 * m, i, j);
+                let (vi, vj) = column_pair(v, 2 * n, i, j);
+                let (mut di, mut dj) = (d[i], d[j]);
+                if rotate_pair(wi, wj, vi, vj, &mut di, &mut dj, tol, avx2) {
+                    rotated = true;
+                    (d[i], d[j]) = (di, dj);
+                }
+            }
+        }
+        if !rotated {
+            break;
+        }
     }
+}
+
+/// Columns per block of [`sweeps_blocked`]: the block pairs of one step become tasks
+/// of `BLOCK_COLS²` column pairs, enough work to amortise a fork-join.
+const BLOCK_COLS: usize = 8;
+
+/// The columns, `V` columns and cached squared norms of one block.
+struct Block<'a> {
+    w: &'a mut [f64],
+    v: &'a mut [f64],
+    d: &'a mut [f64],
+}
+
+/// One task of a [`sweeps_blocked`] step: a block and its partner (the higher-indexed
+/// one), or a block without a partner when the block count is odd.
+struct Task<'a> {
+    lo: Block<'a>,
+    hi: Option<Block<'a>>,
+    rotated: bool,
+}
+
+/// Block round-robin sweeps. Columns form blocks of [`BLOCK_COLS`] (the last may be
+/// shorter); a sweep has `B − 1` steps (`B` blocks, rounded up to even), and each
+/// step pairs every block with another one by the circle method (block 0 stays, the
+/// others shift by one per step). A task rotates every column of its lower block
+/// against every column of its upper block, in cyclic order; in the first step it
+/// first rotates the pairs inside each of its blocks. So every column pair is visited
+/// once per sweep.
+///
+/// The tasks of one step touch different columns, so `rayon` runs them on any number
+/// of threads; each task is sequential, and its result does not depend on which
+/// thread runs it or when. The order depends only on `n`, never on the thread count.
+fn sweeps_blocked(w: &mut [f64], v: &mut [f64], m: usize, n: usize, tol: f64, avx2: bool) {
+    use rayon::prelude::*;
+    let blocks = n.div_ceil(BLOCK_COLS);
+    let players = blocks + blocks % 2;
+    let mut slots: Vec<usize> = (0..players).collect();
+    for _ in 0..MAX_SWEEPS {
+        let mut rotated = false;
+        let mut d: Vec<f64> = w.chunks_exact(2 * m).map(inner::norm_sqr).collect();
+        for step in 0..players - 1 {
+            let mut parts: Vec<Option<Block>> = w
+                .chunks_mut(BLOCK_COLS * 2 * m)
+                .zip(v.chunks_mut(BLOCK_COLS * 2 * n))
+                .zip(d.chunks_mut(BLOCK_COLS))
+                .map(|((w, v), d)| Some(Block { w, v, d }))
+                .collect();
+            let mut take = |b: usize| {
+                parts[b]
+                    .take()
+                    // The circle method puts every block in exactly one task per step.
+                    .expect("each block is in one task per step")
+            };
+            let mut tasks: Vec<Task> = Vec::with_capacity(players / 2);
+            for k in 0..players / 2 {
+                let (x, y) = (slots[k], slots[players - 1 - k]);
+                let (lo, hi) = (x.min(y), x.max(y));
+                if hi < blocks {
+                    let lo = take(lo);
+                    tasks.push(Task {
+                        lo,
+                        hi: Some(take(hi)),
+                        rotated: false,
+                    });
+                } else if step == 0 {
+                    // The block whose partner is the padding still needs its inner
+                    // pairs once per sweep.
+                    tasks.push(Task {
+                        lo: take(lo),
+                        hi: None,
+                        rotated: false,
+                    });
+                }
+            }
+            let first = step == 0;
+            tasks
+                .par_iter_mut()
+                .for_each(|t| t.rotated = run_task(t, m, n, tol, first, avx2));
+            rotated |= tasks.iter().any(|t| t.rotated);
+            slots[1..].rotate_right(1);
+        }
+        if !rotated {
+            break;
+        }
+    }
+}
+
+/// The column pairs of one [`sweeps_blocked`] task, in a fixed order; true if any
+/// pair rotated.
+fn run_task(t: &mut Task, m: usize, n: usize, tol: f64, first: bool, avx2: bool) -> bool {
+    let (cw, cv) = (2 * m, 2 * n);
+    let mut rotated = false;
+    if first {
+        for b in std::iter::once(&mut t.lo).chain(t.hi.as_mut()) {
+            let k = b.d.len();
+            for i in 0..k {
+                for j in i + 1..k {
+                    let (wi, wj) = column_pair(b.w, cw, i, j);
+                    let (vi, vj) = column_pair(b.v, cv, i, j);
+                    let (mut di, mut dj) = (b.d[i], b.d[j]);
+                    if rotate_pair(wi, wj, vi, vj, &mut di, &mut dj, tol, avx2) {
+                        rotated = true;
+                        (b.d[i], b.d[j]) = (di, dj);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(hi) = t.hi.as_mut() {
+        let lo = &mut t.lo;
+        for i in 0..lo.d.len() {
+            for j in 0..hi.d.len() {
+                let (mut di, mut dj) = (lo.d[i], hi.d[j]);
+                if rotate_pair(
+                    &mut lo.w[i * cw..(i + 1) * cw],
+                    &mut hi.w[j * cw..(j + 1) * cw],
+                    &mut lo.v[i * cv..(i + 1) * cv],
+                    &mut hi.v[j * cv..(j + 1) * cv],
+                    &mut di,
+                    &mut dj,
+                    tol,
+                    avx2,
+                ) {
+                    rotated = true;
+                    (lo.d[i], hi.d[j]) = (di, dj);
+                }
+            }
+        }
+    }
+    rotated
+}
+
+/// [`inner::rotate_pair`] in the AVX2 build when `avx2` is set. The kernel is called
+/// once per pair rather than inlined into the sweep loops: measured, the inlined
+/// AVX2 sweep ran at half the speed.
+#[allow(clippy::too_many_arguments)]
+fn rotate_pair(
+    wi: &mut [f64],
+    wj: &mut [f64],
+    vi: &mut [f64],
+    vj: &mut [f64],
+    di: &mut f64,
+    dj: &mut f64,
+    tol: f64,
+    avx2: bool,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if avx2 {
+        // SAFETY: `avx2` is true only if the CPU reported AVX2 (`jacobi_with`).
+        return unsafe { avx2::rotate_pair(wi, wj, vi, vj, di, dj, tol) };
+    }
+    let _ = avx2;
+    inner::rotate_pair(wi, wj, vi, vj, di, dj, tol)
+}
+
+/// Partial sums an inner product keeps: element `e` goes to sum `e mod LANES`, and the
+/// sums are added pairwise, `((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))`. The
+/// order depends on the length alone, so it is the same on every CPU, build and thread
+/// count. Independent sums let the CPU overlap additions that one running sum would
+/// serialise, and fill whole vector registers.
+const LANES: usize = 8;
+
+/// The arithmetic loops on split columns (`m` real parts, then `m` imaginary parts),
+/// written once. `#[inline(always)]` makes every caller, including the
+/// `#[target_feature]` wrappers in `avx2`, compile its own copy.
+mod inner {
+    use super::LANES;
+
+    #[inline(always)]
+    fn add_lanes(s: [f64; LANES]) -> f64 {
+        ((s[0] + s[1]) + (s[2] + s[3])) + ((s[4] + s[5]) + (s[6] + s[7]))
+    }
+
+    /// `‖x‖²` of a split column, in the fixed order of [`LANES`].
+    #[inline(always)]
+    pub(super) fn norm_sqr(x: &[f64]) -> f64 {
+        let (re, im) = x.split_at(x.len() / 2);
+        norm_sqr_parts(re, im)
+    }
+
+    /// `‖x‖²` of `x = re + i·im`, in the fixed order of [`LANES`].
+    #[inline(always)]
+    pub(super) fn norm_sqr_parts(re: &[f64], im: &[f64]) -> f64 {
+        let mut acc = [0.0; LANES];
+        let ((rs, rr), (is, ir)) = (re.as_chunks::<LANES>(), im.as_chunks::<LANES>());
+        for (r, i) in rs.iter().zip(is) {
+            for l in 0..LANES {
+                acc[l] += r[l] * r[l] + i[l] * i[l];
+            }
+        }
+        for (l, (r, i)) in rr.iter().zip(ir).enumerate() {
+            acc[l] += r * r + i * i;
+        }
+        add_lanes(acc)
+    }
+
+    /// `x† y` of two split columns, in the fixed order of [`LANES`].
+    #[inline(always)]
+    pub(super) fn dot(x: &[f64], y: &[f64]) -> (f64, f64) {
+        let (xr, xi) = x.split_at(x.len() / 2);
+        let (yr, yi) = y.split_at(y.len() / 2);
+        dot_parts(xr, xi, yr, yi)
+    }
+
+    /// `x† y` in the fixed order of [`LANES`]: `Re = Σ xr yr + xi yi`,
+    /// `Im = Σ xr yi − xi yr`.
+    #[inline(always)]
+    pub(super) fn dot_parts(xr: &[f64], xi: &[f64], yr: &[f64], yi: &[f64]) -> (f64, f64) {
+        let m = xr.len();
+        let (xi, yr, yi) = (&xi[..m], &yr[..m], &yi[..m]);
+        let mut sr = [0.0; LANES];
+        let mut si = [0.0; LANES];
+        let chunks = m / LANES * LANES;
+        for c in (0..chunks).step_by(LANES) {
+            let (a, b) = (&xr[c..c + LANES], &xi[c..c + LANES]);
+            let (p, q) = (&yr[c..c + LANES], &yi[c..c + LANES]);
+            for l in 0..LANES {
+                sr[l] += a[l] * p[l] + b[l] * q[l];
+                si[l] += a[l] * q[l] - b[l] * p[l];
+            }
+        }
+        for (l, e) in (chunks..m).enumerate() {
+            sr[l] += xr[e] * yr[e] + xi[e] * yi[e];
+            si[l] += xr[e] * yi[e] - xi[e] * yr[e];
+        }
+        (add_lanes(sr), add_lanes(si))
+    }
+
+    /// Applies the Householder reflector `H = I − 2 v v†` (`v` a unit vector) to `w`:
+    /// `w ← w − v (2 v† w)`, with `v† w` in the fixed order of [`LANES`].
+    #[inline(always)]
+    pub(super) fn reflect(vr: &[f64], vi: &[f64], wr: &mut [f64], wi: &mut [f64]) {
+        let (dr, di) = dot_parts(vr, vi, wr, wi);
+        let (sr, si) = (dr * 2.0, di * 2.0);
+        let m = vr.len();
+        let (vi, wr, wi) = (&vi[..m], &mut wr[..m], &mut wi[..m]);
+        for e in 0..m {
+            wr[e] -= vr[e] * sr - vi[e] * si;
+            wi[e] -= vr[e] * si + vi[e] * sr;
+        }
+    }
+
+    /// `x ← c x − a y`, `y ← b x + c y` for split columns, with `a = φ̄ s`, `b = φ s`
+    /// given as (re, im). Element-wise, so any vector width gives the same bits.
+    #[inline(always)]
+    fn rotate(x: &mut [f64], y: &mut [f64], c: f64, a: (f64, f64), b: (f64, f64)) {
+        let m = x.len() / 2;
+        let (xr, xi) = x.split_at_mut(m);
+        let (yr, yi) = y.split_at_mut(m);
+        let ((ar, ai), (br, bi)) = (a, b);
+        for (((xr, xi), yr), yi) in xr
+            .iter_mut()
+            .zip(xi.iter_mut())
+            .zip(yr.iter_mut())
+            .zip(yi.iter_mut())
+        {
+            let (pr, pi, qr, qi) = (*xr, *xi, *yr, *yi);
+            *xr = pr * c - (ar * qr - ai * qi);
+            *xi = pi * c - (ar * qi + ai * qr);
+            *yr = (br * pr - bi * pi) + qr * c;
+            *yi = (br * pi + bi * pr) + qi * c;
+        }
+    }
+
+    /// One Jacobi rotation of the split columns `w_i`, `w_j` (and of `V`'s `v_i`,
+    /// `v_j`) that zeroes `w_i† w_j`; `di`, `dj` are their cached squared norms, updated
+    /// in closed form (`‖w_i‖² − t·g`, `‖w_j‖² + t·g`). Returns false, and changes
+    /// nothing, when the pair is already orthogonal to `tol` relative.
+    #[inline(always)]
+    pub(super) fn rotate_pair(
+        wi: &mut [f64],
+        wj: &mut [f64],
+        vi: &mut [f64],
+        vj: &mut [f64],
+        di: &mut f64,
+        dj: &mut f64,
+        tol: f64,
+    ) -> bool {
+        let (alpha, beta) = (*di, *dj);
+        let (gr, gi) = dot(wi, wj);
+        let g = gr.hypot(gi);
+        if g == 0.0 || g <= tol * (alpha * beta).sqrt() {
+            return false;
+        }
+        let (pr, pi) = (gr / g, gi / g);
+        let zeta = (beta - alpha) / (2.0 * g);
+        let t = if zeta == 0.0 {
+            1.0
+        } else {
+            zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = c * t;
+        let (a, b) = ((pr * s, -pi * s), (pr * s, pi * s));
+        rotate(wi, wj, c, a, b);
+        rotate(vi, vj, c, a, b);
+        *di = (alpha - t * g).max(0.0);
+        *dj = beta + t * g;
+        true
+    }
+}
+
+/// AVX2 builds of the `inner` loops (no FMA, so rounding matches the scalar build).
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use super::inner;
+
+    #[target_feature(enable = "avx2")]
+    pub(super) fn norm_sqr_parts(re: &[f64], im: &[f64]) -> f64 {
+        inner::norm_sqr_parts(re, im)
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) fn reflect(vr: &[f64], vi: &[f64], wr: &mut [f64], wi: &mut [f64]) {
+        inner::reflect(vr, vi, wr, wi);
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) fn rotate_pair(
+        wi: &mut [f64],
+        wj: &mut [f64],
+        vi: &mut [f64],
+        vj: &mut [f64],
+        di: &mut f64,
+        dj: &mut f64,
+        tol: f64,
+    ) -> bool {
+        inner::rotate_pair(wi, wj, vi, vj, di, dj, tol)
+    }
+}
+
+/// Columns `i < j` (each `len` long) of the column-major `w`, both mutable.
+fn column_pair(w: &mut [f64], len: usize, i: usize, j: usize) -> (&mut [f64], &mut [f64]) {
+    let (lo, hi) = w.split_at_mut(j * len);
+    (&mut lo[i * len..(i + 1) * len], &mut hi[..len])
 }
 
 /// The conjugate transpose of the row-major `m × n` matrix `a` (an `n × m` matrix).
@@ -547,5 +936,138 @@ mod tests {
         assert_eq!(f.s, g.s);
         assert_eq!(f.u, g.u);
         assert_eq!(f.vh, g.vh);
+    }
+
+    /// Shapes whose Jacobi stage takes the blocked parallel path: an even block count,
+    /// and odd ones (a block without a partner in every step) with a short last block.
+    const BLOCKED_SHAPES: [(usize, usize); 3] = [(128, 128), (150, 131), (131, 150)];
+
+    #[test]
+    fn blocked_svd_reconstructs_with_orthonormal_factors() {
+        assert!(BLOCKED_SHAPES
+            .iter()
+            .all(|&(m, n)| m.min(n) >= PARALLEL_MIN_COLS));
+        let mut rng = SeededRng::new(9);
+        for (m, n) in BLOCKED_SHAPES {
+            let a = random(m, n, &mut rng);
+            let f = svd(&a, m, n);
+            let k = f.k;
+            assert!(f.s.windows(2).all(|w| w[0] >= w[1]), "{m}×{n}: not sorted");
+            let mut us = f.u.clone();
+            for i in 0..m {
+                for c in 0..k {
+                    us[i * k + c] *= f.s[c];
+                }
+            }
+            let back = matmul(&us, &f.vh, m, k, n);
+            assert!(max_diff(&back, &a) < 1e-12, "{m}×{n}: reconstruction");
+            assert!(orthonormality_error(&f.u, m, k) < 1e-12, "{m}×{n}: U");
+            assert!(
+                orthonormality_error(&adjoint(&f.vh, k, n), n, k) < 1e-12,
+                "{m}×{n}: V"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_svd_is_bitwise_independent_of_the_thread_count() {
+        let run = |threads: usize, a: &[Complex64], m: usize, n: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| svd(a, m, n))
+        };
+        let mut rng = SeededRng::new(10);
+        for (m, n) in BLOCKED_SHAPES {
+            let a = random(m, n, &mut rng);
+            let one = run(1, &a, m, n);
+            for threads in [2, 3, 8] {
+                let f = run(threads, &a, m, n);
+                assert_eq!(f.s, one.s, "{m}×{n}, {threads} threads: s");
+                assert_eq!(f.u, one.u, "{m}×{n}, {threads} threads: U");
+                assert_eq!(f.vh, one.vh, "{m}×{n}, {threads} threads: V†");
+            }
+        }
+    }
+
+    #[test]
+    fn avx2_and_scalar_sweeps_give_identical_bits() {
+        if !crate::kernels::avx2_available() {
+            eprintln!("skipped: the CPU has no AVX2");
+            return;
+        }
+        let mut rng = SeededRng::new(11);
+        let shapes = SHAPES.iter().chain(&BLOCKED_SHAPES);
+        for &(m, n) in shapes.filter(|(m, n)| m >= n) {
+            let a = random(m, n, &mut rng);
+            let (f, g) = (jacobi_with(&a, m, n, true), jacobi_with(&a, m, n, false));
+            assert_eq!(f.s, g.s, "{m}×{n}: s");
+            assert_eq!(f.u, g.u, "{m}×{n}: U");
+            assert_eq!(f.vh, g.vh, "{m}×{n}: V†");
+        }
+    }
+
+    #[test]
+    fn avx2_and_scalar_qr_give_identical_bits() {
+        if !crate::kernels::avx2_available() {
+            eprintln!("skipped: the CPU has no AVX2");
+            return;
+        }
+        let mut rng = SeededRng::new(13);
+        for &(m, n) in SHAPES.iter().chain(&BLOCKED_SHAPES) {
+            let a = random(m, n, &mut rng);
+            for pivot in [false, true] {
+                let (mut p, mut q) = ((0..n).collect::<Vec<_>>(), (0..n).collect::<Vec<_>>());
+                let f = householder(&a, m, n, pivot.then_some(&mut p), true);
+                let g = householder(&a, m, n, pivot.then_some(&mut q), false);
+                assert_eq!(f.q, g.q, "{m}×{n}, pivot {pivot}: Q");
+                assert_eq!(f.r, g.r, "{m}×{n}, pivot {pivot}: R");
+                assert_eq!(p, q, "{m}×{n}: permutation");
+            }
+        }
+    }
+
+    /// `(re, im)` of `x` as a split column.
+    fn split(x: &[Complex64]) -> Vec<f64> {
+        x.iter()
+            .map(|z| z.re)
+            .chain(x.iter().map(|z| z.im))
+            .collect()
+    }
+
+    #[test]
+    fn fixed_order_sums_match_a_running_sum_to_rounding() {
+        let mut rng = SeededRng::new(12);
+        for len in [0, 1, 3, 7, 8, 9, 15, 16, 33] {
+            let (x, y) = (random(len, 1, &mut rng), random(len, 1, &mut rng));
+            let want: Complex64 = x.iter().zip(&y).map(|(a, b)| a.conj() * b).sum();
+            let (re, im) = inner::dot(&split(&x), &split(&y));
+            assert!(
+                (Complex64::new(re, im) - want).norm() < 1e-14,
+                "dot, length {len}"
+            );
+            let want: f64 = x.iter().map(|a| a.norm_sqr()).sum();
+            assert!(
+                (inner::norm_sqr(&split(&x)) - want).abs() < 1e-14,
+                "norm, length {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn sums_use_the_documented_lane_order() {
+        // Element e goes to lane e mod 8 and the lanes are added pairwise. Lane 0
+        // holds 1e16, lane 1 holds 1 + 0.5 (element 9 is in the tail), lane 4 −1e16
+        // and lane 5 1. Pairwise: (1e16 + 1.5) + (−1e16 + 1) rounds to
+        // (1e16 + 2) + (−1e16) = 2. A running sum gives 1.5, a left-to-right sum of
+        // the lanes 3.
+        let mut x = [0.0; 10];
+        (x[0], x[1], x[4], x[5], x[9]) = (1e16, 1.0, -1e16, 1.0, 0.5);
+        let ones: Vec<Complex64> = vec![Complex64::new(1.0, 0.0); 10];
+        let xs: Vec<Complex64> = x.iter().map(|&r| Complex64::new(r, 0.0)).collect();
+        assert_eq!(inner::dot(&split(&ones), &split(&xs)), (2.0, 0.0));
+        let ys: Vec<Complex64> = x.iter().map(|&r| Complex64::new(0.0, r)).collect();
+        assert_eq!(inner::dot(&split(&ones), &split(&ys)), (0.0, 2.0));
     }
 }

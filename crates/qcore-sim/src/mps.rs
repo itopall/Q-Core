@@ -20,8 +20,10 @@
 //!   `truncation_threshold` of the pair's weight, then at most `max_bond` are kept and
 //!   the rest is rescaled. Every dropped share is added to the state's
 //!   [`TruncationReport`].
-//! - **Determinism.** All work is sequential and uses Q-Core's own QR and Jacobi SVD,
-//!   so results do not depend on the thread count or CPU features, and a seed gives the
+//! - **Determinism.** The work uses Q-Core's own QR and Jacobi SVD. Every reduction
+//!   runs in a fixed order; only the disjoint column pairs of one Jacobi step on large
+//!   matrices run on threads. So results do not depend on the thread count or CPU
+//!   features, and a seed gives the
 //!   same counts for a given Q-Core version and [`MpsOptions`].
 
 use crate::gates::{self, Mat2};

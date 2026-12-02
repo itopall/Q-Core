@@ -597,6 +597,46 @@ fn results_are_reproducible_and_thread_independent() {
     assert_eq!(amps(&one), amps(&four));
 }
 
+/// A QFT on rotated inputs: its bond dimension reaches 64 at 14 qubits, so the middle
+/// splits are at least 128 × 128 and their Jacobi stage takes the blocked parallel path.
+fn wide_qft(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.ry(0.1 + 0.05 * q as f64, q).unwrap();
+    }
+    for j in (0..n).rev() {
+        c.h(j).unwrap();
+        for k in (0..j).rev() {
+            c.cp(PI / f64::from(1u32 << (j - k)), k, j).unwrap();
+        }
+    }
+    c
+}
+
+/// About 2 minutes in a debug build, so it runs on request:
+/// `cargo test --release -p qcore-sim --test mps_equivalence -- --ignored`. The blocked
+/// path itself is checked in every run by the `linalg` unit tests.
+#[test]
+#[ignore]
+fn large_bond_dimension_matches_the_state_vector_on_any_thread_count() {
+    let c = wide_qft(14);
+    let want = StateVector::from_circuit(&c).unwrap();
+    let pool = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    };
+    let run = |threads: usize| pool(threads).install(|| run_mps(&c, exact()));
+    let one = run(1);
+    assert!(one.report().max_bond >= 64, "{}", one.report().max_bond);
+    assert_eq!(one.report().truncations, 0);
+    let amps = one.amplitudes().unwrap();
+    let d = max_diff(&amps, want.amplitudes());
+    assert!(d < 1e-12, "{d:e}");
+    assert_eq!(run(4).amplitudes().unwrap(), amps);
+}
+
 #[test]
 fn errors_are_returned() {
     let backend = MpsBackend::with_max_qubits(10);
