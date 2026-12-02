@@ -15,11 +15,17 @@ First consumer: **algorithms**, because their results are mathematically checkab
 3. **Backends declare capabilities** (max qubits, gate set, noise support) so the
    runtime can pick one. Planned: StateVector → Stabilizer → DensityMatrix → MPS.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
-   seed gives the same counts. Q-Core ships its own xoshiro256** generator
+   seed gives the same counts for a given Q-Core version and `SimOptions`. Q-Core ships its own xoshiro256** generator
    (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
    never change with a third-party crate upgrade.
 5. **Two execution modes:** batch (`run(circuit, shots, seed)`) now; an
-   interactive session API (`apply`, `measure`, `peek`) later, for games.
+   interactive session API (`apply`, `measure`, `peek`) later, for games. In batch
+   mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
+   after it is measured) is simulated once and sampled, with one RNG draw per shot
+   (`Backend::run_shots`). Any other circuit runs shot by shot. Both paths sample
+   the same distribution exactly. Since #33, counts for terminal-measurement
+   circuits differ from earlier versions for the same seed, which decision 4 allows
+   (same version and `SimOptions`).
 6. **Correctness before speed, then measured speed:** state as `Vec<Complex64>`.
    Kernels (`qcore-sim/src/kernels.rs`) work on aligned block pairs of the op's
    highest qubit, which keeps loops branch-free and lets `rayon` split work
@@ -78,8 +84,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
 | Later | Session API, Stabilizer backend, noise models | — | — |
 
-Known follow-ups: every shot re-simulates the whole circuit
-(sampling once for terminal-only measurements would make large shot counts cheap);
+Known follow-ups: circuits with mid-circuit measurement or reset still re-simulate
+every shot (branch sharing would be the next step);
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`

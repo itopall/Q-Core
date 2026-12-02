@@ -10,7 +10,7 @@ pub mod statevector;
 pub use rng::{RandomSource, SeededRng};
 pub use statevector::{SimOptions, StateVector};
 
-use qcore_ir::Circuit;
+use qcore_ir::{Circuit, Op, Qubit};
 use std::fmt;
 
 /// What a backend can run; the runtime checks a circuit against it before execution.
@@ -79,6 +79,46 @@ pub trait Backend {
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError>;
+
+    /// Runs `shots` shots from |0…0⟩, passing each classical register to `record`.
+    ///
+    /// The default runs [`Backend::run_shot`] once per shot; backends may do less work
+    /// when the outcome distribution allows it.
+    fn run_shots(
+        &self,
+        circuit: &Circuit,
+        shots: usize,
+        rng: &mut dyn RandomSource,
+        record: &mut dyn FnMut(&[bool]),
+    ) -> Result<(), SimError> {
+        for _ in 0..shots {
+            record(&self.run_shot(circuit, rng)?);
+        }
+        Ok(())
+    }
+}
+
+/// The `(qubit, clbit)` pairs of `circuit`'s measurements, in order, if they are all
+/// terminal: no reset, and no op touches a qubit after it was measured (measuring it
+/// again is fine — the outcome repeats). `None` otherwise.
+fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
+    let mut measured = vec![false; circuit.num_qubits()];
+    let mut out = Vec::new();
+    for op in circuit.ops() {
+        match *op {
+            Op::Measure { qubit, clbit } => {
+                measured[qubit] = true;
+                out.push((qubit, clbit));
+            }
+            Op::Reset { .. } => return None,
+            _ => {
+                if op.qubits().iter().any(|&q| measured[q]) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// Dense state-vector backend.
@@ -140,6 +180,51 @@ impl Backend for StateVectorBackend {
         sv.run_ops(circuit, rng, &mut clbits)?;
         Ok(clbits)
     }
+
+    /// When every measurement is terminal, simulates the unitary part once and draws
+    /// one basis state per shot from it (one `rng` draw per shot); otherwise runs the
+    /// circuit shot by shot. Both are exact samples of the same distribution.
+    fn run_shots(
+        &self,
+        circuit: &Circuit,
+        shots: usize,
+        rng: &mut dyn RandomSource,
+        record: &mut dyn FnMut(&[bool]),
+    ) -> Result<(), SimError> {
+        let Some(measurements) = terminal_measurements(circuit) else {
+            for _ in 0..shots {
+                record(&self.run_shot(circuit, rng)?);
+            }
+            return Ok(());
+        };
+        if shots == 0 {
+            return Ok(());
+        }
+        if circuit.num_qubits() > self.max_qubits {
+            return Err(SimError::TooManyQubits {
+                requested: circuit.num_qubits(),
+                max: self.max_qubits,
+            });
+        }
+        statevector::check_bound(circuit)?;
+        let mut unitary = Circuit::new(circuit.num_qubits(), 0);
+        for op in circuit.ops() {
+            if !matches!(op, Op::Measure { .. }) {
+                unitary
+                    .push(op.clone())
+                    .expect("ops of a valid circuit are valid on a register of the same size");
+            }
+        }
+        let sv = StateVector::from_circuit_with(&unitary, self.options)?;
+        let mut clbits = vec![false; circuit.num_clbits()];
+        for state in sv.sample(shots, rng) {
+            for &(qubit, clbit) in &measurements {
+                clbits[clbit] = state >> qubit & 1 == 1;
+            }
+            record(&clbits);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -175,5 +260,141 @@ mod tests {
             .run_shot(&c, &mut SeededRng::new(1))
             .unwrap();
         assert_eq!(bits, vec![true, false]);
+    }
+
+    fn shots(c: &Circuit, n: usize, seed: u64) -> Vec<Vec<bool>> {
+        let mut out = Vec::new();
+        StateVectorBackend::default()
+            .run_shots(c, n, &mut SeededRng::new(seed), &mut |bits| {
+                out.push(bits.to_vec())
+            })
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn sampled_counts_match_the_exact_probabilities() {
+        let gates = |clbits: usize| {
+            let mut c = Circuit::new(4, clbits);
+            c.h(0).unwrap().ry(0.7, 1).unwrap().cx(0, 2).unwrap();
+            c.rx(1.9, 3).unwrap().cp(0.4, 1, 3).unwrap().h(1).unwrap();
+            c
+        };
+        let probs = StateVector::from_circuit(&gates(0))
+            .unwrap()
+            .probabilities();
+        let mut c = gates(4);
+        c.measure_all().unwrap();
+        let n = 40_000;
+        let mut seen = [0usize; 16];
+        for bits in shots(&c, n, 5) {
+            let state = (0..4).fold(0, |s, q| s | usize::from(bits[q]) << q);
+            seen[state] += 1;
+        }
+        for (state, (&k, &p)) in seen.iter().zip(&probs).enumerate() {
+            let f = k as f64 / n as f64;
+            let sigma = (p * (1.0 - p) / n as f64).sqrt();
+            assert!(
+                (f - p).abs() <= 5.0 * sigma + 1e-12,
+                "state {state}: {f} vs {p}"
+            );
+            if p < 1e-15 {
+                assert_eq!(k, 0, "state {state} has probability 0");
+            }
+        }
+    }
+
+    #[test]
+    fn measured_qubits_reused_later_keep_the_per_shot_path() {
+        // Sampling the final state would give q0 = 0 for both clbits.
+        let mut gate_after = Circuit::new(1, 2);
+        gate_after
+            .x(0)
+            .unwrap()
+            .measure(0, 0)
+            .unwrap()
+            .x(0)
+            .unwrap()
+            .measure(0, 1)
+            .unwrap();
+        let mut reset_after = Circuit::new(2, 2);
+        reset_after
+            .x(1)
+            .unwrap()
+            .measure(1, 0)
+            .unwrap()
+            .reset(0)
+            .unwrap()
+            .measure(0, 1)
+            .unwrap();
+        assert!(terminal_measurements(&gate_after).is_none());
+        assert!(terminal_measurements(&reset_after).is_none());
+        assert!(shots(&gate_after, 50, 0)
+            .iter()
+            .all(|b| b == &[true, false]));
+        assert!(shots(&reset_after, 50, 0)
+            .iter()
+            .all(|b| b == &[true, false]));
+    }
+
+    #[test]
+    fn sampled_clbits_follow_the_measure_ops() {
+        // q0 = 1, q1 = 0, q2 = 1; clbit 1 is never written.
+        let mut c = Circuit::new(3, 4);
+        c.x(0).unwrap().x(2).unwrap();
+        c.measure(2, 0)
+            .unwrap()
+            .measure(0, 3)
+            .unwrap()
+            .measure(1, 2)
+            .unwrap()
+            .measure(2, 2)
+            .unwrap();
+        assert_eq!(terminal_measurements(&c).map(|m| m.len()), Some(4));
+        // The later measure of q2 overwrites clbit 2, as it would shot by shot.
+        assert!(shots(&c, 20, 3)
+            .iter()
+            .all(|b| b == &[true, false, true, true]));
+    }
+
+    #[test]
+    fn sampling_draws_once_per_shot_and_repeats_per_seed() {
+        let mut c = Circuit::new(3, 3);
+        c.h(0)
+            .unwrap()
+            .h(1)
+            .unwrap()
+            .cx(1, 2)
+            .unwrap()
+            .measure_all()
+            .unwrap();
+        let mut rng = SeededRng::new(9);
+        StateVectorBackend::default()
+            .run_shots(&c, 100, &mut rng, &mut |_| {})
+            .unwrap();
+        let mut fresh = SeededRng::new(9);
+        (0..100).for_each(|_| {
+            fresh.next_f64();
+        });
+        assert_eq!(rng.next_f64(), fresh.next_f64());
+        assert_eq!(shots(&c, 300, 9), shots(&c, 300, 9));
+        assert_ne!(shots(&c, 300, 9), shots(&c, 300, 10));
+    }
+
+    #[test]
+    fn zero_shots_and_limits_behave_as_shot_by_shot() {
+        let mut c = Circuit::new(3, 3);
+        c.h(0).unwrap().measure_all().unwrap();
+        let small = StateVectorBackend::with_max_qubits(2);
+        assert!(small
+            .run_shots(&c, 0, &mut SeededRng::new(0), &mut |_| panic!("no shots"))
+            .is_ok());
+        assert_eq!(
+            small.run_shots(&c, 1, &mut SeededRng::new(0), &mut |_| {}),
+            Err(SimError::TooManyQubits {
+                requested: 3,
+                max: 2
+            })
+        );
     }
 }
