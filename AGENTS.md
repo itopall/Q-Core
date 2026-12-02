@@ -31,10 +31,12 @@ quantum advantage.
 - `Counts` bitstrings put the highest clbit first.
 - All randomness goes through `qcore_sim::SeededRng`; the same seed must give the
   same counts for a given Q-Core version and `SimOptions`. Do not swap the generator.
-- Simulation results must not depend on the thread count, CPU features or cache-block
-  size: parallel kernels are element-wise, reductions stay sequential, SIMD builds
-  never use FMA, blocked runs apply the same kernels in the same order per amplitude
-  (`tests/kernel_equivalence.rs` checks all three bitwise).
+- Simulation results must not depend on the thread count, CPU features, cache-block
+  size or qubit remapping: parallel kernels are element-wise, reductions stay
+  sequential, SIMD builds never use FMA, blocked and remapped runs apply the same
+  kernels in the same order per amplitude and restore the qubit order before any
+  measurement, reset or reduction (`tests/kernel_equivalence.rs` checks all of them
+  bitwise).
 - `Circuit::push` validates every op; library code returns errors instead of
   panicking. `expect` only where the value is provably valid, with the reason.
 

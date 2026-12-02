@@ -61,6 +61,17 @@ class BasicTests(unittest.TestCase):
         self.assertEqual(sum(counts.values()), 2000)
         self.assertEqual(counts, qcore.run(m, 2000, seed=7))
 
+    def test_blocking_and_remap_switches_do_not_change_results(self):
+        qc = transpile(random_circuit(8, 12, max_operands=2, seed=11),
+                       basis_gates=["h", "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"],
+                       optimization_level=0)
+        c = qcore.from_qasm3(qasm3.dumps(qc))
+        want = qcore.statevector(c, block_qubits=0)
+        for block_qubits in (2, 3, 5):
+            for remap in (False, True):
+                self.assertEqual(qcore.statevector(c, block_qubits=block_qubits, remap=remap), want,
+                                 f"block_qubits={block_qubits}, remap={remap}")
+
     def test_params_bind_and_unbound_error(self):
         c = qcore.Circuit(1)
         c.rx(2.0 * qcore.Param(0), 0)

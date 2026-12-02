@@ -130,6 +130,7 @@ const FORCED_PARALLEL: SimOptions = SimOptions {
     parallel_min_qubits: 0,
     simd: true,
     block_qubits: 0,
+    remap_min_qubits: usize::MAX,
 };
 
 const SINGLE_QUBIT_FUSION: SimOptions = SimOptions {
@@ -138,6 +139,7 @@ const SINGLE_QUBIT_FUSION: SimOptions = SimOptions {
     parallel_min_qubits: usize::MAX,
     simd: true,
     block_qubits: 0,
+    remap_min_qubits: usize::MAX,
 };
 
 const SEQUENTIAL_FULL_FUSION: SimOptions = SimOptions {
@@ -146,12 +148,20 @@ const SEQUENTIAL_FULL_FUSION: SimOptions = SimOptions {
     parallel_min_qubits: usize::MAX,
     simd: true,
     block_qubits: 0,
+    remap_min_qubits: usize::MAX,
 };
 
-/// Forced parallel with tiny chunks, so blocking runs on small test circuits.
+/// Forced parallel with tiny chunks, so blocking and remapping run on small circuits.
 const BLOCKED_PARALLEL: SimOptions = SimOptions {
     block_qubits: 3,
+    remap_min_qubits: 0,
     ..FORCED_PARALLEL
+};
+
+/// [`BLOCKED_PARALLEL`] without remapping.
+const BLOCKED_PARALLEL_NO_REMAP: SimOptions = SimOptions {
+    remap_min_qubits: usize::MAX,
+    ..BLOCKED_PARALLEL
 };
 
 proptest! {
@@ -167,6 +177,7 @@ proptest! {
             SimOptions::default(),
             FORCED_PARALLEL,
             BLOCKED_PARALLEL,
+            BLOCKED_PARALLEL_NO_REMAP,
         ] {
             let got = StateVector::from_circuit_with(&c, options).unwrap();
             let d = max_deviation(got.amplitudes(), &want);
@@ -281,7 +292,8 @@ fn simd_and_scalar_builds_are_bitwise_identical() {
 
 #[test]
 fn cache_blocking_is_bitwise_identical_to_unblocked_execution() {
-    // Same arithmetic per amplitude in the same order, chunk by chunk.
+    // Same arithmetic per amplitude in the same order, chunk by chunk; remapping only
+    // moves amplitudes exactly and restores the qubit order at the end.
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     for _ in 0..48 {
         let c = circuit(15, 80).new_tree(&mut runner).unwrap().current();
@@ -294,18 +306,21 @@ fn cache_blocking_is_bitwise_identical_to_unblocked_execution() {
         ] {
             let unblocked = StateVector::from_circuit_with(&c, base).unwrap();
             for block_qubits in [1, 2, 3, n - 1] {
-                let blocked = StateVector::from_circuit_with(
-                    &c,
-                    SimOptions {
-                        block_qubits,
-                        ..base
-                    },
-                )
-                .unwrap();
-                assert_eq!(
-                    blocked, unblocked,
-                    "{base:?}, block_qubits = {block_qubits}"
-                );
+                for remap_min_qubits in [usize::MAX, 0] {
+                    let blocked = StateVector::from_circuit_with(
+                        &c,
+                        SimOptions {
+                            block_qubits,
+                            remap_min_qubits,
+                            ..base
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        blocked, unblocked,
+                        "{base:?}, block_qubits = {block_qubits}, remap_min_qubits = {remap_min_qubits}"
+                    );
+                }
             }
         }
     }
@@ -316,14 +331,16 @@ fn blocked_parallel_results_do_not_depend_on_the_thread_count() {
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     for _ in 0..8 {
         let c = circuit(16, 120).new_tree(&mut runner).unwrap().current();
-        let run = |threads: usize| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap()
-                .install(|| StateVector::from_circuit_with(&c, BLOCKED_PARALLEL).unwrap())
-        };
-        assert_eq!(run(1), run(4));
+        for options in [BLOCKED_PARALLEL, BLOCKED_PARALLEL_NO_REMAP] {
+            let run = |threads: usize| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| StateVector::from_circuit_with(&c, options).unwrap())
+            };
+            assert_eq!(run(1), run(4), "{options:?}");
+        }
     }
 }
 
@@ -370,14 +387,17 @@ fn cache_blocking_flushes_before_measurements_and_resets() {
         };
         let unblocked = shot(SimOptions::PLAIN);
         for block_qubits in [1, 2, 3] {
-            assert_eq!(
-                shot(SimOptions {
-                    block_qubits,
-                    ..SimOptions::PLAIN
-                }),
-                unblocked,
-                "seed {seed}, block_qubits = {block_qubits}"
-            );
+            for remap_min_qubits in [usize::MAX, 0] {
+                assert_eq!(
+                    shot(SimOptions {
+                        block_qubits,
+                        remap_min_qubits,
+                        ..SimOptions::PLAIN
+                    }),
+                    unblocked,
+                    "seed {seed}, block_qubits = {block_qubits}, remap_min_qubits = {remap_min_qubits}"
+                );
+            }
             assert_eq!(
                 shot(SimOptions {
                     block_qubits,
@@ -388,6 +408,50 @@ fn cache_blocking_flushes_before_measurements_and_resets() {
                     ..BLOCKED_PARALLEL
                 }),
                 "seed {seed}, block_qubits = {block_qubits} (fused, parallel)"
+            );
+        }
+    }
+}
+
+#[test]
+fn remapping_restores_the_qubit_order_before_measurements_and_resets() {
+    // Long stretches on the high qubits of an 8-qubit register make the parallel path
+    // (chunks of at most 2^3 amplitudes) remap; measurements and resets in between
+    // must see the original qubit order.
+    let mut c = Circuit::new(8, 6);
+    for layer in 0..3 {
+        for q in 0..8 {
+            c.ry(0.3 + 0.1 * (q + layer) as f64, q).unwrap();
+        }
+        for _ in 0..4 {
+            c.cx(7, 6).unwrap().cp(0.7, 5, 7).unwrap().h(6).unwrap();
+            c.cx(4, 5).unwrap().rz(0.4, 4).unwrap().cx(6, 4).unwrap();
+        }
+        c.measure(6, 2 * layer).unwrap().reset(5).unwrap();
+        c.h(5)
+            .unwrap()
+            .cx(5, 0)
+            .unwrap()
+            .measure(0, 2 * layer + 1)
+            .unwrap();
+    }
+    for seed in 0..200 {
+        let shot = |options| {
+            StateVectorBackend::default()
+                .with_options(options)
+                .run_shot(&c, &mut SeededRng::new(seed))
+                .unwrap()
+        };
+        let unblocked = shot(FORCED_PARALLEL);
+        for block_qubits in [1, 2, 3] {
+            assert_eq!(
+                shot(SimOptions {
+                    block_qubits,
+                    remap_min_qubits: 0,
+                    ..FORCED_PARALLEL
+                }),
+                unblocked,
+                "seed {seed}, block_qubits = {block_qubits}"
             );
         }
     }

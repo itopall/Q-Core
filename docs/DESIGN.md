@@ -37,14 +37,20 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - cache blocking (`blocking.rs`): gates reach the state as queued numeric
      kernels; a run of kernels on qubits below `block_qubits` (default 16, i.e.
      1 MiB chunks) is applied chunk by chunk while each chunk sits in cache.
-     Parallel runs keep at least 32 chunks so all threads have work.
+     Parallel runs keep at least 32 chunks so all threads have work;
+   - qubit remapping (parallel runs from 22 qubits, `remap_min_qubits`): a logical →
+     physical qubit map; swap passes move the qubits of the next stretch of kernels
+     below the chunk when that saves passes, and the identity map is restored before
+     measurement, reset and the end. A 4×4 kernel keeps its logical term order under
+     any map. Single-threaded and in-cache runs do not gain, so they never remap.
    Every amplitude gets the same arithmetic on any thread count, either build and
-   any chunk size, and reductions (probabilities, expectation values) stay
-   sequential, so results never depend on threads, CPU features or chunk size. Fusion changes results only by
+   any chunk size or qubit map, and reductions (probabilities, expectation values)
+   stay sequential on the identity map, so results never depend on threads, CPU
+   features, chunk size or remapping. Fusion changes results only by
    floating-point rounding; a seed therefore reproduces counts exactly for a given
    Q-Core version and `SimOptions`. `tests/kernel_equivalence.rs` checks all modes
-   against a naive reference and checks SIMD vs scalar, 1 vs 4 threads and blocked vs
-   unblocked execution bitwise.
+   against a naive reference and checks SIMD vs scalar, 1 vs 4 threads and blocked
+   (with and without remapping) vs unblocked execution bitwise.
 7. **Parameters are indices with a coefficient:** an angle is a number or
    `coeff × params[index]`. A circuit is a reusable template; `bind` returns a
    numeric copy, and simulating an unbound circuit is an error. Names are left to
@@ -79,11 +85,12 @@ exported; fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
 only for memory-bound runs and a loss elsewhere
 (`docs/benchmarks/three-qubit-fusion-model.md`); cache blocking only covers
-kernels on qubits below the chunk size, so its gain shrinks as registers grow —
-remapping high qubits into local positions with batched permutation passes is
-modelled to remove 63–84 % of the remaining passes and recommended, with the map
-restored before measurement, reset and reductions so results stay bitwise
-independent of the chunk size (`docs/benchmarks/qubit-remapping-model.md`); SIMD relies on compiler
+kernels on qubits below the chunk size; qubit remapping extends it with one swap
+pass per moved qubit (−21 to −29 % at 22–26 qubits on all cores,
+`docs/benchmarks/qubit-remapping.md`) — a batched permutation pass would roughly
+double the pass reduction (`docs/benchmarks/qubit-remapping-model.md`) but needs
+`unsafe` beyond the AVX2 calls or a state-sized scratch buffer, so it waits for a
+decision; the remapping threshold and chunk size are tuned on one CPU; SIMD relies on compiler
 vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
 design); timings in `docs/benchmarks/`.
 

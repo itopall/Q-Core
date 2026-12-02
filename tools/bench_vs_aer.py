@@ -8,13 +8,14 @@ What is timed (median of --repeats runs after one warm-up run):
 - qcore parse : qcore.from_qasm3(text)
 - qcore sim   : qcore.expectation(circuit, [("I"*n, 1.0)], fuse=…, parallel=…) —
                 final state plus one O(2^n) pass, without converting 2^n amplitudes
-                to Python objects; six settings, each adding one step:
+                to Python objects; seven settings, each adding one step:
                   plain      fuse=False,                       simd=False, parallel=False, block_qubits=0
                   +1q fusion fuse=True, fuse_two_qubit=False,  simd=False, parallel=False, block_qubits=0
                   +2q fusion fuse=True, fuse_two_qubit=True,   simd=False, parallel=False, block_qubits=0
                   +simd      fuse=True, fuse_two_qubit=True,   simd=True,  parallel=False, block_qubits=0
                   +parallel  as +simd with parallel=True,                                  block_qubits=0
-                  +blocking  all on (the defaults)
+                  +blocking  all on except remap=False
+                  +remap     all on (the defaults)
 - aer 1 thread / aer default : AerSimulator(method="statevector").run(...).result()
                 on a pre-transpiled circuit with save_expectation_value(I…I),
                 so neither side transfers 2^n amplitudes to Python
@@ -133,8 +134,9 @@ def main():
 
     header = ("| circuit | n | ops | qcore parse (ms) | qcore plain (ms) | qcore +1q fusion (ms) "
               "| qcore +2q fusion (ms) | qcore +simd (ms) | qcore +parallel (ms) | qcore +blocking (ms) "
-              "| aer 1 thread (ms) | aer default (ms) | +simd / aer-1t | +blocking / aer default |")
-    rows = [header, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| qcore +remap (ms) | aer 1 thread (ms) | aer default (ms) | +simd / aer-1t "
+              "| +remap / aer default |")
+    rows = [header, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for family, build in FAMILIES.items():
         for n in sizes:
             qc = transpile(build(n), basis_gates=QCORE_BASIS, optimization_level=0)
@@ -154,13 +156,15 @@ def main():
             t_fuse2 = qcore_time(fuse=True, fuse_two_qubit=True, simd=False, parallel=False, **off)
             t_simd = qcore_time(fuse=True, fuse_two_qubit=True, simd=True, parallel=False, **off)
             t_par = qcore_time(**off)
-            t_block = qcore_time()
+            t_block = qcore_time(remap=False)
+            t_remap = qcore_time()
             t_aer1 = median_time(aer_runner(qc, 1), args.repeats)
             t_aer = median_time(aer_runner(qc, 0), args.repeats)
             row = (f"| {family} | {n} | {len(circuit)} | {t_parse * 1e3:.2f} | {t_plain * 1e3:.1f} "
                    f"| {t_fuse1 * 1e3:.1f} | {t_fuse2 * 1e3:.1f} | {t_simd * 1e3:.1f} "
-                   f"| {t_par * 1e3:.1f} | {t_block * 1e3:.1f} | {t_aer1 * 1e3:.1f} | {t_aer * 1e3:.1f} "
-                   f"| {t_simd / t_aer1:.2f}× | {t_block / t_aer:.2f}× |")
+                   f"| {t_par * 1e3:.1f} | {t_block * 1e3:.1f} | {t_remap * 1e3:.1f} "
+                   f"| {t_aer1 * 1e3:.1f} | {t_aer * 1e3:.1f} "
+                   f"| {t_simd / t_aer1:.2f}× | {t_remap / t_aer:.2f}× |")
             rows.append(row)
             print(row, flush=True)
 
@@ -171,7 +175,7 @@ def main():
         "Q-Core columns: `plain` = optimised kernels only, single-threaded; `+1q fusion` adds\n"
         "single-qubit gate fusion; `+2q fusion` adds two-qubit block fusion; `+simd` adds\n"
         "the AVX2 loops (all single-threaded so far); `+parallel` adds rayon kernels;\n"
-        "`+blocking` adds cache blocking (the default settings).\n"
+        "`+blocking` adds cache blocking; `+remap` adds qubit remapping (the default settings).\n"
         "Aer is a tuned simulator. These are measurements, not a performance claim.\n"
         "At small n, Aer's times are dominated by per-job overhead (Python, result objects),\n"
         "so ratios there say little about simulation speed.\n\n"

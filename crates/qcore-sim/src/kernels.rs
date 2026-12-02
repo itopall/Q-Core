@@ -24,7 +24,7 @@ const BLOCK: usize = 1 << 12;
 
 type C = Complex64;
 
-/// Row-major 4×4 matrix on two qubits; basis index = bit(low) + 2·bit(high).
+/// Row-major 4×4 matrix on two qubits; basis index = bit(q0) + 2·bit(q1).
 pub(crate) type Mat4 = [[C; 4]; 4];
 
 /// How a kernel runs: across threads or not, and with the AVX2 build of the loops.
@@ -294,16 +294,31 @@ pub(crate) fn apply_masked_phase(amps: &mut [C], mask: usize, phase: C, negate: 
     }
 }
 
-/// Applies a dense 4×4 matrix to qubits `low < high` in one pass.
-pub(crate) fn apply_2q(amps: &mut [C], m: &Mat4, low: usize, high: usize, e: Exec) {
-    for_each_quad(amps, low, high, e.parallel, |x0, x1, x2, x3| {
+/// [`for_each_quad`] on two distinct qubits in either order: the slices come in the
+/// matrix's basis order `k = bit(q0) + 2·bit(q1)`, so the same arithmetic reaches every
+/// amplitude whichever of `q0` and `q1` is the higher physical qubit (qubit remapping
+/// relies on this for bitwise-identical results).
+fn for_each_quad_ordered<F>(amps: &mut [C], q0: usize, q1: usize, parallel: bool, f: F)
+where
+    F: Fn(&mut [C], &mut [C], &mut [C], &mut [C]) + Sync + Send,
+{
+    if q0 < q1 {
+        for_each_quad(amps, q0, q1, parallel, f);
+    } else {
+        for_each_quad(amps, q1, q0, parallel, |x0, x1, x2, x3| f(x0, x2, x1, x3));
+    }
+}
+
+/// Applies a dense 4×4 matrix (basis index `bit(q0) + 2·bit(q1)`) in one pass.
+pub(crate) fn apply_2q(amps: &mut [C], m: &Mat4, q0: usize, q1: usize, e: Exec) {
+    for_each_quad_ordered(amps, q0, q1, e.parallel, |x0, x1, x2, x3| {
         mat4(e, x0, x1, x2, x3, m)
     });
 }
 
-/// Multiplies basis state `k` of qubits `low < high` by `diag[k]` (entries equal to 1 are skipped).
-pub(crate) fn apply_2q_diag(amps: &mut [C], diag: [C; 4], low: usize, high: usize, e: Exec) {
-    for_each_quad(amps, low, high, e.parallel, |x0, x1, x2, x3| {
+/// Multiplies basis state `k = bit(q0) + 2·bit(q1)` by `diag[k]` (entries equal to 1 are skipped).
+pub(crate) fn apply_2q_diag(amps: &mut [C], diag: [C; 4], q0: usize, q1: usize, e: Exec) {
+    for_each_quad_ordered(amps, q0, q1, e.parallel, |x0, x1, x2, x3| {
         for (x, &d) in [x0, x1, x2, x3].into_iter().zip(&diag) {
             if !is_one(d) {
                 scale(e, x, d);

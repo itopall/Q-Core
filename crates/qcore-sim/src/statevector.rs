@@ -28,6 +28,14 @@ pub struct SimOptions {
     /// with more qubits than that; parallel runs shrink the chunk to keep at least 32
     /// chunks. 0 turns it off. Results are bit-identical for every value.
     pub block_qubits: usize,
+    /// Qubit remapping for registers of at least this many qubits (`usize::MAX` turns it
+    /// off): with cache blocking on the parallel path, swap passes move qubits at or
+    /// above the chunk size into it when a stretch of kernels needs them and that saves
+    /// passes. The original qubit order is restored before every measurement, reset and
+    /// the end of the circuit. Single-threaded runs never remap: they are compute-bound,
+    /// so the extra swap passes cost more than they save (measured: +24 % at 22 qubits).
+    /// Results are bit-identical for every value.
+    pub remap_min_qubits: usize,
 }
 
 impl SimOptions {
@@ -38,13 +46,16 @@ impl SimOptions {
         parallel_min_qubits: usize::MAX,
         simd: false,
         block_qubits: 0,
+        remap_min_qubits: usize::MAX,
     };
 }
 
 impl Default for SimOptions {
     /// All fusion on, SIMD on; parallel from 16 qubits; cache blocking with 2^16-amplitude
-    /// (1 MiB) chunks. Measured on a 20-thread laptop CPU (2 MiB L2 per core): threads win
-    /// from 16 qubits, and 2^15–2^16 chunks were fastest at 20–24 qubits.
+    /// (1 MiB) chunks; qubit remapping from 22 qubits. Measured on a 20-thread laptop CPU
+    /// (2 MiB L2 per core, 24 MiB L3): threads win from 16 qubits, 2^15–2^16 chunks were
+    /// fastest at 20–24 qubits, and remapping saves 20–30 % once the state outgrows L3
+    /// (64 MiB at 22 qubits) but costs up to 27 % on states that fit (18–21 qubits).
     fn default() -> Self {
         SimOptions {
             fuse: true,
@@ -52,6 +63,7 @@ impl Default for SimOptions {
             parallel_min_qubits: 16,
             simd: true,
             block_qubits: 16,
+            remap_min_qubits: 22,
         }
     }
 }
@@ -183,8 +195,8 @@ impl Fuser {
         self.owner[block.high] = None;
         if block.two_qubit_gates >= 2 {
             sv.emit(Kernel::Mat4 {
-                low: block.low,
-                high: block.high,
+                q0: block.low,
+                q1: block.high,
                 m: block.m,
             });
             return;
@@ -255,7 +267,8 @@ pub struct StateVector {
     num_qubits: usize,
     amps: Vec<Complex64>,
     options: SimOptions,
-    /// Queued kernels on qubits below `options.block_qubits` (cache blocking).
+    /// Queued kernels: those on qubits below the chunk size (cache blocking), or, with
+    /// remapping, every kernel since the last measurement or reset.
     run: Vec<Kernel>,
 }
 
@@ -398,12 +411,13 @@ impl StateVector {
         self.apply_1q(&[[zero, one], [one, zero]], q);
     }
 
-    /// Sends a kernel to the state: queued into the current cache-blocking run when it
-    /// only touches qubits below `block_qubits`, otherwise applied at once (after the
-    /// queued run, which keeps the original order).
+    /// Sends a kernel to the state. With remapping every kernel is queued until the
+    /// next flush, which plans the swaps over the whole sequence. Otherwise it joins the
+    /// current cache-blocking run when it only touches qubits below the chunk size, or
+    /// is applied at once (after the queued run, which keeps the original order).
     fn emit(&mut self, k: Kernel) {
         let c = self.chunk_qubits();
-        if c > 0 && self.num_qubits > c && k.max_qubit() < c {
+        if self.remapping() || (c > 0 && self.num_qubits > c && k.max_qubit() < c) {
             self.run.push(k);
             return;
         }
@@ -425,14 +439,28 @@ impl StateVector {
         }
     }
 
-    /// Applies the queued run chunk by chunk.
+    /// True when kernels go through qubit remapping: a register of at least
+    /// `remap_min_qubits` and larger than one chunk, parallel kernels, blocking on.
+    fn remapping(&self) -> bool {
+        let c = self.chunk_qubits();
+        self.num_qubits >= self.options.remap_min_qubits
+            && self.exec().parallel
+            && c > 0
+            && self.num_qubits > c
+    }
+
+    /// Applies the queued kernels: chunk by chunk, with remapping when it is on.
     fn flush_run(&mut self) {
         if self.run.is_empty() {
             return;
         }
         let e = self.exec();
         let c = self.chunk_qubits();
-        blocking::apply_run(&mut self.amps, &self.run, c, e);
+        if self.remapping() {
+            blocking::apply_remapped(&mut self.amps, &self.run, c, e);
+        } else {
+            blocking::apply_run(&mut self.amps, &self.run, c, e);
+        }
         self.run.clear();
     }
 
