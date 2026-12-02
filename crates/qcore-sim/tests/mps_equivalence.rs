@@ -87,16 +87,90 @@ fn amplitudes_match_the_state_vector_without_truncation() {
         let n = 1 + trial % 9;
         let c = random_circuit(n, 10 + 6 * n, &mut rng);
         let want = StateVector::from_circuit(&c).unwrap();
-        let st = run_mps(&c, exact());
-        let d = max_diff(&st.amplitudes().unwrap(), want.amplitudes());
-        worst = worst.max(d);
-        assert!(d < 1e-12, "trial {trial} (n = {n}): {d:e}");
-        assert_eq!(st.report().truncations, 0);
+        // Fused (the default) and gate by gate.
+        for fuse in [true, false] {
+            let st = run_mps(&c, MpsOptions { fuse, ..exact() });
+            let d = max_diff(&st.amplitudes().unwrap(), want.amplitudes());
+            worst = worst.max(d);
+            assert!(d < 1e-12, "trial {trial} (n = {n}, fuse {fuse}): {d:e}");
+            assert_eq!(st.report().truncations, 0);
+        }
     }
     assert!(
         worst > 0.0,
         "rounding differences are expected, so the check is live"
     );
+}
+
+/// Gates that fusion merges: runs on one pair in both qubit orders with one-qubit
+/// gates in between, blocks on disjoint and overlapping pairs, distant diagonal
+/// blocks (`rzz`, `cp`, `cz`), multi-controlled phases and mid-circuit measurement.
+fn fusion_circuit(n: usize, rng: &mut SeededRng) -> Circuit {
+    let mut c = Circuit::new(n, n);
+    let mut angle = || (rng.next_f64() - 0.5) * 4.0 * PI;
+    for q in 0..n {
+        c.ry(angle(), q).unwrap().rz(angle(), q).unwrap();
+    }
+    for layer in 0..4 {
+        for q in (layer % 2..n - 1).step_by(2) {
+            c.cx(q, q + 1).unwrap().rx(angle(), q).unwrap();
+            c.cx(q + 1, q).unwrap().rz(angle(), q + 1).unwrap();
+            c.rzz(angle(), q, q + 1).unwrap();
+        }
+        c.rzz(angle(), 0, n - 1).unwrap();
+        c.cp(angle(), n - 1, 1).unwrap().h(1).unwrap();
+        c.cz(0, n - 2).unwrap().cx(2, n - 1).unwrap();
+        if layer == 1 {
+            c.mcp(angle(), &[0, 2, n - 1]).unwrap();
+        }
+    }
+    c
+}
+
+#[test]
+fn fused_runs_match_the_state_vector_and_unfused_runs() {
+    let mut rng = SeededRng::new(17);
+    for n in 4..10 {
+        let c = fusion_circuit(n, &mut rng);
+        let want = StateVector::from_circuit(&c).unwrap();
+        let fused = run_mps(&c, exact());
+        let plain = run_mps(
+            &c,
+            MpsOptions {
+                fuse: false,
+                ..exact()
+            },
+        );
+        let (a, b) = (fused.amplitudes().unwrap(), plain.amplitudes().unwrap());
+        assert!(max_diff(&a, want.amplitudes()) < 1e-12, "n = {n}");
+        assert!(max_diff(&a, &b) < 1e-12, "n = {n}");
+        if n > 6 {
+            continue;
+        }
+        // A measurement in the middle: the gates before it must be flushed first.
+        let mut m = c.clone();
+        m.measure(1, 1).unwrap();
+        m.rzz(0.3, 0, 1)
+            .unwrap()
+            .cx(1, 2)
+            .unwrap()
+            .measure(2, 2)
+            .unwrap();
+        let backend = |fuse| MpsBackend::default().with_options(MpsOptions { fuse, ..exact() });
+        let hist = |fuse| {
+            let mut rng = SeededRng::new(5);
+            let mut hist = [0usize; 4];
+            backend(fuse)
+                .run_shots(&m, 100, &mut rng, &mut |bits| {
+                    hist[usize::from(bits[1]) + 2 * usize::from(bits[2])] += 1
+                })
+                .unwrap();
+            hist
+        };
+        // Same seed and the same draws: the outcome probabilities agree to rounding, so
+        // the counts agree unless a draw lands within ~1e-12 of a boundary.
+        assert_eq!(hist(true), hist(false), "n = {n}");
+    }
 }
 
 #[test]

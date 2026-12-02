@@ -19,6 +19,20 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 - License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
 
+### Performance
+
+- MPS backend: QR-preconditioned Jacobi SVD, gate fusion (`MpsOptions::fuse`,
+  default on) and the operator path for distant diagonal gates: 1.7–4.0× faster on
+  every benchmark circuit with χ ≥ 4 (`docs/benchmarks/mps-speedup.md`)
+  ([#63](https://github.com/itopall/Q-Core/issues/63)). MPS results for a seed differ
+  from 0.1.0 by rounding.
+
+### Fixed
+
+- `TruncationReport::fidelity_lower_bound` is now `cos²(Σ arcsin √ε)`, a true lower
+  bound; `Π (1 − ε)` could exceed the fidelity after several cuts
+  ([#63](https://github.com/itopall/Q-Core/issues/63)).
+
 ## [0.1.0] — 2026-12-02
 
 First release. Q-Core is a classical simulator; it claims no quantum advantage.

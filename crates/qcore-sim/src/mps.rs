@@ -76,6 +76,49 @@ fn flipped(g: &Mat4) -> Mat4 {
     out
 }
 
+/// `x · y`.
+fn mul4(x: &Mat4, y: &Mat4) -> Mat4 {
+    let mut out = [[ZERO; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            out[i][j] =
+                x[i][0] * y[0][j] + x[i][1] * y[1][j] + x[i][2] * y[2][j] + x[i][3] * y[3][j];
+        }
+    }
+    out
+}
+
+/// `x · y`.
+fn mul2(x: &Mat2, y: &Mat2) -> Mat2 {
+    [
+        [
+            x[0][0] * y[0][0] + x[0][1] * y[1][0],
+            x[0][0] * y[0][1] + x[0][1] * y[1][1],
+        ],
+        [
+            x[1][0] * y[0][0] + x[1][1] * y[1][0],
+            x[1][0] * y[0][1] + x[1][1] * y[1][1],
+        ],
+    ]
+}
+
+/// `p_a ⊗ p_b` with index `2·x_a + x_b`.
+fn kron(pa: &Mat2, pb: &Mat2) -> Mat4 {
+    let mut out = [[ZERO; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            out[i][j] = pa[i >> 1][j >> 1] * pb[i & 1][j & 1];
+        }
+    }
+    out
+}
+
+const IDENTITY2: Mat2 = [[ONE, ZERO], [ZERO, ONE]];
+
+fn is_diagonal(g: &Mat4) -> bool {
+    (0..4).all(|i| (0..4).all(|j| i == j || g[i][j] == ZERO))
+}
+
 /// Execution options of the MPS backend, with Aer's names and defaults
 /// (`matrix_product_state_max_bond_dimension`,
 /// `matrix_product_state_truncation_threshold`).
@@ -89,6 +132,10 @@ pub struct MpsOptions {
     /// Fail with [`SimError::TruncationRequired`] instead of truncating when `max_bond`
     /// would drop more than the threshold allows.
     pub fail_on_truncation: bool,
+    /// Merge runs of gates on the same one or two qubits into one matrix before they
+    /// reach the state (runs without gate errors only). Changes results by rounding
+    /// and, under truncation, by cutting once per merged block instead of once per gate.
+    pub fuse: bool,
 }
 
 impl Default for MpsOptions {
@@ -97,6 +144,7 @@ impl Default for MpsOptions {
             max_bond: None,
             truncation_threshold: 1e-16,
             fail_on_truncation: false,
+            fuse: true,
         }
     }
 }
@@ -113,14 +161,17 @@ impl MpsOptions {
 
 /// How far a run moved from the exact state by truncation.
 ///
-/// Each cut that drops a share `ε` of its weight is exact up to a state at squared
-/// distance `ε` (the rest of the chain is orthonormal), so the fidelity with the
-/// untruncated state is at least `Π (1 − ε)`.
+/// Each cut that drops a share `ε` of its weight (the rest of the chain is
+/// orthonormal, so the dropped part is orthogonal to the kept one) turns the state by
+/// the angle `θ = arcsin √ε` (`|⟨ψ|ψ'⟩|² = 1 − ε`); gates keep angles, and angles
+/// between states obey the triangle inequality, so the fidelity with the untruncated
+/// state is at least `cos²(Σ θ)` (0 once `Σ θ ≥ π/2`). Before #63 the report gave
+/// `Π (1 − ε)`, which is not a bound for two or more cuts: their errors add as angles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TruncationReport {
     /// `Σ ε` over all cuts.
     pub discarded_weight: f64,
-    /// `Π (1 − ε)`, a lower bound on the fidelity with the exact state.
+    /// `cos²(Σ arcsin √ε)`, a lower bound on the fidelity with the exact state.
     pub fidelity_lower_bound: f64,
     /// Largest bond dimension the state reached.
     pub max_bond: usize,
@@ -186,6 +237,8 @@ pub struct MpsState {
     centre: usize,
     options: MpsOptions,
     report: TruncationReport,
+    /// `Σ arcsin √ε` over the cuts so far.
+    angle: f64,
 }
 
 impl MpsState {
@@ -209,6 +262,7 @@ impl MpsState {
             centre: 0,
             options,
             report: TruncationReport::exact(),
+            angle: 0.0,
         })
     }
 
@@ -307,7 +361,9 @@ impl MpsState {
         };
         if dropped > 0.0 {
             self.report.discarded_weight += dropped;
-            self.report.fidelity_lower_bound *= 1.0 - dropped;
+            self.angle += dropped.min(1.0).sqrt().asin();
+            self.report.fidelity_lower_bound =
+                self.angle.min(std::f64::consts::FRAC_PI_2).cos().powi(2);
             self.report.truncations += 1;
         }
         self.report.max_bond = self.report.max_bond.max(keep);
@@ -388,6 +444,16 @@ impl MpsState {
     /// Applies `g` (index `2·x_a + x_b`) to qubits `a` and `b`. Distant qubits are
     /// brought together by swapping `b` towards `a`, and swapped back afterwards.
     fn apply_2q(&mut self, g: &Mat4, a: Qubit, b: Qubit) -> Result<(), SimError> {
+        if a.abs_diff(b) > 1 && is_diagonal(g) {
+            let d = [g[0][0], g[1][1], g[2][2], g[3][3]];
+            // f[x_lo][x_hi]
+            let f = if a < b {
+                [[d[0], d[1]], [d[2], d[3]]]
+            } else {
+                [[d[0], d[2]], [d[1], d[3]]]
+            };
+            return self.apply_diag_mpo(a.min(b), a.max(b), f);
+        }
         let swap = swap4();
         if b > a {
             for k in (a + 1..b).rev() {
@@ -458,6 +524,55 @@ impl MpsState {
             self.sites[k] = Site { l: nl, r: nr, t };
         }
         // The span is no longer in canonical form; the centre is still at `lo`.
+        self.compress(lo, hi)
+    }
+
+    /// `f[x_lo][x_hi]` on the amplitudes, for distant qubits `lo < hi`, as an operator
+    /// of bond dimension 2 over `lo..=hi` (channel `x_lo`: the projector on `lo`, the
+    /// identity in between, `diag(f[x_lo][0], f[x_lo][1])` on `hi`), followed by a QR
+    /// sweep and an SVD compression sweep. It replaces the `2·(hi − lo) − 1` SVDs of
+    /// the swap path by `hi − lo` QRs and SVDs.
+    fn apply_diag_mpo(
+        &mut self,
+        lo: Qubit,
+        hi: Qubit,
+        f: [[Complex64; 2]; 2],
+    ) -> Result<(), SimError> {
+        self.move_centre(lo);
+        for (k, site) in self.sites.iter_mut().enumerate().take(hi + 1).skip(lo) {
+            let (l, r) = (site.l, site.r);
+            let (nl, nr) = (
+                if k == lo { l } else { 2 * l },
+                if k == hi { r } else { 2 * r },
+            );
+            let mut t = vec![ZERO; nl * 2 * nr];
+            for (ch, fc) in f.iter().enumerate() {
+                for a in 0..l {
+                    for s in 0..2 {
+                        if k == lo && s != ch {
+                            continue;
+                        }
+                        for b in 0..r {
+                            let mut v = site.at(a, s, b);
+                            if k == hi {
+                                v *= fc[s];
+                            }
+                            let na = if k == lo { a } else { ch * l + a };
+                            let nb = if k == hi { b } else { ch * r + b };
+                            t[(na * 2 + s) * nr + nb] += v;
+                        }
+                    }
+                }
+            }
+            *site = Site { l: nl, r: nr, t };
+        }
+        self.compress(lo, hi)
+    }
+
+    /// Restores canonical form over `lo..=hi` after an operator raised its bonds, with
+    /// the centre at `lo`: a QR sweep to `hi`, then an SVD sweep back that truncates
+    /// every bond of the span. Leaves the centre at `lo`.
+    fn compress(&mut self, lo: usize, hi: usize) -> Result<(), SimError> {
         self.move_centre(hi);
         for k in (lo + 1..=hi).rev() {
             let (l, r) = (self.sites[k].l, self.sites[k].r);
@@ -506,6 +621,22 @@ impl MpsState {
             Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => {}
         }
         Ok(())
+    }
+
+    /// Applies the unitary ops of `ops` (measure and reset are not allowed here),
+    /// merged by [`Fuser`] when the options ask for it.
+    fn apply_unitaries(&mut self, ops: &[Op]) -> Result<(), SimError> {
+        if !self.options.fuse {
+            for op in ops {
+                self.apply_unitary(op)?;
+            }
+            return Ok(());
+        }
+        let mut fuser = Fuser::new(self.num_qubits());
+        for op in ops {
+            fuser.push(self, op)?;
+        }
+        fuser.flush_all(self)
     }
 
     // ----------------------------------------------------------------- measurement
@@ -842,6 +973,23 @@ impl MpsState {
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
+        if noise.is_none() && self.options.fuse {
+            let mut fuser = Fuser::new(self.num_qubits());
+            for op in circuit.ops() {
+                match *op {
+                    Op::Measure { qubit, clbit } => {
+                        fuser.flush_qubit(self, qubit)?;
+                        clbits[clbit] = self.measure(qubit, rng);
+                    }
+                    Op::Reset { qubit } => {
+                        fuser.flush_qubit(self, qubit)?;
+                        self.reset(qubit, rng);
+                    }
+                    _ => fuser.push(self, op)?,
+                }
+            }
+            return fuser.flush_all(self);
+        }
         for op in circuit.ops() {
             match *op {
                 Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
@@ -856,6 +1004,145 @@ impl MpsState {
                 }
                 Some(After::Kraus(channel, q)) => self.apply_kraus(channel, q, rng),
                 None => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Merges unitary ops before they reach an [`MpsState`].
+///
+/// One-qubit gates on a free qubit multiply into that qubit's pending matrix. A
+/// two-qubit gate opens a block on its pair, absorbing both pending matrices; later
+/// gates that act only on the pair's qubits multiply into the block. An op that needs a
+/// qubit held by a block on another pair first applies that block. Blocks on disjoint
+/// qubits commute, so they stay open side by side and are applied in the order they
+/// were opened. A block runs as one gate: one SVD on neighbours, and the operator
+/// path instead of swaps when it is diagonal on distant qubits.
+struct Fuser {
+    /// Pending one-qubit matrix of each qubit that no block holds.
+    one: Vec<Option<Mat2>>,
+    /// The block holding each qubit, as an index into `blocks`.
+    owner: Vec<Option<usize>>,
+    /// Blocks in the order they were opened; `None` once applied.
+    blocks: Vec<Option<(Qubit, Qubit, Mat4)>>,
+}
+
+impl Fuser {
+    fn new(n: usize) -> Self {
+        Self {
+            one: vec![None; n],
+            owner: vec![None; n],
+            blocks: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, st: &mut MpsState, op: &Op) -> Result<(), SimError> {
+        let value = |a: qcore_ir::Angle| a.value().ok_or(SimError::UnboundParameters { count: 1 });
+        let (g, a, b) = match *op {
+            Op::Gate { gate, target } => {
+                self.one_qubit(gates::matrix(gate)?, target);
+                return Ok(());
+            }
+            Op::Cx { control, target } => (cx4(), control, target),
+            Op::Cz { a, b } => (diag4([ONE, ONE, ONE, -ONE]), a, b),
+            Op::Swap { a, b } => (swap4(), a, b),
+            Op::Mcp { ref qubits, lambda } => {
+                let phase = Complex64::from_polar(1.0, value(lambda)?);
+                match qubits[..] {
+                    [q] => {
+                        self.one_qubit([[ONE, ZERO], [ZERO, phase]], q);
+                        return Ok(());
+                    }
+                    [a, b] => (diag4([ONE, ONE, ONE, phase]), a, b),
+                    _ => {
+                        for &q in qubits {
+                            self.flush_qubit(st, q)?;
+                        }
+                        return st.apply_unitary(op);
+                    }
+                }
+            }
+            Op::Barrier => return Ok(()),
+            Op::Measure { .. } | Op::Reset { .. } => {
+                unreachable!("the caller handles measure and reset")
+            }
+        };
+        match (self.owner[a], self.owner[b]) {
+            (Some(x), Some(y)) if x == y => {
+                let block = self.blocks[x].as_mut().expect("an owner's block is open");
+                let g = if block.0 == a { g } else { flipped(&g) };
+                block.2 = mul4(&g, &block.2);
+            }
+            (x, y) => {
+                for owner in [x, y].into_iter().flatten() {
+                    self.apply_block(st, owner)?;
+                }
+                let g = match (self.one[a].take(), self.one[b].take()) {
+                    (None, None) => g,
+                    (pa, pb) => mul4(
+                        &g,
+                        &kron(&pa.unwrap_or(IDENTITY2), &pb.unwrap_or(IDENTITY2)),
+                    ),
+                };
+                let index = self.blocks.len();
+                self.blocks.push(Some((a, b, g)));
+                self.owner[a] = Some(index);
+                self.owner[b] = Some(index);
+            }
+        }
+        Ok(())
+    }
+
+    fn one_qubit(&mut self, m: Mat2, q: Qubit) {
+        match self.owner[q] {
+            Some(x) => {
+                let block = self.blocks[x].as_mut().expect("an owner's block is open");
+                let embedded = if block.0 == q {
+                    kron(&m, &IDENTITY2)
+                } else {
+                    kron(&IDENTITY2, &m)
+                };
+                block.2 = mul4(&embedded, &block.2);
+            }
+            None => {
+                self.one[q] = Some(match self.one[q] {
+                    Some(p) => mul2(&m, &p),
+                    None => m,
+                });
+            }
+        }
+    }
+
+    fn apply_block(&mut self, st: &mut MpsState, index: usize) -> Result<(), SimError> {
+        let (a, b, g) = self.blocks[index].take().expect("applied once");
+        self.owner[a] = None;
+        self.owner[b] = None;
+        st.apply_2q(&g, a, b)
+    }
+
+    /// Applies everything pending on `q`.
+    fn flush_qubit(&mut self, st: &mut MpsState, q: Qubit) -> Result<(), SimError> {
+        if let Some(x) = self.owner[q] {
+            self.apply_block(st, x)?;
+        }
+        if let Some(m) = self.one[q].take() {
+            st.apply_1q(&m, q);
+        }
+        Ok(())
+    }
+
+    /// Applies every open block in opening order, then the pending one-qubit matrices
+    /// in qubit order.
+    fn flush_all(&mut self, st: &mut MpsState) -> Result<(), SimError> {
+        for index in 0..self.blocks.len() {
+            if self.blocks[index].is_some() {
+                self.apply_block(st, index)?;
+            }
+        }
+        for q in 0..self.one.len() {
+            if let Some(m) = self.one[q].take() {
+                st.apply_1q(&m, q);
             }
         }
         Ok(())
@@ -953,9 +1240,13 @@ impl MpsBackend {
         self.check(circuit)?;
         let mut state = MpsState::zero_with(circuit.num_qubits(), self.options)?;
         // Every measurement is terminal: run the gates, then sample.
-        for op in circuit.ops() {
-            state.apply_unitary(op)?;
-        }
+        let gates: Vec<Op> = circuit
+            .ops()
+            .iter()
+            .filter(|op| !op.is_non_unitary())
+            .cloned()
+            .collect();
+        state.apply_unitaries(&gates)?;
         let mut clbits = vec![false; circuit.num_clbits()];
         let Some(last) = measurements.iter().map(|&(q, _)| q).max() else {
             for _ in 0..shots {
