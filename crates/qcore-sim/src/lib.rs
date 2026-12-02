@@ -4,9 +4,11 @@ mod blocking;
 mod fusion;
 pub mod gates;
 mod kernels;
+pub mod noise;
 pub mod rng;
 pub mod statevector;
 
+pub use noise::{NoiseError, NoiseModel, PauliChannel, ReadoutError};
 pub use rng::{RandomSource, SeededRng};
 pub use statevector::{SimOptions, StateVector};
 
@@ -142,6 +144,7 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
 pub struct StateVectorBackend {
     max_qubits: usize,
     options: SimOptions,
+    noise: Option<NoiseModel>,
 }
 
 impl StateVectorBackend {
@@ -150,6 +153,7 @@ impl StateVectorBackend {
         Self {
             max_qubits: max_qubits.min(StateVector::HARD_MAX_QUBITS),
             options: SimOptions::default(),
+            noise: None,
         }
     }
 
@@ -157,6 +161,17 @@ impl StateVectorBackend {
     pub fn with_options(mut self, options: SimOptions) -> Self {
         self.options = options;
         self
+    }
+
+    /// The same backend with gate and readout errors (quantum trajectories: each shot
+    /// samples its errors first, see [`noise`]).
+    pub fn with_noise(mut self, noise: NoiseModel) -> Self {
+        self.noise = Some(noise);
+        self
+    }
+
+    fn gate_noise(&self) -> bool {
+        self.noise.as_ref().is_some_and(NoiseModel::has_gate_errors)
     }
 }
 
@@ -176,7 +191,7 @@ impl Backend for StateVectorBackend {
         Capabilities {
             max_qubits: self.max_qubits,
             mid_circuit_measurement: true,
-            noise: false,
+            noise: true,
         }
     }
 
@@ -191,15 +206,28 @@ impl Backend for StateVectorBackend {
                 max: self.max_qubits,
             });
         }
+        statevector::check_bound(circuit)?;
+        let noisy;
+        let to_run = match &self.noise {
+            Some(noise) if noise.has_gate_errors() => {
+                noisy = noise.sample_errors(circuit, rng);
+                &noisy
+            }
+            _ => circuit,
+        };
         let mut sv = StateVector::zero_with(circuit.num_qubits(), self.options)?;
         let mut clbits = vec![false; circuit.num_clbits()];
-        sv.run_ops(circuit, rng, &mut clbits)?;
+        sv.run_ops(to_run, rng, &mut clbits)?;
+        if let Some(noise) = &self.noise {
+            noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+        }
         Ok(clbits)
     }
 
-    /// When every measurement is terminal, simulates the unitary part once and draws
-    /// one basis state per shot from it (one `rng` draw per shot); otherwise runs the
-    /// circuit shot by shot. Both are exact samples of the same distribution.
+    /// When every measurement is terminal and no gate has an error channel, simulates
+    /// the unitary part once and draws one basis state per shot from it (one `rng` draw
+    /// per shot, then the readout errors); otherwise runs the circuit shot by shot.
+    /// Both are exact samples of the same distribution.
     fn run_shots(
         &self,
         circuit: &Circuit,
@@ -207,7 +235,12 @@ impl Backend for StateVectorBackend {
         rng: &mut dyn RandomSource,
         record: &mut dyn FnMut(&[bool]),
     ) -> Result<(), SimError> {
-        let Some(measurements) = terminal_measurements(circuit) else {
+        let sampled = if self.gate_noise() {
+            None
+        } else {
+            terminal_measurements(circuit)
+        };
+        let Some(measurements) = sampled else {
             for _ in 0..shots {
                 record(&self.run_shot(circuit, rng)?);
             }
@@ -232,10 +265,14 @@ impl Backend for StateVectorBackend {
             }
         }
         let sv = StateVector::from_circuit_with(&unitary, self.options)?;
+        let measured = noise::measured_clbits(circuit);
         let mut clbits = vec![false; circuit.num_clbits()];
         for state in sv.sample(shots, rng) {
             for &(qubit, clbit) in &measurements {
                 clbits[clbit] = state >> qubit & 1 == 1;
+            }
+            if let Some(noise) = &self.noise {
+                noise.misread(&mut clbits, &measured, rng);
             }
             record(&clbits);
         }

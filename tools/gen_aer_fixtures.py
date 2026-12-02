@@ -8,7 +8,10 @@ simulated with AerSimulator(method="statevector"), and written to:
 - fixtures/aer/m2_variational.json  — QAOA state vectors and cut expectations,
   plus Pauli expectation values from qiskit.quantum_info.Statevector;
 - fixtures/aer/m3_qasm.json         — Qiskit circuits transpiled to Q-Core's
-  basis, exported with qiskit.qasm3.dumps, with their Aer state vectors.
+  basis, exported with qiskit.qasm3.dumps, with their Aer state vectors;
+- fixtures/aer/m5_noise.json        — measured circuits with Qiskit noise models
+  (depolarizing_error, pauli_error, ReadoutError) and their exact outcome
+  probabilities from AerSimulator(method="density_matrix").
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -31,6 +34,7 @@ FIXTURES = pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "aer"
 OUT = FIXTURES / "m1_statevectors.json"
 OUT_M2 = FIXTURES / "m2_variational.json"
 OUT_M3 = FIXTURES / "m3_qasm.json"
+OUT_M5 = FIXTURES / "m5_noise.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -147,6 +151,7 @@ def main():
     print(f"wrote {len(cases)} cases to {OUT}")
     write_m2()
     write_m3()
+    write_m5()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -313,6 +318,89 @@ def write_m3():
     OUT_M3.write_text(json.dumps({"generator": GENERATOR, "basis": QCORE_BASIS, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} QASM cases to {OUT_M3}")
 
+
+
+# ---------------------------------------------------------------- M5: noise
+
+ONE_QUBIT_GATES = ["id", "x", "y", "z", "h", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "p"]
+TWO_QUBIT_GATES = ["cx", "cz", "swap", "cp"]
+
+
+def noise_model(spec):
+    """Qiskit's own noise model for a fixture spec (Q-Core rebuilds it from the spec)."""
+    from qiskit_aer.noise import NoiseModel, ReadoutError, depolarizing_error, pauli_error
+
+    def channel(entry, n):
+        if "depolarizing" in entry:
+            return depolarizing_error(entry["depolarizing"], n)
+        terms = list(entry["pauli"].items())
+        return pauli_error(terms + [("I" * n, 1.0 - sum(p for _, p in terms))])
+
+    nm = NoiseModel()
+    if "one_qubit" in spec:
+        nm.add_all_qubit_quantum_error(channel(spec["one_qubit"], 1), ONE_QUBIT_GATES)
+    if "two_qubit" in spec:
+        nm.add_all_qubit_quantum_error(channel(spec["two_qubit"], 2), TWO_QUBIT_GATES)
+    if "readout" in spec:
+        p1_given_0, p0_given_1 = spec["readout"]
+        nm.add_all_qubit_readout_error(
+            ReadoutError([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]]))
+    return nm
+
+
+def noisy_probabilities(qc, spec):
+    """Exact outcome distribution of `qc` + measure_all under `spec`: the density-matrix
+    diagonal after the noisy gates, then each qubit's readout confusion."""
+    import numpy as np
+
+    sim = AerSimulator(method="density_matrix", noise_model=noise_model(spec))
+    dm_circuit = qc.copy()
+    dm_circuit.save_density_matrix()
+    rho = np.asarray(sim.run(dm_circuit).result().data()["density_matrix"])
+    probs = np.real(np.diag(rho))
+    n = qc.num_qubits
+    if "readout" in spec:
+        p1_given_0, p0_given_1 = spec["readout"]
+        confusion = np.array([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]])
+        out = np.zeros_like(probs)
+        for true in range(2**n):
+            for read in range(2**n):
+                w = 1.0
+                for q in range(n):
+                    w *= confusion[(true >> q) & 1][(read >> q) & 1]
+                out[read] += probs[true] * w
+        probs = out
+    return {format(i, f"0{n}b"): float(p) for i, p in enumerate(probs) if p > 1e-15}
+
+
+def random_n4():
+    return random_circuit(4, 6, max_operands=2, seed=5)
+
+
+# (name, circuit, noise spec)
+M5_CASES = [
+    ("bell_depolarizing", ghz(2), {"one_qubit": {"depolarizing": 0.05}, "two_qubit": {"depolarizing": 0.1}}),
+    ("ghz3_pauli_readout", ghz(3), {"one_qubit": {"pauli": {"X": 0.02, "Y": 0.03, "Z": 0.05}},
+                                    "readout": [0.02, 0.05]}),
+    ("ghz3_two_qubit_pauli", ghz(3), {"two_qubit": {"pauli": {"XI": 0.04, "ZX": 0.03, "YY": 0.02}}}),
+    ("random_n4_all", random_n4(), {"one_qubit": {"depolarizing": 0.01}, "two_qubit": {"depolarizing": 0.03},
+                                    "readout": [0.01, 0.02]}),
+    ("qft3_readout_only", qft_after(3, prepare_basis(5)), {"readout": [0.03, 0.06]}),
+]
+
+
+def write_m5():
+    cases = []
+    for name, qc, spec in M5_CASES:
+        tqc = to_qcore_basis(qc)
+        measured = tqc.copy()
+        measured.measure_all()
+        cases.append({"name": name, "num_qubits": tqc.num_qubits, "qasm": qasm3.dumps(measured),
+                      "noise": spec, "probabilities": noisy_probabilities(tqc, spec)})
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix') with qiskit_aer.noise, "
+                                        "readout confusion applied to the diagonal")
+    OUT_M5.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} noise cases to {OUT_M5}")
 
 if __name__ == "__main__":
     main()

@@ -8,7 +8,7 @@ use num_complex::Complex64;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
-use qcore_sim::{SimOptions, StateVector};
+use qcore_sim::{NoiseModel, PauliChannel, ReadoutError, SimOptions, StateVector};
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -297,12 +297,75 @@ fn statevector(
     Ok(simulate(circuit, s)?.amplitudes().to_vec())
 }
 
-/// Samples `shots` runs; keys are bitstrings with the highest clbit first.
+/// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
+/// `noise`, each shot samples its gate and readout errors (quantum trajectories).
 #[pyfunction]
-#[pyo3(signature = (circuit, shots, seed = 0))]
-fn run(circuit: &PyCircuit, shots: usize, seed: u64) -> PyResult<BTreeMap<String, usize>> {
-    let counts = qcore_rt::run(&circuit.inner, shots, seed).map_err(value_error)?;
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None))]
+fn run(
+    circuit: &PyCircuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+) -> PyResult<BTreeMap<String, usize>> {
+    let counts = match noise {
+        Some(n) => qcore_rt::run_with_noise(&circuit.inner, shots, seed, &n.inner),
+        None => qcore_rt::run(&circuit.inner, shots, seed),
+    }
+    .map_err(value_error)?;
     Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+/// Gate and readout errors for `run(..., noise=model)`.
+///
+/// One Pauli channel follows every one-qubit gate and one every two-qubit gate
+/// (`cx`, `cz`, `swap`, `cp`); a readout error flips measured bits. Labels follow
+/// Qiskit: the rightmost character acts on the gate's first qubit.
+#[pyclass(name = "NoiseModel", module = "qcore")]
+#[derive(Clone, Default)]
+struct PyNoiseModel {
+    inner: NoiseModel,
+}
+
+impl PyNoiseModel {
+    fn set_channel(&mut self, channel: PauliChannel) -> PyResult<()> {
+        let model = self.inner.clone();
+        self.inner = match channel.num_qubits() {
+            1 => model.with_one_qubit_error(channel),
+            _ => model.with_two_qubit_error(channel),
+        }
+        .map_err(value_error)?;
+        Ok(())
+    }
+}
+
+#[pymethods]
+impl PyNoiseModel {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Depolarizing error with probability `p` (Qiskit's convention) after every gate on
+    /// `num_qubits` (1 or 2) qubits.
+    #[pyo3(signature = (p, num_qubits = 1))]
+    fn add_depolarizing(&mut self, p: f64, num_qubits: usize) -> PyResult<()> {
+        self.set_channel(PauliChannel::depolarizing(num_qubits, p).map_err(value_error)?)
+    }
+
+    /// Pauli error from `[(label, probability), ...]` (e.g. `[("X", 0.01), ("Z", 0.02)]`)
+    /// after every gate on as many qubits as the labels have characters.
+    fn add_pauli(&mut self, terms: Vec<(String, f64)>) -> PyResult<()> {
+        let refs: Vec<(&str, f64)> = terms.iter().map(|(l, p)| (l.as_str(), *p)).collect();
+        self.set_channel(PauliChannel::new(&refs).map_err(value_error)?)
+    }
+
+    /// Readout error: a true 0 is recorded as 1 with `p1_given_0`, a true 1 as 0 with
+    /// `p0_given_1`.
+    fn add_readout(&mut self, p1_given_0: f64, p0_given_1: f64) -> PyResult<()> {
+        let error = ReadoutError::new(p1_given_0, p0_given_1).map_err(value_error)?;
+        self.inner = self.inner.clone().with_readout_error(error);
+        Ok(())
+    }
 }
 
 fn observable(terms: &[(String, f64)]) -> PyResult<Observable> {
@@ -427,6 +490,7 @@ impl PySession {
 fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCircuit>()?;
     m.add_class::<PySession>()?;
+    m.add_class::<PyNoiseModel>()?;
     m.add_class::<PyParam>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;

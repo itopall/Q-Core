@@ -1,0 +1,94 @@
+//! Noisy runs (quantum trajectories) against Aer's exact noisy distributions
+//! (`fixtures/aer/m5_noise.json`, produced by `tools/gen_aer_fixtures.py` with Qiskit's
+//! own `depolarizing_error`, `pauli_error` and `ReadoutError`). Q-Core rebuilds each
+//! noise model from the fixture's parameters with its own constructors, so the test
+//! also checks that the conventions agree.
+
+use qcore_qasm::parse;
+use qcore_sim::{NoiseModel, PauliChannel, ReadoutError};
+use serde_json::Value;
+
+const SHOTS: usize = 40_000;
+
+fn load() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/aer/m5_noise.json"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    serde_json::from_str(&text).expect("fixture file is valid JSON")
+}
+
+fn channel(entry: &Value, num_qubits: usize) -> PauliChannel {
+    if let Some(p) = entry["depolarizing"].as_f64() {
+        return PauliChannel::depolarizing(num_qubits, p).unwrap();
+    }
+    let terms: Vec<(String, f64)> = entry["pauli"]
+        .as_object()
+        .expect("pauli terms")
+        .iter()
+        .map(|(label, p)| (label.clone(), p.as_f64().unwrap()))
+        .collect();
+    let refs: Vec<(&str, f64)> = terms.iter().map(|(l, p)| (l.as_str(), *p)).collect();
+    PauliChannel::new(&refs).unwrap()
+}
+
+fn noise_model(spec: &Value) -> NoiseModel {
+    let mut model = NoiseModel::new();
+    if !spec["one_qubit"].is_null() {
+        model = model
+            .with_one_qubit_error(channel(&spec["one_qubit"], 1))
+            .unwrap();
+    }
+    if !spec["two_qubit"].is_null() {
+        model = model
+            .with_two_qubit_error(channel(&spec["two_qubit"], 2))
+            .unwrap();
+    }
+    if let Some(r) = spec["readout"].as_array() {
+        let (p10, p01) = (r[0].as_f64().unwrap(), r[1].as_f64().unwrap());
+        model = model.with_readout_error(ReadoutError::new(p10, p01).unwrap());
+    }
+    model
+}
+
+#[test]
+fn noisy_counts_match_aer_density_matrix_probabilities() {
+    let fixtures = load();
+    let cases = fixtures["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 5, "fixture cases");
+    for (i, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();
+        let model = noise_model(&case["noise"]);
+        let counts = qcore_rt::run_with_noise(&circuit, SHOTS, 1000 + i as u64, &model).unwrap();
+        let expected = case["probabilities"].as_object().unwrap();
+        for (bits, seen) in counts.iter() {
+            assert!(
+                expected.contains_key(bits),
+                "{name}: outcome {bits} has probability 0 in Aer but was seen {seen} times"
+            );
+        }
+        for (bits, p) in expected {
+            let p = p.as_f64().unwrap();
+            let f = counts.get(bits) as f64 / SHOTS as f64;
+            let sigma = (p * (1.0 - p) / SHOTS as f64).sqrt();
+            assert!(
+                (f - p).abs() <= 5.0 * sigma + 1e-12,
+                "{name}: outcome {bits} frequency {f} vs Aer {p} (5σ = {})",
+                5.0 * sigma
+            );
+        }
+    }
+}
+
+#[test]
+fn noiseless_model_matches_plain_runs() {
+    // An empty model must not change the outcomes or the generator's stream.
+    let fixtures = load();
+    let circuit = parse(fixtures["cases"][3]["qasm"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        qcore_rt::run_with_noise(&circuit, 500, 7, &NoiseModel::new()).unwrap(),
+        qcore_rt::run(&circuit, 500, 7).unwrap()
+    );
+}
