@@ -1,7 +1,7 @@
 # DensityMatrix backend (M8): design record and cost model
 
-**Status:** proposed in #74, waiting for the owner's approval. No backend code yet;
-the implementation gets its own issue once the decisions below are accepted.
+**Status:** approved by the owner (#74, PR #77), with the answers to the open
+points recorded at the end. The implementation has its own issue.
 
 **Recommendation: implement** a fourth `Backend`, `DensityMatrixBackend`, that
 stores ρ as a 2n-qubit vector and drives it with the state vector's own kernel
@@ -232,12 +232,13 @@ state-vector class.
   order, and sampling the unprojected ρ after a mid-circuit measurement must each
   fail a test.
 
-## Open points for the owner
+## Owner's answers to the open points
 
-1. Default `max_qubits` 12 (256 MiB) with an explicit opt-in to 14 (4 GiB), or 14
-   by default?
-2. `Session::amplitudes` on a density-matrix session: error (proposed), or the
-   dominant eigenvector?
-3. Python exact noisy expectation: is `Session(..., method="density_matrix")`
-   enough, or should `expectation(circuit, terms, noise=...)` route to the density
-   matrix?
+1. **Default qubit limit: 12** (256 MiB). The hard limit stays 14 (4 GiB), reached
+   only through an explicit `with_max_qubits`. n = 14 was not measured; its cost
+   above is extrapolated.
+2. **`Session::amplitudes` on a density-matrix session returns an error**
+   (`SimError::MixedState`): a mixed state has no amplitude vector.
+3. **`expectation(..., noise=...)` is not routed to the density matrix.** Users
+   choose it explicitly with `method="density_matrix"`, so existing results never
+   change silently.

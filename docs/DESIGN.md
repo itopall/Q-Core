@@ -300,18 +300,17 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
-| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Design proposed — #74 (milestone defined in #57) |
+| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Design approved — #74 (milestone defined in #57) |
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
 lists them.
 
-M8 design (proposed in #74, `docs/benchmarks/density-matrix-model.md`; waiting
-for the owner's approval before any backend code):
+M8 design (approved in #74, `docs/benchmarks/density-matrix-model.md`):
 
 - **Purpose.** Exact noisy probabilities and expectations without sampling error,
   as the reference the trajectory paths (state vector, MPS) are checked against.
   It does not replace them: memory is 16 · 4^n bytes, 256 MiB at 12 qubits (the
-  proposed default limit) and 4 GiB at 14 (the hard limit).
+  default limit) and 4 GiB at 14 (the hard limit, explicit opt-in only).
 - **Layout.** ρ is a 2n-qubit vector, row index in the high n bits (so the vector
   is ρ in row-major order), driven by the state vector's kernel queue: fusion,
   SIMD, blocking, remapping and the determinism rules carry over. One-qubit gates
@@ -332,7 +331,9 @@ for the owner's approval before any backend code):
   `method="density_matrix"` for `run`, `estimate` and `Session`, plus
   `density_matrix(circuit, noise=None)` returning a `(2**n, 2**n)` `complex128`
   array.
-  `method="auto"` never picks it: it is the reference backend, its memory is 4^n,
+  `Session::amplitudes` on ρ is an error (a mixed state has no amplitude vector),
+  and `expectation(..., noise=...)` is not routed to it: the density matrix is
+  always chosen explicitly. `method="auto"` never picks it: it is the reference backend, its memory is 4^n,
   and including it would change the counts `auto` gives per seed.
 
 Known follow-ups:
