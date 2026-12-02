@@ -1,0 +1,682 @@
+//! Density-matrix backend (M8): exact mixed states, every gate error applied as a
+//! channel, no trajectories. Design and measurements:
+//! `docs/benchmarks/density-matrix-model.md`.
+//!
+//! ρ is stored as a 2n-qubit vector with the row index in the high n bits, so
+//! `vec[r · 2^n + c] = ρ[r][c]` (ρ in row-major order). Circuit qubit `q` is vector
+//! qubit `q` (column) and `q + n` (row). `UρU†` is `U` on the row qubits and `U*` on
+//! the column qubits, so the vector runs on the state vector's own kernel queue:
+//! fusion, SIMD, cache blocking, qubit remapping and the determinism rules carry over.
+//!
+//! - One-qubit gates are one 4×4 superoperator pass `U ⊗ U*` on `(q, q+n)`
+//!   (diagonal and X-shaped ones a row pass and a column pass, which are cheaper).
+//! - Two-qubit gates (and fused two-qubit blocks) are a row pass plus a conjugate
+//!   column pass.
+//! - A gate error with Kraus operators `K` is the superoperator `Σ K ⊗ K*`: on one
+//!   qubit it is folded into the gate's pass, on two qubits it is a 16×16 pass on
+//!   `(a, b, a+n, b+n)`. Gate errors draw nothing from the generator.
+//! - Reset is the channel `{|0⟩⟨0|, |0⟩⟨1|}` (no draw), as in Aer.
+//! - A measurement draws its outcome from the diagonal and projects ρ onto it.
+
+use crate::blocking::Kernel;
+use crate::fusion::mul4;
+use crate::gates::Mat2;
+use crate::kernels::{Mat16, Mat4};
+use crate::noise::{self, KrausOps, NoiseModel};
+use crate::rng::RandomSource;
+use crate::statevector::{self, Fuser, KernelSink, SimOptions, StateVector};
+use crate::{Backend, Capabilities, SimError};
+use num_complex::Complex64;
+use qcore_ir::{Circuit, Observable, Op, Qubit};
+
+const ZERO: Complex64 = Complex64::new(0.0, 0.0);
+const ONE: Complex64 = Complex64::new(1.0, 0.0);
+
+/// A density matrix on `n` qubits (see the module documentation for the layout).
+#[derive(Clone, Debug)]
+pub struct DensityMatrix {
+    num_qubits: usize,
+    /// ρ as a 2n-qubit vector; its options are the execution options.
+    rho: StateVector,
+}
+
+impl PartialEq for DensityMatrix {
+    fn eq(&self, other: &Self) -> bool {
+        self.num_qubits == other.num_qubits && self.rho == other.rho
+    }
+}
+
+/// Circuit kernels turned into passes on ρ: what the fuser emits into.
+struct Passes<'a>(&'a mut DensityMatrix);
+
+impl KernelSink for Passes<'_> {
+    fn emit(&mut self, k: Kernel) {
+        self.0.emit_circuit_kernel(k);
+    }
+}
+
+impl DensityMatrix {
+    /// Largest register this type will allocate: 4^14 entries, 4 GiB.
+    pub const HARD_MAX_QUBITS: usize = 14;
+
+    /// |0…0⟩⟨0…0| with default options.
+    pub fn zero(num_qubits: usize) -> Result<Self, SimError> {
+        Self::zero_with(num_qubits, SimOptions::default())
+    }
+
+    /// |0…0⟩⟨0…0| with explicit execution options (as for [`StateVector`]; they
+    /// change speed only, never the result).
+    pub fn zero_with(num_qubits: usize, options: SimOptions) -> Result<Self, SimError> {
+        if num_qubits > Self::HARD_MAX_QUBITS {
+            return Err(SimError::TooManyQubits {
+                requested: num_qubits,
+                max: Self::HARD_MAX_QUBITS,
+            });
+        }
+        Ok(Self {
+            num_qubits,
+            rho: StateVector::zero_with(2 * num_qubits, options)?,
+        })
+    }
+
+    /// ρ after a bound circuit without measurements (resets are channels), noiseless.
+    pub fn from_circuit(circuit: &Circuit) -> Result<Self, SimError> {
+        Self::from_circuit_with(circuit, None, SimOptions::default())
+    }
+
+    /// ρ after a bound circuit without measurements, with the gate errors of `noise`
+    /// applied as channels (its readout errors do not change ρ).
+    pub fn from_circuit_with(
+        circuit: &Circuit,
+        noise: Option<&NoiseModel>,
+        options: SimOptions,
+    ) -> Result<Self, SimError> {
+        if circuit
+            .ops()
+            .iter()
+            .any(|op| matches!(op, Op::Measure { .. }))
+        {
+            return Err(SimError::NonUnitaryCircuit);
+        }
+        let mut dm = Self::zero_with(circuit.num_qubits(), options)?;
+        // No measurement occurs, so the generator is never drawn from.
+        dm.run_ops(circuit, noise, &mut crate::SeededRng::new(0), &mut [])?;
+        Ok(dm)
+    }
+
+    pub fn num_qubits(&self) -> usize {
+        self.num_qubits
+    }
+
+    /// Runs a bound circuit on this state, continuing from it, and returns the
+    /// classical register. Measurements draw from `rng` and project ρ.
+    pub fn run_circuit(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        self.run_circuit_with_noise(circuit, &NoiseModel::new(), rng)
+    }
+
+    /// [`DensityMatrix::run_circuit`] with the gate errors of `noise` applied as
+    /// channels and its readout errors applied to the returned bits (one draw per
+    /// measured bit after the run, as on the state vector).
+    pub fn run_circuit_with_noise(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_ops(circuit, Some(noise), rng, &mut clbits)?;
+        noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+        Ok(clbits)
+    }
+
+    /// Runs every op of `circuit`, writing measurement outcomes into `clbits` (no
+    /// readout errors). Gates between errors, measurements and resets run fused.
+    pub(crate) fn run_ops(
+        &mut self,
+        circuit: &Circuit,
+        noise: Option<&NoiseModel>,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+    ) -> Result<(), SimError> {
+        if circuit.num_qubits() != self.num_qubits {
+            return Err(SimError::CircuitSizeMismatch {
+                state: self.num_qubits,
+                circuit: circuit.num_qubits(),
+            });
+        }
+        statevector::check_bound(circuit)?;
+        let options = self.rho.options();
+        let mut fuser = options
+            .fuse
+            .then(|| Fuser::new(self.num_qubits, options.fuse_two_qubit));
+        for op in circuit.ops() {
+            let error = noise.and_then(|m| m.kraus_for(op));
+            let plain = error.is_none() && !matches!(op, Op::Measure { .. } | Op::Reset { .. });
+            if let Some(f) = fuser.as_mut() {
+                if plain && f.absorb(&mut Passes(self), op)? {
+                    continue;
+                }
+                for q in op.qubits() {
+                    f.flush_qubit(&mut Passes(self), q);
+                }
+            }
+            match *op {
+                Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
+                Op::Reset { qubit } => self.reset(qubit),
+                _ => self.apply_noisy(op, error)?,
+            }
+        }
+        if let Some(f) = fuser.as_mut() {
+            f.flush_all(&mut Passes(self));
+        }
+        self.rho.flush_run();
+        Ok(())
+    }
+
+    /// Applies a unitary op followed by its error (if any).
+    fn apply_noisy(&mut self, op: &Op, error: Option<KrausOps>) -> Result<(), SimError> {
+        let n = self.num_qubits;
+        let kernel = Kernel::from_op(op)?;
+        match error {
+            // A one-qubit gate and its error become one pass.
+            Some(KrausOps::One(ks, q)) if op.qubits() == [q] => {
+                let u = kernel
+                    .as_ref()
+                    .and_then(one_qubit_matrix)
+                    .unwrap_or([[ONE, ZERO], [ZERO, ONE]]);
+                let m = mul4(&superop1(&ks), &superop1(&[u]));
+                self.rho.emit(Kernel::Mat4 {
+                    q0: q,
+                    q1: q + n,
+                    m,
+                });
+            }
+            Some(KrausOps::One(ks, q)) => {
+                if let Some(k) = kernel {
+                    self.emit_circuit_kernel(k);
+                }
+                self.rho.emit(Kernel::Mat4 {
+                    q0: q,
+                    q1: q + n,
+                    m: superop1(&ks),
+                });
+            }
+            Some(KrausOps::Two(ks, q0, q1)) => {
+                if let Some(k) = kernel {
+                    self.emit_circuit_kernel(k);
+                }
+                self.rho.emit(Kernel::Mat16 {
+                    qs: [q0, q1, q0 + n, q1 + n],
+                    m: Box::new(superop2(&ks)),
+                });
+            }
+            None => {
+                if let Some(k) = kernel {
+                    self.emit_circuit_kernel(k);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A kernel on circuit qubits as passes on ρ: `U` on the rows, `U*` on the
+    /// columns (one superoperator pass for a dense one-qubit matrix).
+    fn emit_circuit_kernel(&mut self, k: Kernel) {
+        let n = self.num_qubits;
+        let row = |q: Qubit| q + n;
+        let (rows, cols) = match k {
+            Kernel::Mat2 { q, m } => {
+                let cheap =
+                    (m[0][1] == ZERO && m[1][0] == ZERO) || (m[0][0] == ZERO && m[1][1] == ZERO);
+                if !cheap {
+                    self.rho.emit(Kernel::Mat4 {
+                        q0: q,
+                        q1: row(q),
+                        m: superop1(&[m]),
+                    });
+                    return;
+                }
+                (
+                    Kernel::Mat2 { q: row(q), m },
+                    Kernel::Mat2 {
+                        q,
+                        m: m.map(|r| r.map(|x| x.conj())),
+                    },
+                )
+            }
+            Kernel::Mat4 { q0, q1, m } => (
+                Kernel::Mat4 {
+                    q0: row(q0),
+                    q1: row(q1),
+                    m,
+                },
+                Kernel::Mat4 {
+                    q0,
+                    q1,
+                    m: m.map(|r| r.map(|x| x.conj())),
+                },
+            ),
+            Kernel::Cx { control, target } => (
+                Kernel::Cx {
+                    control: row(control),
+                    target: row(target),
+                },
+                Kernel::Cx { control, target },
+            ),
+            Kernel::Swap { a, b } => (
+                Kernel::Swap {
+                    a: row(a),
+                    b: row(b),
+                },
+                Kernel::Swap { a, b },
+            ),
+            Kernel::Phase { qubits, lambda } => {
+                // e^{iπ} is applied as an exact −1, which is its own conjugate.
+                let conj = if lambda == std::f64::consts::PI {
+                    lambda
+                } else {
+                    -lambda
+                };
+                (
+                    Kernel::Phase {
+                        qubits: qubits.iter().map(|&q| row(q)).collect(),
+                        lambda,
+                    },
+                    Kernel::Phase {
+                        qubits,
+                        lambda: conj,
+                    },
+                )
+            }
+            // Only this module builds 16×16 kernels, directly on ρ's qubits.
+            Kernel::Mat16 { .. } => unreachable!("circuit ops never give a 16×16 kernel"),
+        };
+        self.rho.emit(rows);
+        self.rho.emit(cols);
+    }
+
+    /// Projective Z-basis measurement of `q`: one draw from `rng` against the
+    /// outcome probabilities on the diagonal, then ρ ← PρP / p.
+    pub fn measure(&mut self, q: Qubit, rng: &mut dyn RandomSource) -> bool {
+        let n = self.num_qubits;
+        let (mut p0, mut p1) = (0.0, 0.0);
+        for (i, d) in self.diagonal().into_iter().enumerate() {
+            if i >> q & 1 == 0 {
+                p0 += d;
+            } else {
+                p1 += d;
+            }
+        }
+        // Scaling r by the total keeps the choice valid even if rounding drifted the trace.
+        let outcome = rng.next_f64() * (p0 + p1) < p1;
+        let scale = Complex64::new(1.0 / if outcome { p1 } else { p0 }, 0.0);
+        // Basis k = bit(column q) + 2·bit(row q): keep only k = 0 or k = 3.
+        let d = if outcome {
+            [ZERO, ZERO, ZERO, scale]
+        } else {
+            [scale, ZERO, ZERO, ZERO]
+        };
+        let m = std::array::from_fn(|r| std::array::from_fn(|c| if r == c { d[r] } else { ZERO }));
+        self.rho.emit(Kernel::Mat4 {
+            q0: q,
+            q1: q + n,
+            m,
+        });
+        self.rho.flush_run();
+        outcome
+    }
+
+    /// Resets `q` to |0⟩ as the channel `{|0⟩⟨0|, |0⟩⟨1|}`; draws nothing.
+    pub fn reset(&mut self, q: Qubit) {
+        let k0 = [[ONE, ZERO], [ZERO, ZERO]];
+        let k1 = [[ZERO, ONE], [ZERO, ZERO]];
+        self.rho.emit(Kernel::Mat4 {
+            q0: q,
+            q1: q + self.num_qubits,
+            m: superop1(&[k0, k1]),
+        });
+        self.rho.flush_run();
+    }
+
+    /// `Re ρ[i][i]`, clamped at 0 (rounding can leave tiny negative values).
+    fn diagonal(&mut self) -> Vec<f64> {
+        let dim = 1usize << self.num_qubits;
+        let amps = self.rho.amplitudes_mut();
+        (0..dim).map(|i| amps[i * (dim + 1)].re.max(0.0)).collect()
+    }
+
+    /// Probability of each basis state: the diagonal of ρ.
+    pub fn probabilities(&mut self) -> Vec<f64> {
+        self.diagonal()
+    }
+
+    /// Probability that measuring `q` gives 1.
+    pub fn probability(&mut self, q: Qubit) -> f64 {
+        self.diagonal()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i >> q & 1 == 1)
+            .map(|(_, d)| d)
+            .sum()
+    }
+
+    /// `Tr ρ`; stays 1 up to rounding.
+    pub fn trace(&mut self) -> f64 {
+        let dim = 1usize << self.num_qubits;
+        let amps = self.rho.amplitudes_mut();
+        (0..dim).map(|i| amps[i * (dim + 1)].re).sum()
+    }
+
+    /// `Tr ρ²` (1 for a pure state).
+    pub fn purity(&mut self) -> f64 {
+        // ρ is Hermitian, so Tr ρ² = Σ |ρ[r][c]|².
+        self.rho.amplitudes_mut().iter().map(|x| x.norm_sqr()).sum()
+    }
+
+    /// ρ in row-major order: entry `r · 2^n + c` is `ρ[r][c]`.
+    pub fn matrix(&mut self) -> &[Complex64] {
+        self.rho.amplitudes_mut()
+    }
+
+    /// Exact `Tr(ρ O)` for a Hermitian observable on the same number of qubits.
+    ///
+    /// With `P|a⟩ = i^{#Y} (−1)^{popcount(a ∧ z)} |a ⊕ x⟩`,
+    /// `Tr(ρP) = Σ_a i^{#Y} (−1)^{popcount(a ∧ z)} ρ[a][a ⊕ x]`, summed sequentially.
+    pub fn expectation(&mut self, observable: &Observable) -> Result<f64, SimError> {
+        if observable.num_qubits() != self.num_qubits {
+            return Err(SimError::ObservableSizeMismatch {
+                state: self.num_qubits,
+                observable: observable.num_qubits(),
+            });
+        }
+        let dim = 1usize << self.num_qubits;
+        let amps = self.rho.amplitudes_mut();
+        let mut total = 0.0;
+        for (coeff, pauli) in observable.terms() {
+            // Masks fit in usize: the state has at most HARD_MAX_QUBITS qubits.
+            let x = pauli.x_mask() as usize;
+            let z = pauli.z_mask() as usize;
+            let mut acc = ZERO;
+            for a in 0..dim {
+                let term = amps[a * dim + (a ^ x)];
+                if (a & z).count_ones() % 2 == 1 {
+                    acc -= term;
+                } else {
+                    acc += term;
+                }
+            }
+            total += coeff * (i_pow(pauli.num_y()) * acc).re;
+        }
+        Ok(total)
+    }
+
+    /// Draws `shots` basis-state indices from the diagonal, one `rng` draw per shot,
+    /// with the state vector's sampler (sorted draws, one sweep).
+    pub fn sample(&mut self, shots: usize, rng: &mut dyn RandomSource) -> Vec<usize> {
+        sample_from(&self.diagonal(), shots, rng)
+    }
+}
+
+/// `i^k` for `k = 0..3`.
+fn i_pow(k: u32) -> Complex64 {
+    match k % 4 {
+        0 => ONE,
+        1 => Complex64::new(0.0, 1.0),
+        2 => -ONE,
+        _ => Complex64::new(0.0, -1.0),
+    }
+}
+
+/// The 2×2 matrix of a one-qubit kernel.
+fn one_qubit_matrix(k: &Kernel) -> Option<Mat2> {
+    match *k {
+        Kernel::Mat2 { m, .. } => Some(m),
+        Kernel::Phase { ref qubits, lambda } if qubits.len() == 1 => {
+            let phase = if lambda == std::f64::consts::PI {
+                -ONE
+            } else {
+                Complex64::from_polar(1.0, lambda)
+            };
+            Some([[ONE, ZERO], [ZERO, phase]])
+        }
+        _ => None,
+    }
+}
+
+/// `Σ K ⊗ K*` on `(q, q+n)`, basis `k = bit(column) + 2·bit(row)`.
+fn superop1(kraus: &[Mat2]) -> Mat4 {
+    let mut s = [[ZERO; 4]; 4];
+    for k in kraus {
+        for (i, row) in s.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell += k[i >> 1][j >> 1] * k[i & 1][j & 1].conj();
+            }
+        }
+    }
+    s
+}
+
+/// `Σ K ⊗ K*` on `(q0, q1, q0+n, q1+n)`, basis `k = kc + 4·kr` with `kc`, `kr` the
+/// column and row indices `x0 + 2·x1` (Qiskit's order, as the Kraus operators).
+fn superop2(kraus: &[Mat4]) -> Mat16 {
+    let mut s = [[ZERO; 16]; 16];
+    for k in kraus {
+        for (i, row) in s.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell += k[i >> 2][j >> 2] * k[i & 3][j & 3].conj();
+            }
+        }
+    }
+    s
+}
+
+/// The state vector's sampler on explicit probabilities: draws scaled by the total,
+/// sorted, matched in one sweep; states with probability 0 are never drawn.
+fn sample_from(probs: &[f64], shots: usize, rng: &mut dyn RandomSource) -> Vec<usize> {
+    let total: f64 = probs.iter().sum();
+    let mut draws: Vec<(f64, usize)> = (0..shots)
+        .map(|shot| (rng.next_f64() * total, shot))
+        .collect();
+    draws.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let last = probs.iter().rposition(|&p| p > 0.0).unwrap_or(0);
+    let mut out = vec![0; shots];
+    let (mut state, mut below) = (0usize, 0.0);
+    for &(r, shot) in &draws {
+        while state < last && below + probs[state] <= r {
+            below += probs[state];
+            state += 1;
+        }
+        out[shot] = state;
+    }
+    out
+}
+
+/// The `(qubit, clbit)` pairs of `circuit`'s measurements, in order, if they are all
+/// terminal: no op touches a measured qubit afterwards (measuring it again is fine).
+/// Unlike the state vector's rule, resets elsewhere are allowed: here they are
+/// channels, not measurements.
+fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
+    let mut measured = vec![false; circuit.num_qubits()];
+    let mut out = Vec::new();
+    for op in circuit.ops() {
+        match *op {
+            Op::Measure { qubit, clbit } => {
+                measured[qubit] = true;
+                out.push((qubit, clbit));
+            }
+            _ => {
+                if op.qubits().iter().any(|&q| measured[q]) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Exact mixed-state backend. Memory is 16 · 4^n bytes: 256 MiB at the default
+/// limit of 12 qubits, 4 GiB at the hard limit of 14.
+#[derive(Clone, Debug)]
+pub struct DensityMatrixBackend {
+    max_qubits: usize,
+    options: SimOptions,
+    noise: Option<NoiseModel>,
+}
+
+impl DensityMatrixBackend {
+    /// Default qubit limit: 12 qubits, 256 MiB.
+    pub const DEFAULT_MAX_QUBITS: usize = 12;
+
+    /// Backend limited to `max_qubits` (capped at [`DensityMatrix::HARD_MAX_QUBITS`]).
+    pub fn with_max_qubits(max_qubits: usize) -> Self {
+        Self {
+            max_qubits: max_qubits.min(DensityMatrix::HARD_MAX_QUBITS),
+            options: SimOptions::default(),
+            noise: None,
+        }
+    }
+
+    /// The same backend with different execution options (speed only).
+    pub fn with_options(mut self, options: SimOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// The same backend with gate errors (applied as channels) and readout errors
+    /// (applied to the sampled bits).
+    pub fn with_noise(mut self, noise: NoiseModel) -> Self {
+        self.noise = Some(noise);
+        self
+    }
+
+    fn check(&self, circuit: &Circuit) -> Result<(), SimError> {
+        if circuit.num_qubits() > self.max_qubits {
+            return Err(SimError::TooManyQubits {
+                requested: circuit.num_qubits(),
+                max: self.max_qubits,
+            });
+        }
+        statevector::check_bound(circuit)
+    }
+
+    /// Runs `ops` on `dm`, then applies the readout errors to `clbits`.
+    fn finish_shot(
+        &self,
+        dm: &mut DensityMatrix,
+        rest: &Circuit,
+        full: &Circuit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; full.num_clbits()];
+        dm.run_ops(rest, self.noise.as_ref(), rng, &mut clbits)?;
+        if let Some(noise) = &self.noise {
+            noise.misread(&mut clbits, &noise::measured_clbits(full), rng);
+        }
+        Ok(clbits)
+    }
+}
+
+impl Default for DensityMatrixBackend {
+    fn default() -> Self {
+        Self::with_max_qubits(Self::DEFAULT_MAX_QUBITS)
+    }
+}
+
+/// `circuit`'s ops from `start` on, as a circuit of the same size.
+fn ops_from(circuit: &Circuit, start: usize) -> Circuit {
+    let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+    for op in &circuit.ops()[start..] {
+        out.push(op.clone())
+            .expect("ops of a valid circuit are valid on registers of the same size");
+    }
+    out
+}
+
+impl Backend for DensityMatrixBackend {
+    fn name(&self) -> &str {
+        "density_matrix"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            max_qubits: self.max_qubits,
+            mid_circuit_measurement: true,
+            noise: true,
+        }
+    }
+
+    fn run_shot(
+        &self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        self.check(circuit)?;
+        let mut dm = DensityMatrix::zero_with(circuit.num_qubits(), self.options)?;
+        self.finish_shot(&mut dm, circuit, circuit, rng)
+    }
+
+    /// With terminal measurements, ρ is computed once and its diagonal sampled (one
+    /// draw per shot, then each shot's readout errors). Otherwise the ops before the
+    /// first measurement run once, and each shot continues from a copy, drawing its
+    /// measurement outcomes in op order, then its readout errors.
+    fn run_shots(
+        &self,
+        circuit: &Circuit,
+        shots: usize,
+        rng: &mut dyn RandomSource,
+        record: &mut dyn FnMut(&[bool]),
+    ) -> Result<(), SimError> {
+        if shots == 0 {
+            return Ok(());
+        }
+        self.check(circuit)?;
+        let first_measure = circuit
+            .ops()
+            .iter()
+            .position(|op| matches!(op, Op::Measure { .. }))
+            .unwrap_or(circuit.ops().len());
+        let mut prefix = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+        for op in &circuit.ops()[..first_measure] {
+            prefix
+                .push(op.clone())
+                .expect("ops of a valid circuit are valid on registers of the same size");
+        }
+        let mut base = DensityMatrix::zero_with(circuit.num_qubits(), self.options)?;
+        base.run_ops(&prefix, self.noise.as_ref(), rng, &mut [])?;
+        let rest = ops_from(circuit, first_measure);
+        let Some(measurements) = terminal_measurements(&rest) else {
+            for _ in 0..shots {
+                let mut dm = base.clone();
+                record(&self.finish_shot(&mut dm, &rest, circuit, rng)?);
+            }
+            return Ok(());
+        };
+        // Terminal: only measurements (and ops on unmeasured qubits) follow; run the
+        // latter, then sample.
+        let mut unitary = Circuit::new(circuit.num_qubits(), 0);
+        for op in rest.ops() {
+            if !matches!(op, Op::Measure { .. }) {
+                unitary
+                    .push(op.clone())
+                    .expect("ops of a valid circuit are valid on a register of the same size");
+            }
+        }
+        base.run_ops(&unitary, self.noise.as_ref(), rng, &mut [])?;
+        let measured = noise::measured_clbits(circuit);
+        let mut clbits = vec![false; circuit.num_clbits()];
+        for state in base.sample(shots, rng) {
+            for &(qubit, clbit) in &measurements {
+                clbits[clbit] = state >> qubit & 1 == 1;
+            }
+            if let Some(noise) = &self.noise {
+                noise.misread(&mut clbits, &measured, rng);
+            }
+            record(&clbits);
+        }
+        Ok(())
+    }
+}

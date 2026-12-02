@@ -814,9 +814,7 @@ impl NoiseModel {
     }
 
     /// The error after `op` as Kraus operators on its qubits, or `None` for no error.
-    /// For backends that apply channels exactly (the planned density matrix, M8).
-    // Not used by a backend yet; the tests check it against the trajectory channels.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// For backends that apply channels exactly (the density matrix, M8).
     pub(crate) fn kraus_for(&self, op: &Op) -> Option<KrausOps> {
         let qubits = op.qubits();
         Some(match self.attached(op)? {

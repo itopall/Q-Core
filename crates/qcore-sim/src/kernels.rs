@@ -399,3 +399,104 @@ pub(crate) fn apply_bit_exchange(amps: &mut [C], pairs: &[(usize, usize)], paral
         groups.iter_mut().for_each(exchange);
     }
 }
+
+/// Row-major 16×16 matrix on four qubits `qs`; basis index `Σ bit(qs[j]) << j`.
+pub(crate) type Mat16 = [[C; 16]; 16];
+
+/// Applies a 16×16 matrix (a two-qubit superoperator on a density matrix's row and
+/// column qubits) to four distinct qubits in one pass. Entries equal to zero are
+/// skipped (a Pauli channel's superoperator has 64 of 256 nonzero); every output
+/// sums its nonzero terms in column order, so the arithmetic per amplitude is the
+/// same in the sequential and the parallel path.
+///
+/// With `c < d` the two highest of the four qubits, the state splits into groups of
+/// four equal slices that differ only in bits `c` and `d` (as in [`for_each_quad`]);
+/// inside them the two lower qubits pick the offset. Slices are cut into aligned
+/// pieces of at least `2·2^b` amplitudes (`b` the second-lowest qubit), which go to
+/// threads when `e.parallel`, so no thread needs scattered access to the state.
+pub(crate) fn apply_4q(amps: &mut [C], qs: [usize; 4], m: &Mat16, e: Exec) {
+    let mut sorted = qs;
+    sorted.sort_unstable();
+    let [a, b, c, d] = sorted;
+    debug_assert!(a < b && b < c && c < d, "the four qubits must be distinct");
+    // For basis index k (in `qs` order): its slice (bits c, d) and its offset (bits a, b).
+    let mut slice = [0usize; 16];
+    let mut off = [0usize; 16];
+    for k in 0..16 {
+        for (j, &q) in qs.iter().enumerate() {
+            if k >> j & 1 == 1 {
+                if q == c {
+                    slice[k] |= 1;
+                } else if q == d {
+                    slice[k] |= 2;
+                } else {
+                    off[k] |= 1 << q;
+                }
+            }
+        }
+    }
+    let rows: Vec<Vec<(usize, C)>> = m
+        .iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .filter(|(_, x)| !is_zero(**x))
+                .map(|(l, &x)| (l, x))
+                .collect()
+        })
+        .collect();
+    let skip = (1usize << a) | (1usize << b);
+    let (bc, bd) = (1usize << c, 1usize << d);
+    let piece = BLOCK.max(2usize << b).min(bc);
+    let work = |y0: &mut [C], y1: &mut [C], y2: &mut [C], y3: &mut [C]| {
+        let ys = [y0, y1, y2, y3];
+        for j in 0..ys[0].len() {
+            if j & skip != 0 {
+                continue;
+            }
+            let v: [C; 16] = std::array::from_fn(|k| ys[slice[k]][j + off[k]]);
+            for (k, row) in rows.iter().enumerate() {
+                let mut acc = C::new(0.0, 0.0);
+                for &(l, x) in row {
+                    acc += x * v[l];
+                }
+                ys[slice[k]][j + off[k]] = acc;
+            }
+        }
+    };
+    let quad = |s0: &mut [C], s1: &mut [C]| {
+        let (x0, x1) = s0.split_at_mut(bc);
+        let (x2, x3) = s1.split_at_mut(bc);
+        if e.parallel {
+            x0.par_chunks_mut(piece)
+                .zip(x1.par_chunks_mut(piece))
+                .zip(x2.par_chunks_mut(piece))
+                .zip(x3.par_chunks_mut(piece))
+                .for_each(|(((y0, y1), y2), y3)| work(y0, y1, y2, y3));
+        } else {
+            let pieces = x0
+                .chunks_mut(piece)
+                .zip(x1.chunks_mut(piece))
+                .zip(x2.chunks_mut(piece))
+                .zip(x3.chunks_mut(piece));
+            for (((y0, y1), y2), y3) in pieces {
+                work(y0, y1, y2, y3);
+            }
+        }
+    };
+    if e.parallel {
+        amps.par_chunks_mut(2 * bd).for_each(|chunk| {
+            let (lo, hi) = chunk.split_at_mut(bd);
+            lo.par_chunks_mut(2 * bc)
+                .zip(hi.par_chunks_mut(2 * bc))
+                .for_each(|(s0, s1)| quad(s0, s1));
+        });
+    } else {
+        for chunk in amps.chunks_mut(2 * bd) {
+            let (lo, hi) = chunk.split_at_mut(bd);
+            for (s0, s1) in lo.chunks_mut(2 * bc).zip(hi.chunks_mut(2 * bc)) {
+                quad(s0, s1);
+            }
+        }
+    }
+}

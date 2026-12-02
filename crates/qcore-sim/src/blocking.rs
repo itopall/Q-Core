@@ -18,7 +18,7 @@
 //! and `docs/benchmarks/batched-permutation-model.md`.
 
 use crate::gates::{self, Mat2};
-use crate::kernels::{self, Exec, Mat4};
+use crate::kernels::{self, Exec, Mat16, Mat4};
 use crate::SimError;
 use num_complex::Complex64;
 use qcore_ir::{Op, Qubit};
@@ -51,6 +51,12 @@ pub(crate) enum Kernel {
     Phase {
         qubits: Vec<Qubit>,
         lambda: f64,
+    },
+    /// A 16×16 matrix on four distinct qubits, basis `Σ bit(qs[j]) << j` (the
+    /// density matrix's two-qubit error superoperators).
+    Mat16 {
+        qs: [Qubit; 4],
+        m: Box<Mat16>,
     },
 }
 
@@ -86,6 +92,7 @@ impl Kernel {
             Kernel::Cx { control, target } => control.max(target),
             Kernel::Swap { a, b } => a.max(b),
             Kernel::Phase { ref qubits, .. } => qubits.iter().copied().max().unwrap_or(0),
+            Kernel::Mat16 { qs, .. } => qs.iter().copied().max().unwrap_or(0),
         }
     }
 
@@ -98,6 +105,7 @@ impl Kernel {
             Kernel::Cx { control, target } => bit(control) | bit(target),
             Kernel::Swap { a, b } => bit(a) | bit(b),
             Kernel::Phase { ref qubits, .. } => qubits.iter().fold(0, |m, &q| m | bit(q)),
+            Kernel::Mat16 { qs, .. } => qs.iter().fold(0, |m, &q| m | bit(q)),
         }
     }
 
@@ -105,7 +113,7 @@ impl Kernel {
     /// of `tools/fusion_model.py`. Only steers remapping decisions, never results.
     fn passes(&self) -> f64 {
         match *self {
-            Kernel::Mat2 { .. } | Kernel::Mat4 { .. } => 1.0,
+            Kernel::Mat2 { .. } | Kernel::Mat4 { .. } | Kernel::Mat16 { .. } => 1.0,
             Kernel::Cx { .. } | Kernel::Swap { .. } => 0.5,
             Kernel::Phase { ref qubits, .. } => match qubits.len() {
                 1 => 0.5,
@@ -133,6 +141,10 @@ impl Kernel {
             Kernel::Phase { ref qubits, lambda } => Kernel::Phase {
                 qubits: qubits.iter().map(|&q| p(q)).collect(),
                 lambda,
+            },
+            Kernel::Mat16 { qs, ref m } => Kernel::Mat16 {
+                qs: qs.map(p),
+                m: m.clone(),
             },
         }
     }
@@ -169,6 +181,7 @@ impl Kernel {
                     }
                 }
             }
+            Kernel::Mat16 { qs, ref m } => kernels::apply_4q(amps, qs, m, e),
         }
     }
 }

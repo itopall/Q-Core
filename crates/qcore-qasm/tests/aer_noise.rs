@@ -9,6 +9,11 @@
 //! Kraus errors and thermal relaxation with an excited-state population (#66), run on
 //! the state vector and MPS backends.
 //!
+//! `fixtures/aer/m8_density_matrix.json` gives, for the same circuits without
+//! measurements (and one with mid-circuit resets), Aer's exact density matrix,
+//! outcome probabilities and Pauli expectations, which the density-matrix backend
+//! (M8) must reproduce within 1e-10.
+//!
 //! `fixtures/aer/estimator.json` gives, for the shot-based estimator
 //! (`qcore_rt::estimate_with_noise`), the exact mean and per-shot variance of each
 //! measured group under the same noise, from Aer's density matrix.
@@ -17,8 +22,8 @@ use num_complex::Complex64;
 use qcore_ir::Observable;
 use qcore_qasm::parse;
 use qcore_sim::{
-    Backend, KrausChannel, MpsBackend, NoiseModel, PauliChannel, QuantumError, ReadoutError,
-    StateVectorBackend, TwoQubitKrausChannel,
+    Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, NoiseModel,
+    PauliChannel, QuantumError, ReadoutError, SimOptions, StateVectorBackend, TwoQubitKrausChannel,
 };
 use serde_json::Value;
 
@@ -265,6 +270,96 @@ fn shot_estimates_match_aer_density_matrix_moments() {
             assert!(
                 (qcore_rt::expectation(&circuit, &observable).unwrap() - exact).abs() < 1e-10,
                 "{name}"
+            );
+        }
+    }
+}
+
+/// Q-Core's outcome probabilities after the fixture's readout confusion (each bit
+/// misread independently), keyed like Aer's (highest qubit first).
+fn read_probabilities(diag: &[f64], n: usize, spec: &Value) -> Vec<f64> {
+    let Some(r) = spec["readout"].as_array() else {
+        return diag.to_vec();
+    };
+    let (p10, p01) = (r[0].as_f64().unwrap(), r[1].as_f64().unwrap());
+    let confusion = [[1.0 - p10, p10], [p01, 1.0 - p01]];
+    let mut out = vec![0.0; diag.len()];
+    for (t, &p) in diag.iter().enumerate() {
+        for (read, slot) in out.iter_mut().enumerate() {
+            let w: f64 = (0..n)
+                .map(|q| confusion[t >> q & 1][read >> q & 1])
+                .product();
+            *slot += p * w;
+        }
+    }
+    out
+}
+
+#[test]
+fn density_matrices_match_aer_exactly() {
+    let fixtures = load_file("m8_density_matrix.json");
+    let cases = fixtures["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 15, "fixture cases");
+    for (i, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let n = case["num_qubits"].as_u64().unwrap() as usize;
+        let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();
+        let model = noise_model(&case["noise"]);
+        let want: Vec<Complex64> = case["density_matrix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|z| Complex64::new(z[0].as_f64().unwrap(), z[1].as_f64().unwrap()))
+            .collect();
+        for options in [SimOptions::default(), SimOptions::PLAIN] {
+            let mut dm = DensityMatrix::from_circuit_with(&circuit, Some(&model), options).unwrap();
+            let d = dm
+                .matrix()
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| (a - b).norm())
+                .fold(0.0, f64::max);
+            assert!(d < 1e-10, "{name}: ρ differs from Aer by {d:e}");
+            let probs = read_probabilities(&dm.probabilities(), n, &case["noise"]);
+            let expected = case["probabilities"].as_object().unwrap();
+            for (k, p) in probs.iter().enumerate() {
+                let key = format!("{k:0n$b}");
+                let aer = expected.get(&key).map_or(0.0, |v| v.as_f64().unwrap());
+                assert!((p - aer).abs() < 1e-10, "{name}: P({key}) {p} vs Aer {aer}");
+            }
+            for e in case["expectations"].as_array().unwrap() {
+                let label = e["label"].as_str().unwrap();
+                let obs = Observable::from_labels(&[(label, 1.0)]).unwrap();
+                let (ours, aer) = (dm.expectation(&obs).unwrap(), e["value"].as_f64().unwrap());
+                assert!(
+                    (ours - aer).abs() < 1e-10,
+                    "{name}: <{label}> {ours} vs Aer {aer}"
+                );
+            }
+        }
+        // Counts from the backend (readout errors on the sampled bits) follow them.
+        let mut measured = qcore_ir::Circuit::new(n, n);
+        for op in circuit.ops() {
+            measured.push(op.clone()).unwrap();
+        }
+        for q in 0..n {
+            measured.measure(q, q).unwrap();
+        }
+        let backend = DensityMatrixBackend::default().with_noise(model.clone());
+        let counts = qcore_rt::run_on(&backend, &measured, SHOTS, 5000 + i as u64).unwrap();
+        assert_eq!(
+            counts,
+            qcore_rt::run_on(&backend, &measured, SHOTS, 5000 + i as u64).unwrap(),
+            "{name}: counts repeat per seed"
+        );
+        let expected = case["probabilities"].as_object().unwrap();
+        for (bits, p) in expected {
+            let p = p.as_f64().unwrap();
+            let f = counts.get(bits) as f64 / SHOTS as f64;
+            let sigma = (p * (1.0 - p) / SHOTS as f64).sqrt();
+            assert!(
+                (f - p).abs() <= 5.0 * sigma + 1e-12,
+                "{name}: outcome {bits} frequency {f} vs Aer {p}"
             );
         }
     }

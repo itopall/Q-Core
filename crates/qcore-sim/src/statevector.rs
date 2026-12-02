@@ -102,15 +102,27 @@ struct Block {
 /// two-qubit gates. A block with one is replayed (pre, native kernel) and its `post`
 /// matrices go back to the single-qubit queue, so a cheap gate such as `cp` (which
 /// touches a quarter of the state) is never replaced by a dense pass.
-struct Fuser {
+pub(crate) struct Fuser {
     two_qubit: bool,
     single: Vec<Option<Mat2>>,
     blocks: Vec<Option<Block>>,
     owner: Vec<Option<usize>>,
 }
 
+/// Where fused work goes: the state vector itself, or a density matrix that turns
+/// each kernel into its row and column passes.
+pub(crate) trait KernelSink {
+    fn emit(&mut self, k: Kernel);
+}
+
+impl KernelSink for StateVector {
+    fn emit(&mut self, k: Kernel) {
+        StateVector::emit(self, k);
+    }
+}
+
 impl Fuser {
-    fn new(num_qubits: usize, two_qubit: bool) -> Self {
+    pub(crate) fn new(num_qubits: usize, two_qubit: bool) -> Self {
         Fuser {
             two_qubit,
             single: vec![None; num_qubits],
@@ -126,7 +138,7 @@ impl Fuser {
     }
 
     /// Absorbs `op` if it can be fused; returns `false` when the caller must run it.
-    fn absorb(&mut self, sv: &mut StateVector, op: &Op) -> Result<bool, SimError> {
+    pub(crate) fn absorb(&mut self, sv: &mut impl KernelSink, op: &Op) -> Result<bool, SimError> {
         if let Op::Gate { gate, target } = *op {
             let g = gates::matrix(gate)?;
             match self.owner[target] {
@@ -186,7 +198,7 @@ impl Fuser {
 
     /// Applies the block holding `q`, if any. A single-gate block leaves its `post`
     /// matrices queued as pending single-qubit work.
-    fn flush_block_of(&mut self, sv: &mut StateVector, q: Qubit) {
+    fn flush_block_of(&mut self, sv: &mut impl KernelSink, q: Qubit) {
         let Some(id) = self.owner[q] else {
             return;
         };
@@ -218,14 +230,14 @@ impl Fuser {
     }
 
     /// Applies everything pending on `q`.
-    fn flush_qubit(&mut self, sv: &mut StateVector, q: Qubit) {
+    pub(crate) fn flush_qubit(&mut self, sv: &mut impl KernelSink, q: Qubit) {
         self.flush_block_of(sv, q);
         if let Some(m) = self.single[q].take() {
             sv.emit(Kernel::Mat2 { q, m });
         }
     }
 
-    fn flush_all(&mut self, sv: &mut StateVector) {
+    pub(crate) fn flush_all(&mut self, sv: &mut impl KernelSink) {
         for q in 0..self.owner.len() {
             self.flush_qubit(sv, q);
         }
@@ -323,7 +335,7 @@ impl StateVector {
         Ok(sv)
     }
 
-    fn exec(&self) -> kernels::Exec {
+    pub(crate) fn exec(&self) -> kernels::Exec {
         kernels::Exec::new(
             self.num_qubits >= self.options.parallel_min_qubits,
             self.options.simd,
@@ -365,6 +377,17 @@ impl StateVector {
 
     pub fn amplitudes(&self) -> &[Complex64] {
         &self.amps
+    }
+
+    /// The execution options.
+    pub(crate) fn options(&self) -> SimOptions {
+        self.options
+    }
+
+    /// The amplitudes for in-place work, after applying every queued kernel.
+    pub(crate) fn amplitudes_mut(&mut self) -> &mut [Complex64] {
+        self.flush_run();
+        &mut self.amps
     }
 
     /// Probability of each basis state.
@@ -424,7 +447,7 @@ impl StateVector {
     /// next flush, which plans the swaps over the whole sequence. Otherwise it joins the
     /// current cache-blocking run when it only touches qubits below the chunk size, or
     /// is applied at once (after the queued run, which keeps the original order).
-    fn emit(&mut self, k: Kernel) {
+    pub(crate) fn emit(&mut self, k: Kernel) {
         let c = self.chunk_qubits();
         if self.remapping() || (c > 0 && self.num_qubits > c && k.max_qubit() < c) {
             self.run.push(k);
@@ -459,7 +482,7 @@ impl StateVector {
     }
 
     /// Applies the queued kernels: chunk by chunk, with remapping when it is on.
-    fn flush_run(&mut self) {
+    pub(crate) fn flush_run(&mut self) {
         if self.run.is_empty() {
             return;
         }

@@ -32,6 +32,10 @@ simulated with AerSimulator(method="statevector"), and written to:
   (kraus_error, tensor products of one-qubit errors) and thermal relaxation with an
   excited-state population, with exact outcome probabilities from
   AerSimulator(method="density_matrix").
+- fixtures/aer/m8_density_matrix.json — the M5 noise circuits and the noise-rule
+  circuits (plus one with mid-circuit resets) without measurements, with the exact
+  density matrix from AerSimulator(method="density_matrix") (save_density_matrix),
+  the outcome probabilities after readout errors, and Pauli expectations Tr(ρP).
 - fixtures/aer/estimator.json       — circuits, Pauli observables and noise models with
   the exact mean and per-shot variance of Q-Core's shot-based estimator (qubit-wise
   commuting groups, basis change, measurement), each group's outcome distribution
@@ -68,6 +72,7 @@ OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
 OUT_M7 = FIXTURES / "m7_mps.json"
 OUT_NOISE_RULES = FIXTURES / "noise_rules.json"
+OUT_M8 = FIXTURES / "m8_density_matrix.json"
 OUT_ESTIMATOR = FIXTURES / "estimator.json"
 
 GENERATOR = {
@@ -191,6 +196,7 @@ def main():
     write_m6()
     write_m7()
     write_noise_rules()
+    write_m8()
     write_estimator()
 
 
@@ -1044,6 +1050,69 @@ def write_noise_rules():
                                         "Q-Core's basis")
     OUT_NOISE_RULES.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} noise-rule cases to {OUT_NOISE_RULES}")
+# ---------------------------------------------------------------- M8: density matrix
+
+
+def resets_n3():
+    """Mid-circuit resets between entangling gates: Aer applies reset as a channel."""
+    qc = QuantumCircuit(3)
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.ry(0.7, 2)
+    qc.reset(1)
+    qc.cx(2, 1)
+    qc.rx(0.4, 0)
+    qc.reset(0)
+    qc.h(0)
+    qc.cz(0, 2)
+    return qc
+
+
+def density_matrix_labels(n, rng):
+    """Every Pauli string up to 3 qubits; 40 random ones (none all-identity) above."""
+    letters = "IXYZ"
+    if n <= 3:
+        return ["".join(letters[(k >> (2 * q)) & 3] for q in reversed(range(n))) for k in range(4**n)]
+    out = []
+    while len(out) < 40:
+        label = "".join(rng.choice(list(letters), size=n))
+        if set(label) != {"I"} and label not in out:
+            out.append(label)
+    return out
+
+
+def write_m8():
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+
+    rng = np.random.default_rng(8)
+    sources = [(name, qc, spec, None) for name, qc, spec in M5_CASES]
+    sources += [(name, qc, spec, rules_noise_model(spec)) for name, qc, spec in NOISE_RULES_CASES]
+    sources.append(("resets_n3_thermal", resets_n3(),
+                    {"one_qubit": {"thermal_relaxation": [30.0, 20.0, 3.0]},
+                     "two_qubit": {"depolarizing": 0.05}, "readout": [0.02, 0.03]}, None))
+    cases = []
+    for name, qc, spec, nm in sources:
+        tqc = to_qcore_basis(qc)
+        model = nm if nm is not None else noise_model(spec)
+        dm_circuit = tqc.copy()
+        dm_circuit.save_density_matrix()
+        sim = AerSimulator(method="density_matrix", noise_model=model)
+        rho = np.asarray(sim.run(dm_circuit).result().data()["density_matrix"])
+        n = tqc.num_qubits
+        expectations = [{"label": label, "value": float(np.real(np.trace(rho @ Pauli(label).to_matrix())))}
+                        for label in density_matrix_labels(n, rng)]
+        cases.append({"name": name, "num_qubits": n, "qasm": qasm3.dumps(tqc), "noise": spec,
+                      "density_matrix": [[float(z.real), float(z.imag)] for z in rho.reshape(-1)],
+                      "probabilities": noisy_probabilities(tqc, spec, model),
+                      "expectations": expectations})
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix') with save_density_matrix; "
+                                        "density_matrix row-major as [re, im] pairs; probabilities with "
+                                        "the readout confusion; expectations Tr(rho P)")
+    OUT_M8.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} density-matrix cases to {OUT_M8}")
+
+
 # ---------------------------------------------------------------- shot-based estimator
 
 

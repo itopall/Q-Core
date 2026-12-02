@@ -2,6 +2,7 @@
 
 pub mod auto;
 mod blocking;
+pub mod density;
 mod fusion;
 pub mod gates;
 mod kernels;
@@ -12,6 +13,7 @@ pub mod rng;
 pub mod stabilizer;
 pub mod statevector;
 
+pub use density::{DensityMatrix, DensityMatrixBackend};
 pub use mps::{MpsBackend, MpsOptions, MpsState, TruncationReport};
 pub use noise::{
     KrausChannel, NoiseError, NoiseModel, PauliChannel, QuantumError, ReadoutError,
@@ -75,6 +77,8 @@ pub enum SimError {
     TruncationRequired {
         max_bond: usize,
     },
+    /// A mixed state (density matrix) has no amplitude vector.
+    MixedState,
 }
 
 impl fmt::Display for SimError {
@@ -116,6 +120,10 @@ impl fmt::Display for SimError {
             SimError::TruncationRequired { max_bond } => write!(
                 f,
                 "the circuit needs a bond dimension above {max_bond}; truncation was disallowed"
+            ),
+            SimError::MixedState => write!(
+                f,
+                "a density matrix is a mixed state and has no amplitudes; use its probabilities or matrix"
             ),
             SimError::UnsupportedNoise => {
                 write!(

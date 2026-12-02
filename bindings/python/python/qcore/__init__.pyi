@@ -134,6 +134,10 @@ class Session:
     With `method="mps"` the state is a matrix-product state (hundreds of qubits while
     entanglement stays low); `probabilities` and `statevector` then need at most 30
     qubits and `sample` at most 64.
+
+    With `method="density_matrix"` (at most 14 qubits) the state is the density matrix:
+    gate errors are exact channels, `reset` is a channel, `measure` projects, peeks
+    show ρ and `statevector` raises `ValueError`.
     """
 
     def __new__(
@@ -141,7 +145,7 @@ class Session:
         num_qubits: int,
         seed: int = 0,
         noise: Optional[NoiseModel] = None,
-        method: Literal["statevector", "mps"] = "statevector",
+        method: Literal["statevector", "mps", "density_matrix"] = "statevector",
         max_bond: Optional[int] = None,
         truncation_threshold: Optional[float] = None,
     ) -> Session: ...
@@ -155,7 +159,10 @@ class Session:
     def probabilities(self) -> NDArray[np.float64]:
         """Probability of each basis state, shape `(2**num_qubits,)`."""
     def statevector(self) -> NDArray[np.complex128]:
-        """The current amplitudes, shape `(2**num_qubits,)`."""
+        """The current amplitudes, shape `(2**num_qubits,)`; `ValueError` on a
+        density-matrix session."""
+    def density_matrix(self) -> NDArray[np.complex128]:
+        """ρ (or |ψ⟩⟨ψ|), shape `(2**num_qubits, 2**num_qubits)`; at most 14 qubits."""
     def probability(self, qubit: int) -> float: ...
     def expectation(self, terms: _PauliTerms) -> float: ...
     def sample(self, shots: int) -> NDArray[np.int64]:
@@ -174,12 +181,25 @@ def statevector(
 ) -> NDArray[np.complex128]:
     """Final state vector of a bound circuit, shape `(2**num_qubits,)`."""
 
+def density_matrix(
+    circuit: Circuit,
+    noise: Optional[NoiseModel] = None,
+    fuse: bool = True,
+    fuse_two_qubit: bool = True,
+    parallel: bool = True,
+    simd: bool = True,
+    block_qubits: Optional[int] = None,
+    remap: bool = True,
+) -> NDArray[np.complex128]:
+    """Density matrix of a bound circuit without measurements, with `noise`'s gate
+    errors applied exactly, shape `(2**num_qubits, 2**num_qubits)`; at most 14 qubits."""
+
 def run(
     circuit: Circuit,
     shots: int,
     seed: int = 0,
     noise: Optional[NoiseModel] = None,
-    method: Literal["statevector", "stabilizer", "mps", "auto"] = "statevector",
+    method: Literal["statevector", "stabilizer", "mps", "density_matrix", "auto"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> dict[str, int]:
@@ -221,7 +241,7 @@ def estimate(
     shots: int,
     seed: int = 0,
     noise: Optional[NoiseModel] = None,
-    method: Literal["statevector", "stabilizer", "mps"] = "statevector",
+    method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> _Estimate:

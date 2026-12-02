@@ -14,8 +14,9 @@ First consumer: **algorithms**, because their results are mathematically checkab
    QIT integration; changing it later is expensive.
 3. **Backends declare capabilities** (max qubits, gate set, noise support) so the
    runtime can pick one. Built: StateVector (any gate, ≤ 30 qubits), Stabilizer
-   (`qcore_sim::stabilizer`, M6) and MPS (`qcore_sim::mps`, M7). Planned:
-   DensityMatrix (M8, design in `docs/benchmarks/density-matrix-model.md`).
+   (`qcore_sim::stabilizer`, M6), MPS (`qcore_sim::mps`, M7) and DensityMatrix
+   (`qcore_sim::density`, M8, ≤ 14 qubits; design in
+   `docs/benchmarks/density-matrix-model.md`, summarised under the M8 milestone).
    - The stabilizer backend is an Aaronson–Gottesman tableau with bit-packed rows:
      O(n) per gate, O(n²) per measurement, about n²/4 bytes. It runs Clifford ops
      only: H, S, S†, X/Y/Z, rotations by multiples of π/2, cx, cz, swap, cp/mcp with
@@ -305,12 +306,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
-| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Design approved — #74 (milestone defined in #57) |
+| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Done — design #74, implementation #78 (milestone defined in #57) |
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
 lists them.
 
-M8 design (approved in #74, `docs/benchmarks/density-matrix-model.md`):
+M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
 
 - **Purpose.** Exact noisy probabilities and expectations without sampling error,
   as the reference the trajectory paths (state vector, MPS) are checked against.
@@ -331,6 +332,16 @@ M8 design (approved in #74, `docs/benchmarks/density-matrix-model.md`):
   Non-terminal measurements sample and project per shot after a shared prefix;
   per-outcome branches are left out (2^k copies, no feed-forward to justify them).
   `Session::measure` samples and projects, `Session::reset` is the channel.
+- **As built (#78).** Diagonal and X-shaped one-qubit gates run as a row pass and
+  a column pass (the cheap scale and swap kernels) instead of a dense 4×4 pass.
+  Shots share every op before the first measurement. `Session::density_matrix`
+  also returns |ψ⟩⟨ψ| on state-vector and MPS sessions (≤ 14 qubits).
+  `fixtures/aer/m8_density_matrix.json` (the M5 noise circuits, the noise-rule
+  circuits and one with mid-circuit resets) checks ρ, readout probabilities and
+  Pauli expectations against Aer within 1e-10; `tests/density_matrix.rs` checks
+  noiseless runs against |ψ⟩⟨ψ| within 1e-12, noisy runs against a dense
+  `Σ K ρ K†` reference, Hermiticity, trace, sampling and bitwise independence
+  from the execution options.
 - **Interfaces.** `DensityMatrix` and `DensityMatrixBackend` in `qcore-sim`,
   `run_on` and `Session::with_density_matrix` in `qcore-rt`; Python
   `method="density_matrix"` for `run`, `estimate` and `Session`, plus
@@ -343,6 +354,13 @@ M8 design (approved in #74, `docs/benchmarks/density-matrix-model.md`):
   gives per seed.
 
 Known follow-ups:
+
+- Density matrix: the 16×16 two-qubit error kernel is scalar and dominates noisy
+  runs (2.9–6.1× a noiseless run in the design measurements); an AVX2 build, and
+  product two-qubit channels as two 4×4 passes, are the next steps. Circuits with
+  a measured qubit used again re-run every op after the first measurement per
+  shot (no branch sharing). Timings of the built backend are not measured
+  separately from the prototype's.
 
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families; under gate noise or mid-circuit measurement a binding cap can
