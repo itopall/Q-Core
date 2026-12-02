@@ -98,6 +98,20 @@ psi = qcore.statevector(c)        # np.ndarray, complex128, shape (8,)
 print(np.abs(psi) ** 2)           # ≈ [0.5, 0, 0, 0, 0, 0.5, 0, 0]
 ```
 
+### Shot-based expectation values
+
+`expectation` is exact. `estimate` measures the observable with shots, as a device
+would: terms are grouped into qubit-wise commuting sets, each set is measured
+`shots` times after a basis change, and the result carries a standard error:
+
+```python
+e = qcore.estimate(ansatz.bind([0.6, 0.35]), cut, shots=4000, seed=1)
+print(e["value"], "±", e["std_error"], "from", e["groups"], "groups")
+```
+
+It takes the same `noise`, `method` and MPS options as `run`; under noise the basis
+change gets gate errors and the measured bits readout errors.
+
 ### Interactive sessions
 
 A `Session` keeps one live state for step-by-step programs such as games:

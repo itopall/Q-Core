@@ -1,7 +1,10 @@
-//! Runtime: batch execution with seeded shots, and interactive [`Session`]s.
+//! Runtime: batch execution with seeded shots, shot-based expectation estimates, and
+//! interactive [`Session`]s.
 
+mod estimate;
 mod session;
 
+pub use estimate::{estimate, estimate_on, estimate_with_noise, Estimate, EstimateError};
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};

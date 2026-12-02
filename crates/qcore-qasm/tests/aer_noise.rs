@@ -8,8 +8,13 @@
 //! `fixtures/aer/noise_rules.json` adds errors per gate name and qubits, two-qubit
 //! Kraus errors and thermal relaxation with an excited-state population (#66), run on
 //! the state vector and MPS backends.
+//!
+//! `fixtures/aer/estimator.json` gives, for the shot-based estimator
+//! (`qcore_rt::estimate_with_noise`), the exact mean and per-shot variance of each
+//! measured group under the same noise, from Aer's density matrix.
 
 use num_complex::Complex64;
+use qcore_ir::Observable;
 use qcore_qasm::parse;
 use qcore_sim::{
     Backend, KrausChannel, MpsBackend, NoiseModel, PauliChannel, QuantumError, ReadoutError,
@@ -208,6 +213,59 @@ fn noise_rules_match_aer_density_matrix_probabilities() {
                     5.0 * sigma
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn shot_estimates_match_aer_density_matrix_moments() {
+    let fixtures = load_file("estimator.json");
+    let cases = fixtures["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 5, "fixture cases");
+    for (i, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();
+        let terms: Vec<(String, f64)> = case["terms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t[0].as_str().unwrap().to_owned(), t[1].as_f64().unwrap()))
+            .collect();
+        let refs: Vec<(&str, f64)> = terms.iter().map(|(l, c)| (l.as_str(), *c)).collect();
+        let observable = Observable::from_labels(&refs).unwrap();
+        let model = noise_model(&case["noise"]);
+        let e =
+            qcore_rt::estimate_with_noise(&circuit, &observable, SHOTS, 2000 + i as u64, &model)
+                .unwrap();
+        assert_eq!(e.groups as u64, case["groups"].as_u64().unwrap(), "{name}");
+        let variance: f64 = case["group_variances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .sum::<f64>()
+            / SHOTS as f64;
+        let sigma = variance.sqrt();
+        let mean = case["mean"].as_f64().unwrap();
+        assert!(
+            (e.value - mean).abs() <= 5.0 * sigma + 1e-12,
+            "{name}: estimate {} vs Aer mean {mean} (5σ = {})",
+            e.value,
+            5.0 * sigma
+        );
+        // At 40 000 shots the sample variance is within a few percent of the exact one.
+        assert!(
+            (e.std_error / sigma - 1.0).abs() < 0.05,
+            "{name}: std_error {} vs Aer {sigma}",
+            e.std_error
+        );
+        if case["noise"].as_object().unwrap().is_empty() {
+            let exact = case["exact_noiseless"].as_f64().unwrap();
+            assert!((mean - exact).abs() < 1e-10, "{name}");
+            assert!(
+                (qcore_rt::expectation(&circuit, &observable).unwrap() - exact).abs() < 1e-10,
+                "{name}"
+            );
         }
     }
 }

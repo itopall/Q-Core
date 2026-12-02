@@ -25,6 +25,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `excited_state_population=`). Existing models keep their counts per seed. Checked
   against Aer's density matrix (`fixtures/aer/noise_rules.json`).
   ([#66](https://github.com/itopall/Q-Core/issues/66))
+- Shot-based expectation values: `qcore_rt::estimate`, `estimate_with_noise` and
+  `estimate_on` (Python `qcore.estimate`) measure a Pauli observable in qubit-wise
+  commuting groups and return the estimate with its standard error, on any backend
+  and under any noise model, reproducible per seed. Checked against exact means and
+  variances from Aer's density matrix (`fixtures/aer/estimator.json`).
+  ([#59](https://github.com/itopall/Q-Core/issues/59))
 - Release workflow: `manylinux_2_28` x86_64 wheels for CPython 3.9–3.14 and the
   sdist on every `v*` tag, attached to the GitHub release; PyPI publishing by
   manual dispatch through trusted publishing (#65).
@@ -142,7 +148,8 @@ or qubit map; `tests/kernel_equivalence.rs` checks them bitwise.
 
 See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: no
 DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
-exact expectation values only (no shot-based estimator), and an OpenQASM subset
+exact expectation values only (no shot-based estimator; added since, see
+Unreleased), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
 [0.1.0]: https://github.com/itopall/Q-Core/releases/tag/v0.1.0

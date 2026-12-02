@@ -354,25 +354,15 @@ fn report_dict<'py>(py: Python<'py>, r: &TruncationReport) -> PyResult<Bound<'py
     Ok(d)
 }
 
-/// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
-/// `noise`, each shot samples its gate and readout errors (quantum trajectories).
-/// `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
-/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only) or `"mps"`
-/// (any circuit, up to 1024 qubits, fast while entanglement stays low; `max_bond` and
-/// `truncation_threshold` set its truncation, see `run_mps`).
-#[pyfunction]
-#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
-fn run(
-    circuit: &PyCircuit,
-    shots: usize,
-    seed: u64,
-    noise: Option<&PyNoiseModel>,
+/// The backend `method` names, with `noise` attached.
+fn backend_for(
     method: &str,
+    noise: Option<&PyNoiseModel>,
     max_bond: Option<usize>,
     truncation_threshold: Option<f64>,
-) -> PyResult<BTreeMap<String, usize>> {
+) -> PyResult<Box<dyn Backend>> {
     check_mps_only(method, max_bond, truncation_threshold)?;
-    let backend: Box<dyn Backend> = match method {
+    Ok(match method {
         "mps" => Box::new(mps_backend(noise, max_bond, truncation_threshold)),
         "statevector" => {
             let b = StateVectorBackend::default();
@@ -393,7 +383,27 @@ fn run(
                 "unknown method {other:?}: use \"statevector\", \"stabilizer\" or \"mps\""
             )))
         }
-    };
+    })
+}
+
+/// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
+/// `noise`, each shot samples its gate and readout errors (quantum trajectories).
+/// `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
+/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only) or `"mps"`
+/// (any circuit, up to 1024 qubits, fast while entanglement stays low; `max_bond` and
+/// `truncation_threshold` set its truncation, see `run_mps`).
+#[pyfunction]
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
+fn run(
+    circuit: &PyCircuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+    method: &str,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+) -> PyResult<BTreeMap<String, usize>> {
+    let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
     let counts =
         qcore_rt::run_on(backend.as_ref(), &circuit.inner, shots, seed).map_err(value_error)?;
     Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -658,6 +668,42 @@ fn expectation(
     simulate(circuit, s)?.expectation(&obs).map_err(value_error)
 }
 
+/// Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+///
+/// The terms are split into qubit-wise commuting groups (greedy, in term order); each
+/// group runs `shots` shots of the circuit followed by a basis change (`h` for X,
+/// `sdg` then `h` for Y) and a measurement of its qubits. Returns a dict with `value`,
+/// `std_error` (from the per-group sample variances), `groups` and `shots` (per group).
+/// With `noise`, the basis-change gates get gate errors and the measured bits readout
+/// errors. `method`, `max_bond` and `truncation_threshold` are as in `run`. The circuit
+/// must have no measurement or reset; `shots` must be at least 2.
+#[pyfunction]
+#[pyo3(signature = (circuit, terms, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
+// One argument per Python keyword argument; a struct would change the Python API.
+#[allow(clippy::too_many_arguments)]
+fn estimate<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    terms: Vec<(String, f64)>,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+    method: &str,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let obs = observable(&terms)?;
+    let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
+    let e = qcore_rt::estimate_on(backend.as_ref(), &circuit.inner, &obs, shots, seed)
+        .map_err(value_error)?;
+    let d = PyDict::new(py);
+    d.set_item("value", e.value)?;
+    d.set_item("std_error", e.std_error)?;
+    d.set_item("groups", e.groups)?;
+    d.set_item("shots", e.shots)?;
+    Ok(d)
+}
+
 /// QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`.
 #[pyfunction]
 fn qaoa_maxcut(n: usize, edges: Vec<(usize, usize, f64)>, reps: usize) -> PyResult<PyCircuit> {
@@ -807,6 +853,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_mps, m)?)?;
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
+    m.add_function(wrap_pyfunction!(estimate, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
     m.add_function(wrap_pyfunction!(maxcut_observable, m)?)?;
     m.add_function(wrap_pyfunction!(from_qasm3, m)?)?;
