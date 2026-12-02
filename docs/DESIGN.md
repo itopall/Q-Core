@@ -202,10 +202,32 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
-| Later | DensityMatrix backend | — | — |
+| M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Planned — design first, #57 |
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
 lists them.
+
+M8 scope and open questions (settled in a design record before any code, as M7
+was):
+
+- **Purpose.** Exact noisy probabilities and expectations without sampling error,
+  as the reference the trajectory paths (state vector, MPS) are checked against.
+  It does not replace them: memory is 4^n, so 16 · 4^n bytes is 256 MiB at 12
+  qubits and 4 GiB at 14 (the proposed hard limit).
+- **Layout.** Either store ρ as a 2n-qubit vector and reuse the state-vector
+  kernels (U on the row qubits, U* on the column qubits), which keeps fusion,
+  SIMD, blocking and the determinism rules for free, or write dedicated kernels
+  that touch ρ once per gate. The design record compares their cost on 8–14
+  qubits.
+- **Noise.** Pauli and Kraus channels become `Σ K ρ K†` on the gate's qubits;
+  readout error applies to the sampled bits, as in Aer. Mid-circuit measurement
+  and reset need a decision: dephase (average over outcomes) when only counts are
+  asked for, or sample and project per shot.
+- **Measurement.** Terminal measurements sample the diagonal once per run, through
+  `SeededRng`, so the same seed gives the same counts.
+- **Interfaces.** `run(..., method="density_matrix")`, a `Session` on ρ, and
+  Python `density_matrix(circuit, noise=...)` returning a `(2**n, 2**n)`
+  `complex128` array.
 
 Known follow-ups:
 
