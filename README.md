@@ -16,12 +16,13 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, interactive `Session` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
-| `bindings/python` | PyO3 module `qcore`, built with maturin (outside the Cargo workspace) |
+| `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
 | `tools/` | Aer fixture generator, Q-Core vs Aer benchmark |
 
 The current release is **v0.1.0** (milestones M0–M7); see
 [CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
-from source as below.
+from source as below, or install a prebuilt Python wheel (see
+[Python bindings](#python-bindings)).
 
 See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones, and
 [docs/benchmarks/m3-statevector.md](docs/benchmarks/m3-statevector.md) for the
@@ -55,6 +56,16 @@ Python. To regenerate it:
 
 ## Python bindings
 
+The Python distribution is named `qcore-sim` (the PyPI name `qcore` belongs to an
+unrelated project); the module is imported as `qcore`. Prebuilt wheels for
+CPython on x86_64 Linux (glibc 2.35 or newer) install without Rust:
+
+```bash
+pip install qcore_sim-<version>-cp312-cp312-manylinux_2_35_x86_64.whl
+```
+
+To build from source:
+
 ```bash
 cd bindings/python
 VIRTUAL_ENV=$PWD/../../.venv-fixtures ../../.venv-fixtures/bin/maturin develop --release --locked
@@ -73,7 +84,7 @@ print(qcore.expectation(ansatz.bind([0.6, 0.35]), cut))
 
 Amplitudes, probabilities and sampled indices are one-dimensional NumPy arrays
 (`complex128`, `float64`, `int64`); the module depends on `numpy`. Type stubs
-(`bindings/python/qcore.pyi`) ship with the wheel together with a `py.typed`
+(`bindings/python/python/qcore/__init__.pyi`) ship with the wheel together with a `py.typed`
 marker, so editors and `mypy` see every signature:
 
 ```python
@@ -210,3 +221,8 @@ print(qcore.statevector(circuit)[:4], circuit.to_qasm3()[:60])
 ```bash
 .venv-fixtures/bin/python -I tools/bench_vs_aer.py --out docs/benchmarks/m3-statevector.md
 ```
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at
+your option.

@@ -5,6 +5,20 @@ All notable changes to Q-Core are recorded here. Versions follow
 the public API. Each item links its issue and pull request; the design decisions
 behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
+## [Unreleased]
+
+### Changed
+
+- The Python distribution is renamed `qcore-sim` (the import name stays `qcore`)
+  and carries PyPI metadata; the package uses maturin's mixed layout so wheels
+  built from the sdist ship the type stubs and `py.typed` (#60). An environment
+  that has the old `qcore` distribution from a source build needs
+  `pip uninstall qcore` once.
+
+### Added
+
+- License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
+
 ## [0.1.0] — 2026-12-02
 
 First release. Q-Core is a classical simulator; it claims no quantum advantage.
