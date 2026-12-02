@@ -431,6 +431,29 @@ impl NoiseModel {
         }
     }
 
+    /// Runs `circuit` on `state` with this model's errors, writing measurements into
+    /// `clbits`: Kraus models sample during the run ([`Self::run_trajectory`]), Pauli-only
+    /// models pre-sample their errors (one draw per noisy gate, in op order), then the
+    /// readout error takes one draw per measured clbit, in clbit order. This is the draw
+    /// order of one shot of the state-vector backend.
+    pub(crate) fn run(
+        &self,
+        state: &mut StateVector,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+    ) -> Result<(), SimError> {
+        if self.has_kraus() {
+            self.run_trajectory(state, circuit, rng, clbits)?;
+        } else if self.has_gate_errors() {
+            state.run_ops(&self.sample_errors(circuit, rng), rng, clbits)?;
+        } else {
+            state.run_ops(circuit, rng, clbits)?;
+        }
+        self.misread(clbits, &measured_clbits(circuit), rng);
+        Ok(())
+    }
+
     /// Runs `circuit` on `state` with Kraus errors sampled during the run: gates between
     /// noisy points run fused; after each noisy one-qubit gate the queued gates run and a
     /// Kraus operator is sampled (one draw); Pauli errors are sampled when their gate is

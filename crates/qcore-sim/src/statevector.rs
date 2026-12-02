@@ -4,6 +4,7 @@ use crate::blocking::{self, Kernel};
 use crate::fusion::{expand, mul4, two_qubit_matrix};
 use crate::gates::{self, Mat2};
 use crate::kernels::{self, Mat4};
+use crate::noise::NoiseModel;
 use crate::rng::{RandomSource, SeededRng};
 use crate::SimError;
 use num_complex::Complex64;
@@ -545,6 +546,29 @@ impl StateVector {
         }
         let mut clbits = vec![false; circuit.num_clbits()];
         self.run_ops(circuit, rng, &mut clbits)?;
+        Ok(clbits)
+    }
+
+    /// [`StateVector::run_circuit`] with the gate and readout errors of `noise`, sampled
+    /// from `rng` exactly as one shot of a noisy [`crate::StateVectorBackend`] samples
+    /// them (see [`crate::noise`]): this state becomes one quantum trajectory. Readout
+    /// errors change the returned bits, never the state. An empty model runs the circuit
+    /// like `run_circuit`, with the same draws.
+    pub fn run_circuit_with_noise(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        if circuit.num_qubits() != self.num_qubits {
+            return Err(SimError::CircuitSizeMismatch {
+                state: self.num_qubits,
+                circuit: circuit.num_qubits(),
+            });
+        }
+        check_bound(circuit)?;
+        let mut clbits = vec![false; circuit.num_clbits()];
+        noise.run(self, circuit, rng, &mut clbits)?;
         Ok(clbits)
     }
 
