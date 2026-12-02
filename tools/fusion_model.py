@@ -15,8 +15,14 @@ docs/benchmarks/cache-blocking-model.md): the state is split into chunks of 2^c
 amplitudes, and a run of kernels that only touch qubits below c costs one pass over
 the state instead of one per kernel. Arithmetic does not change.
 
+With --remap it models qubit remapping on top of in-order blocking (issue #23; results
+in docs/benchmarks/qubit-remapping-model.md): a logical -> physical qubit map lets a
+permutation pass move the qubits of the next stretch of kernels below c, so the whole
+stretch runs chunk-wise. Permutations are pure data movement and are costed as passes.
+
     .venv-fixtures/bin/python -I tools/fusion_model.py              # three-qubit fusion
     .venv-fixtures/bin/python -I tools/fusion_model.py --blocking   # cache blocking
+    .venv-fixtures/bin/python -I tools/fusion_model.py --remap      # qubit remapping
 """
 import argparse
 import sys
@@ -306,11 +312,138 @@ def main_blocking():
                   + " | ".join(cells) + " |")
 
 
+def permutation_cost(k, batched):
+    """Memory passes to exchange k high physical qubits with k low ones.
+
+    Batched: one pass that moves every amplitude whose index changes, a share of
+    1 - 2^-k of the state. Unbatched: k separate swap kernels of 0.5 each."""
+    if k == 0:
+        return 0.0
+    return 1.0 - 2.0 ** -k if batched else 0.5 * k
+
+
+def inorder(kernels, is_local, run):
+    """In-order blocking of `kernels`, continuing an open run of `run` passes.
+    Returns (closed passes, still-open run)."""
+    total = 0.0
+    for _, qs, m, _ in kernels:
+        if is_local(qs):
+            run += m
+        else:
+            total += min(run, 1.0) + m
+            run = 0.0
+    return total, run
+
+
+def remap_passes(log, n, c, batched, restore=True):
+    """Memory passes of in-order blocking with greedy qubit remapping.
+
+    When a kernel touches a qubit mapped at or above c, the window starting there is
+    the longest stretch of kernels touching at most c distinct qubits. The window is
+    either run as plain in-order blocking under the current map, or preceded by a
+    permutation that maps all its qubits below c, so it becomes one run; the cheaper
+    of the two is taken. Evicted qubits are the local ones whose next use is farthest
+    (Belady). With `restore`, the state is permuted back to the identity map at the
+    end. Returns (passes, number of permutations, qubits moved)."""
+    phys = list(range(n))  # logical -> physical
+    where = list(range(n))  # physical -> logical
+
+    def is_local(qs):
+        return all(phys[q] < c for q in qs)
+
+    def next_use(q, start):
+        for t in range(start, len(log)):
+            if q in log[t][1]:
+                return t
+        return len(log)
+
+    total, run, perms, moved, i = 0.0, 0.0, 0, 0, 0
+    while i < len(log):
+        if is_local(log[i][1]):
+            run += log[i][2]
+            i += 1
+            continue
+        window, j = set(), i
+        while j < len(log) and len(window | set(log[j][1])) <= c:
+            window |= set(log[j][1])
+            j += 1
+        need = sorted(q for q in window if phys[q] >= c)
+        stay_closed, stay_open = inorder(log[i:j], is_local, run)
+        win_mem = sum(m for _, _, m, _ in log[i:j])
+        remap_cost = min(run, 1.0) + permutation_cost(len(need), batched) + min(win_mem, 1.0)
+        if remap_cost < stay_closed + min(stay_open, 1.0):
+            victims = sorted((where[p] for p in range(c) if where[p] not in window),
+                             key=lambda q: next_use(q, j), reverse=True)[:len(need)]
+            for q, v in zip(need, victims):
+                phys[q], phys[v] = phys[v], phys[q]
+                where[phys[q]], where[phys[v]] = q, v
+            total += min(run, 1.0) + permutation_cost(len(need), batched)
+            run = win_mem
+            perms += 1
+            moved += len(need)
+        else:
+            total += stay_closed
+            run = stay_open
+        i = j
+    total += min(run, 1.0)
+    if restore:
+        displaced = sum(1 for q in range(n) if phys[q] != q and phys[q] >= c)
+        total += permutation_cost(displaced, batched)
+    return total, perms, moved
+
+
+def check_remap():
+    """Hand-computed cases for remap_passes (n = 4, c = 2)."""
+    k = lambda qs, m=1.0: ("1q", qs, m, 0.0)  # noqa: E731
+    # Ten kernels on qubit 3 only: blocking costs 10; one permutation (0.5) and one
+    # run (1.0), then restoring (0.5) costs 2.0.
+    assert remap_passes([k((3,))] * 10, 4, 2, batched=True) == (2.0, 1, 1)
+    # A single kernel on qubit 3: remapping (0.5 + 1 + restore 0.5) is not cheaper.
+    assert remap_passes([k((3,))], 4, 2, batched=True) == (1.0, 0, 0)
+    # Local kernels stay one run without permutations.
+    assert remap_passes([k((0,)), k((1,)), k((0, 1))], 4, 2, batched=True) == (1.0, 0, 0)
+    # Two windows ({2,3} then {0,1}), each long: batched permutations cost 0.75 each;
+    # the second window restores the identity map, so no final restore.
+    log = [k((2, 3))] * 5 + [k((0, 1))] * 5
+    assert remap_passes(log, 4, 2, batched=True) == (3.5, 2, 4)
+    assert remap_passes(log, 4, 2, batched=False) == (4.0, 2, 4)
+
+
+def main_remap():
+    check_remap()
+    chunks = (14, 16, 18)
+    head = " | ".join(f"c={c}: blocked / swaps / batched" for c in chunks)
+    print(f"| circuit | n | passes now | {head} | permutations at c=16 |")
+    print("|" + "---|" * (4 + len(chunks)))
+    for fam, build in FAMILIES:
+        for n in (20, 22, 24, 26, 28):
+            ops = ops_of(transpile(build(n), basis_gates=BASIS, optimization_level=0))
+            log = run2(ops, n).log
+            now = sum(m for _, _, m, _ in log)
+            cells, perms16 = [], ""
+            for c in chunks:
+                if c >= n:
+                    cells.append("— (fits)")
+                    continue
+                blocked, _ = blocked_passes(log, c, reorder=False)
+                swaps, _, _ = remap_passes(log, n, c, batched=False)
+                batched, perms, moved = remap_passes(log, n, c, batched=True)
+                if c == 16:
+                    perms16 = f"{perms} ({moved} qubits)"
+                cells.append(f"{blocked:.1f} / {swaps:.1f} / {batched:.1f}")
+            print(f"| {fam} | {n} | {now:.1f} | " + " | ".join(cells) + f" | {perms16} |")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Fusion and cache-blocking cost models.")
-    parser.add_argument("--blocking", action="store_true", help="model cache blocking")
-    if parser.parse_args().blocking:
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--blocking", action="store_true", help="model cache blocking")
+    mode.add_argument("--remap", action="store_true", help="model qubit remapping")
+    args = parser.parse_args()
+    if args.blocking:
         return main_blocking()
+    if args.remap:
+        return main_remap()
     print("| circuit | n | model | kernels | memory (passes) | arith (cmul/amp) |")
     print("|---|---|---|---|---|---|")
     for fam, build in FAMILIES:
