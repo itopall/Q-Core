@@ -317,7 +317,7 @@ for the owner's approval before any backend code):
   SIMD, blocking, remapping and the determinism rules carry over. One-qubit gates
   are one `U ⊗ U*` pass on `(q, q+n)`; two-qubit gates a row pass plus a
   conjugate column pass with the existing kernels. Measured against a 16×16
-  one-pass kernel for two-qubit gates, which was 2–7× slower on unitary gates.
+  one-pass kernel for two-qubit gates, which was 1.8–4.0× slower on unitary gates.
 - **Noise.** Each error from `NoiseModel::kraus_for` becomes its superoperator
   `Σ K ⊗ K*`: 4×4 folded into the one-qubit gate's pass, 16×16 through one new
   kernel that skips zeros (Pauli channels: 64 of 256 entries). Readout errors
@@ -332,6 +332,8 @@ for the owner's approval before any backend code):
   `method="density_matrix"` for `run`, `estimate` and `Session`, plus
   `density_matrix(circuit, noise=None)` returning a `(2**n, 2**n)` `complex128`
   array.
+  `method="auto"` never picks it: it is the reference backend, its memory is 4^n,
+  and including it would change the counts `auto` gives per seed.
 
 Known follow-ups:
 

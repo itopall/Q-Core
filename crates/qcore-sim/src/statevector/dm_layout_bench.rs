@@ -245,11 +245,10 @@ fn depol2(p: f64) -> Vec<Mat4> {
 
 /// The 4×4 matrix of a two-qubit op in the basis `bit(a) + 2·bit(b)`, with its qubits.
 fn op_matrix4(op: &Op) -> (usize, usize, Mat4) {
-    let n = 2 + op.qubits().iter().copied().max().unwrap();
     let qs = op.qubits();
     let (a, b) = (qs[0], qs[1]);
     let m = crate::fusion::two_qubit_matrix(op, a, b)
-        .unwrap_or_else(|| panic!("two-qubit op expected, got {op:?} on {n}"));
+        .unwrap_or_else(|| panic!("two-qubit op expected, got {op:?}"));
     (a, b, m)
 }
 
@@ -301,7 +300,7 @@ fn apply_16(amps: &mut [C], qs: [usize; 4], m: &Mat16, parallel: bool) {
                 for &(l, x) in &nz[k] {
                     acc += x * v[l];
                 }
-                // SAFETY-free: each (slice, index) is written by exactly one k.
+                // Each (slice, index) is written by exactly one k.
                 let s = slice[k];
                 let idx = j + off[k];
                 match s {
@@ -402,9 +401,7 @@ fn run(c: &Circuit, v: Variant, noise: Noise) -> StateVector {
             let u = gates::matrix(gate).unwrap();
             match (v, p) {
                 (Variant::RowCol, Some(_)) => {
-                    let s = super4(&[u]);
                     // Row pass and column pass, then the error pass.
-                    let _ = s;
                     let rk = Kernel::from_op(op).unwrap().unwrap();
                     let ck = Kernel::from_op(&conj_op(op, n)).unwrap().unwrap();
                     sv.emit(rk);
@@ -417,11 +414,7 @@ fn run(c: &Circuit, v: Variant, noise: Noise) -> StateVector {
                 }
                 (_, Some(_)) => {
                     let s = super4(&[u]);
-                    let m = if composed {
-                        mul4(&d1.unwrap(), &s)
-                    } else {
-                        s
-                    };
+                    let m = if composed { mul4(&d1.unwrap(), &s) } else { s };
                     sv.emit(Kernel::Mat4 {
                         q0: target,
                         q1: target + n,

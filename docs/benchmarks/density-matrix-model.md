@@ -78,20 +78,61 @@ is worth it only where it is unavoidable: two-qubit errors.
 
 ### Timings
 
-TIMINGS
+Milliseconds, fastest of 5 runs after a warm-up, starting from |0⟩⟨0| (the
+allocation is included). The machine (20 threads, 2 MiB L2 per core, 24 MiB L3)
+was shared with other build and benchmark jobs (load average 10–35), so a median
+was unusable: two earlier median runs moved by up to 10× between neighbouring
+rows. The minimum is stable; conclusions rest on ratios within a row.
+`random-d20` is a Q-Core analogue of the benchmark's
+`random_circuit(n, 20, max_operands=2)`; `qft` is the benchmark QFT.
+
+One thread (`RAYON_NUM_THREADS=1`), n = 8–10 (ρ 1–16 MiB):
+
+| circuit | n | gates (1q/2q) | rowcol | super1 | super2 | noisy rowcol+chan | noisy composed |
+|---|---|---|---|---|---|---|---|
+| random-d20 | 8 | 82/39 | 5.5 | 6.4 | 12.2 | 31.7 | 20.3 |
+| random-d20 | 9 | 106/37 | 22.4 | 23.5 | 47.2 | 131.6 | 90.2 |
+| random-d20 | 10 | 110/45 | 141.5 | 130.4 | 259.0 | 634.5 | 405.6 |
+| qft | 8 | 16/32 | 3.0 | 3.2 | 8.1 | 13.1 | 9.7 |
+| qft | 9 | 18/40 | 13.5 | 14.1 | 39.9 | 60.5 | 47.5 |
+| qft | 10 | 20/50 | 75.7 | 78.1 | 200.4 | 314.6 | 225.3 |
+
+All cores, n = 11–13 (ρ 64 MiB – 1 GiB):
+
+| circuit | n | gates (1q/2q) | rowcol | super1 | super2 | noisy rowcol+chan | noisy composed |
+|---|---|---|---|---|---|---|---|
+| random-d20 | 11 | 120/50 | 147.4 | 146.9 | 588.5 | 1117.0 | 893.7 |
+| random-d20 | 12 | 126/57 | 743.5 | 730.5 | 2363.4 | 5100.1 | 4061.6 |
+| random-d20 | 13 | 160/50 | 3338.7 | 3284.7 | 12299.4 | 18785.0 | 13893.1 |
+| qft | 11 | 22/60 | 123.5 | 115.6 | 414.2 | 665.6 | 553.6 |
+| qft | 12 | 24/72 | 661.9 | 640.2 | 2007.8 | 3161.1 | 2055.9 |
+| qft | 13 | 26/84 | 3136.1 | 2935.1 | 8276.6 | 13542.9 | 8503.7 |
+
+Read-off:
+
+- `super1` is 7–16 % behind `rowcol` at n = 8 (ρ fits in L2), within 8 % either
+  way at n = 9–10, and 0.3–7 % ahead at n = 11–13. The pass saving is real but small: these circuits are dominated by
+  two-qubit gates and the passes are not purely memory-bound.
+- `super2` (16×16 pass for two-qubit gates) is 1.8–4.0× slower than `rowcol`.
+- Folding errors into the gate pass (`composed`) is 1.2–1.6× faster than separate
+  error passes. Even so a noisy run costs 2.9–6.1× the noiseless one (`composed` against `super1`), almost all of
+  it in the two-qubit error passes (the scalar 16×16 kernel).
+- n = 14 (4 GiB) was not measured: the shared machine had 4–7 GiB free. Time
+  grew 3.4–4.7× per qubit from 12 to 13, so random-d20 at 14 is expected near
+  15 s noiseless and 55 s with the noise above, on all cores.
 
 ### Decision
 
-- **One-qubit gates: `super1`.** Equal to `rowcol` single-threaded, never slower
-  in the medians beyond noise, and one pass instead of two once ρ leaves the cache.
-  It also composes with a one-qubit error into the same pass at no extra cost.
+- **One-qubit gates: `super1`.** Close to `rowcol`, ahead once ρ leaves the
+  cache (n ≥ 11), and it folds a one-qubit error into the same pass at no extra cost,
+  which `rowcol` cannot.
 - **Two-qubit gates: row pass + column pass** with the existing kernels. The
-  prototype 16×16 kernel (`super2`) is 2–7× slower on unitary gates.
+  prototype 16×16 kernel (`super2`) is 1.8–4.0× slower on unitary gates.
 - **Gate errors: superoperator passes,** 4×4 (existing kernel, folded into the
   gate's pass) and 16×16 (one new kernel, zero entries skipped, scalar first;
   AVX2 like the other kernels later if it dominates). On the densest noise used
-  here, noisy runs cost 1.5–4× a noiseless one, dominated by the two-qubit error
-  passes.
+  here, noisy runs cost 2.9–6.1× a noiseless one, dominated by the two-qubit error
+  passes; an AVX2 build of the 16×16 kernel is the first optimisation to try.
 - **Fusion:** the n-qubit circuit goes through the existing `Fuser`; each fused
   kernel then becomes its row/column (or superoperator) passes. Fusion stops at a
   noisy op, as in the trajectory path.
@@ -160,8 +201,14 @@ state-vector class.
   `density_matrix(circuit, noise=None)` returns a `(2**n, 2**n)` `complex128`
   array; `Session.density_matrix()`. Exact noisy expectations come from
   `Session(..., method="density_matrix").expectation(terms)` after `apply`.
-- `method="auto"` (#69) stays on hold until M8 lands; with this backend it can
-  pick the density matrix for small noisy circuits.
+- `method="auto"` (#69, `qcore_sim::auto`) **never picks the density matrix.** It
+  is the reference the other backends are checked against, not a fast path; its
+  memory is 4^n, so a rule keyed on n would allocate gigabytes where the state
+  vector needs kilobytes; and adding it to the rule would change the counts per
+  seed that `auto` already gives for noisy circuits. A noisy circuit with
+  terminal measurements, few qubits and many shots might run faster once on ρ
+  than shot by shot as trajectories; whether `auto` should ever use that is a
+  separate decision with its own measurement, not part of M8.
 
 ## Testing plan
 
