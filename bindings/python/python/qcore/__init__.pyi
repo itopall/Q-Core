@@ -179,11 +179,19 @@ def run(
     shots: int,
     seed: int = 0,
     noise: Optional[NoiseModel] = None,
-    method: Literal["statevector", "stabilizer", "mps"] = "statevector",
+    method: Literal["statevector", "stabilizer", "mps", "auto"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> dict[str, int]:
     """Counts per bitstring, highest clbit first."""
+
+def run_auto(
+    circuit: Circuit,
+    shots: int,
+    seed: int = 0,
+    noise: Optional[NoiseModel] = None,
+) -> tuple[dict[str, int], Literal["stabilizer", "statevector", "mps"]]:
+    """Counts as `run(..., method="auto")`, and the method that produced them."""
 
 def run_mps(
     circuit: Circuit,

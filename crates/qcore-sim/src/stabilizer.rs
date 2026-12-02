@@ -104,6 +104,11 @@ fn compile(circuit: &Circuit) -> Result<Vec<Step>, SimError> {
     Ok(out)
 }
 
+/// True when every op of `circuit` compiles to Clifford steps (bound angles only).
+pub(crate) fn is_clifford(circuit: &Circuit) -> bool {
+    compile(circuit).is_ok()
+}
+
 /// A stabilizer state on `n` qubits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StabilizerState {

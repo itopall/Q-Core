@@ -58,6 +58,24 @@ First consumer: **algorithms**, because their results are mathematically checkab
        because its cost follows entanglement: low-entanglement circuits run 60–1250×
        faster than the state vector at 24–26 qubits, the QFT benchmark 10–1000×
        slower.
+   - **Automatic choice is opt-in** (`qcore_rt::run_auto`, Python `method="auto"` /
+     `run_auto`, #69; rule in `qcore_sim::auto`, measurements in
+     `docs/benchmarks/auto-backend.md`). Defaults stay explicit. The rule: stabilizer
+     when every op is Clifford and the noise has no Kraus channel; state vector up to
+     20 qubits; up to the default state-vector limit (24), MPS capped at
+     χ = 2^(⌊n/2⌋ − 5) with `fail_on_truncation`, and the state vector from the same
+     seed if the cap binds; above it, uncapped MPS.
+     - The cap follows the measured break-even χ, which doubles per two qubits (32 at
+       n = 20, 64 at 22, 128 at 24). A fixed χ_auto fits one n only.
+     - The structural bound the issue proposed (product of the operator Schmidt
+       ranks of the gates crossing a cut) was dropped: it gives Ising and QFT the
+       same bound although Ising stays at χ = 9. The capped run measures χ instead;
+       a stopped run cost at most 1.4× the state-vector time at n ≥ 22.
+     - A cap that does not bind keeps the same singular values, so the counts always
+       equal an explicit run with the reported method and seed. A later version may
+       choose differently; the reported method keeps results reproducible.
+     - Kraus noise rules out the stabilizer only. Sessions and `estimate` take no
+       `"auto"`: a session cannot see its future gates.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
    seed gives the same counts for a given Q-Core version and `SimOptions`. Q-Core ships its own xoshiro256** generator
    (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
@@ -287,7 +305,9 @@ was):
 
 Known follow-ups:
 
-- The MPS backend has no automatic backend choice (a separate decision). MPS
+- Automatic backend choice (#69) uses thresholds measured on one CPU and the
+  benchmark families; under gate noise or mid-circuit measurement a binding cap can
+  stop the MPS run after some shots, and that work is lost. MPS
   sessions take Observables of at most 64 qubits (the `PauliString` limit), so
   larger ones need a label-based `expectation` there.
 - After #63 the SVD still takes 83–89 % of MPS time
