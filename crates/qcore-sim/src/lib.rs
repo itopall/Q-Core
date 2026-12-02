@@ -4,11 +4,14 @@ mod blocking;
 mod fusion;
 pub mod gates;
 mod kernels;
+mod linalg;
+pub mod mps;
 pub mod noise;
 pub mod rng;
 pub mod stabilizer;
 pub mod statevector;
 
+pub use mps::{MpsBackend, MpsOptions, MpsState, TruncationReport};
 pub use noise::{KrausChannel, NoiseError, NoiseModel, PauliChannel, ReadoutError};
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
@@ -60,6 +63,14 @@ pub enum SimError {
     /// The backend cannot simulate this noise model (Kraus channels on the stabilizer
     /// backend).
     UnsupportedNoise,
+    /// MPS options out of range: a truncation threshold outside `[0, 1)` or a bond cap
+    /// of 0.
+    InvalidMpsOptions,
+    /// The MPS bond cap would have dropped more than the truncation threshold allows,
+    /// and the options ask to fail instead.
+    TruncationRequired {
+        max_bond: usize,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -93,6 +104,14 @@ impl fmt::Display for SimError {
             SimError::NotClifford { index } => write!(
                 f,
                 "op {index} is not a Clifford operation; use the state-vector backend"
+            ),
+            SimError::InvalidMpsOptions => write!(
+                f,
+                "MPS truncation threshold must be in [0, 1) and the bond cap at least 1"
+            ),
+            SimError::TruncationRequired { max_bond } => write!(
+                f,
+                "the circuit needs a bond dimension above {max_bond}; truncation was disallowed"
             ),
             SimError::UnsupportedNoise => {
                 write!(

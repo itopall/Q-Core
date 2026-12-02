@@ -289,6 +289,18 @@ impl KrausChannel {
                     + (k[1][0] * a0 + k[1][1] * a1).norm_sqr();
             }
         }
+        let m = self.choose(&probs, rng);
+        state.apply_1q(&m, qubit);
+    }
+
+    /// The Kraus operators `K_i`.
+    pub(crate) fn ops(&self) -> &[Mat2] {
+        &self.ops
+    }
+
+    /// Picks operator `i` with probability `probs[i] / Σ probs` (one draw) and returns
+    /// `K_i / √p_i`, the update that keeps the state normalised.
+    pub(crate) fn choose(&self, probs: &[f64], rng: &mut dyn RandomSource) -> Mat2 {
         let total: f64 = probs.iter().sum();
         let r = rng.next_f64() * total;
         let last = probs.iter().rposition(|&p| p > 0.0).unwrap_or(0);
@@ -302,11 +314,10 @@ impl KrausChannel {
             .unwrap_or(last);
         let scale = real(1.0 / probs[pick].sqrt());
         let k = self.ops[pick];
-        let m = [
+        [
             [k[0][0] * scale, k[0][1] * scale],
             [k[1][0] * scale, k[1][1] * scale],
-        ];
-        state.apply_1q(&m, qubit);
+        ]
     }
 }
 
@@ -319,6 +330,14 @@ fn mul2(a: &Mat2, b: &Mat2) -> Mat2 {
         }
     }
     out
+}
+
+/// The error that follows one op of a trajectory, from [`NoiseModel::after`].
+pub(crate) enum After<'a> {
+    /// Pauli gates to apply now (empty for no error).
+    Paulis(Vec<Op>),
+    /// A Kraus channel on this qubit, to be sampled from the state.
+    Kraus(&'a KrausChannel, Qubit),
 }
 
 /// The error a noise model attaches to one op.
@@ -428,6 +447,29 @@ impl NoiseModel {
             },
             _ if qubits.len() == 2 => self.two_qubit.as_ref().map(Attached::Pauli),
             _ => None,
+        }
+    }
+
+    /// The error after `op` in a trajectory: Pauli gates sampled now (one draw from
+    /// `rng` when the op has a Pauli channel), or a Kraus channel the backend samples
+    /// from its own state. Backends other than the state vector use this.
+    pub(crate) fn after(&self, op: &Op, rng: &mut dyn RandomSource) -> After<'_> {
+        match self.attached(op) {
+            Some(Attached::Pauli(channel)) => {
+                let ops = channel
+                    .sample(rng)
+                    .map(|paulis| {
+                        op.qubits()
+                            .iter()
+                            .zip(paulis)
+                            .filter_map(|(&q, p)| p.map(|p| pauli_op(p, q)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                After::Paulis(ops)
+            }
+            Some(Attached::Kraus(channel, q)) => After::Kraus(channel, q),
+            None => After::Paulis(Vec::new()),
         }
     }
 

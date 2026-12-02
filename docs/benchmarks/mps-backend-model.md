@@ -1,5 +1,14 @@
 # MPS backend (M7): design record and cost model
 
+**Status:** implemented in #51 with the design below. Measurements of the built
+backend are in `mps-backend.md`. Three changes were made during implementation:
+
+- Phases on 3+ qubits use a bond-dimension-2 operator instead of merged sites, so
+  their size is not capped.
+- No logical → physical layout is kept, because swap-back routing restores the order
+  after every gate.
+- One-qubit fusion is left for later.
+
 **Recommendation: implement** (issue #44) a third `Backend`, `MpsBackend`, with:
 
 - site tensors in mixed canonical form;
