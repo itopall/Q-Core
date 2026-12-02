@@ -652,6 +652,9 @@ impl StateVector {
 }
 
 #[cfg(test)]
+mod dm_layout_bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::rng::SeededRng;
