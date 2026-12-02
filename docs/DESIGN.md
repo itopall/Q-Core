@@ -94,8 +94,9 @@ passes extends it (−32 to −55 % against blocking alone at 22–26 qubits on 
 parallel `unsafe` pass, so `unsafe` stays limited to the AVX2 calls, and an
 out-of-place gather is rejected for doubling memory
 (`docs/benchmarks/batched-permutation-model.md`). The remapping threshold (22
-qubits) was measured with swap passes, before permutations got cheaper, and it and
-the chunk size are tuned on one CPU. SIMD relies on compiler
+qubits) was re-measured with batched permutations and holds: remapping still loses
+on states that fit in L3 and breaks even at 21 qubits. It and the chunk size are
+tuned on one CPU. SIMD relies on compiler
 vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
 design); timings in `docs/benchmarks/`.
 
