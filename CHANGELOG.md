@@ -18,6 +18,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 ### Added
 
 - License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
+- Release workflow: `manylinux_2_28` x86_64 wheels for CPython 3.9–3.14 and the
+  sdist on every `v*` tag, attached to the GitHub release; PyPI publishing by
+  manual dispatch through trusted publishing (#65).
 
 ## [0.1.0] — 2026-12-02
 
