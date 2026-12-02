@@ -229,7 +229,7 @@ class BasicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qcore.run(t, 10, method="stabilizer")
         with self.assertRaises(ValueError):
-            qcore.run(bell, 10, method="mps")
+            qcore.run(bell, 10, method="density_matrix")
         damping = qcore.NoiseModel()
         damping.add_amplitude_damping(0.1)
         with self.assertRaises(ValueError):
@@ -316,6 +316,93 @@ class NumpyTests(unittest.TestCase):
         sv = s.statevector()
         sv[0] = 0
         self.assertEqual(s.probabilities()[0], 1.0)
+
+
+class MpsTests(unittest.TestCase):
+    """The matrix-product-state backend through `run`, `run_mps` and `Session`."""
+
+    @staticmethod
+    def ghz(n, measured=True):
+        c = qcore.Circuit(n, n if measured else 0)
+        c.h(0)
+        for q in range(1, n):
+            c.cx(q - 1, q)
+        if measured:
+            c.measure_all()
+        return c
+
+    def test_run_with_the_mps_method(self):
+        counts = qcore.run(self.ghz(300), 200, seed=3, method="mps")
+        self.assertEqual(set(counts), {"0" * 300, "1" * 300})
+        self.assertEqual(sum(counts.values()), 200)
+        small = self.ghz(4)
+        self.assertEqual(qcore.run(small, 500, seed=4, method="mps", max_bond=8),
+                         qcore.run(small, 500, seed=4, method="mps"))
+        with self.assertRaises(ValueError):
+            qcore.run(small, 10, max_bond=4)
+        with self.assertRaises(ValueError):
+            qcore.run(small, 10, method="stabilizer", truncation_threshold=1e-10)
+        with self.assertRaises(ValueError):
+            qcore.run(small, 10, method="mps", truncation_threshold=1.5)
+
+    def test_run_mps_reports_truncation(self):
+        counts, report = qcore.run_mps(self.ghz(50), 100, seed=1)
+        self.assertEqual(set(counts), {"0" * 50, "1" * 50})
+        self.assertEqual(report["truncations"], 0)
+        self.assertEqual(report["max_bond"], 2)
+        self.assertEqual(report["fidelity_lower_bound"], 1.0)
+        counts, report = qcore.run_mps(self.ghz(2), 100, seed=1, max_bond=1)
+        self.assertAlmostEqual(report["discarded_weight"], 0.5, places=12)
+        self.assertAlmostEqual(report["fidelity_lower_bound"], 0.5, places=12)
+        self.assertEqual(len(counts), 1)
+        self.assertEqual(set(report), {"discarded_weight", "fidelity_lower_bound",
+                                       "max_bond", "truncations"})
+
+    def test_noisy_mps_run(self):
+        bell = self.ghz(2)
+        noise = qcore.NoiseModel()
+        noise.add_depolarizing(0.1, num_qubits=2)
+        counts = qcore.run(bell, 2000, seed=1, noise=noise, method="mps")
+        self.assertGreater(counts.get("01", 0) + counts.get("10", 0), 0)
+
+    def test_small_mps_sessions_match_state_vector_sessions(self):
+        layer = qcore.Circuit(3)
+        for q in range(3):
+            layer.h(q)
+            layer.rz(0.3 * (q + 1), q)
+        layer.cx(0, 2)
+        layer.cp(0.7, 2, 1)
+        sv, mps = qcore.Session(3, seed=8), qcore.Session(3, seed=8, method="mps")
+        for s in (sv, mps):
+            s.apply(layer)
+        np.testing.assert_allclose(mps.statevector(), sv.statevector(), atol=1e-12)
+        np.testing.assert_allclose(mps.probabilities(), sv.probabilities(), atol=1e-12)
+        self.assertAlmostEqual(mps.probability(2), sv.probability(2), places=12)
+        terms = [("XZY", 0.5), ("ZIZ", -1.0)]
+        self.assertAlmostEqual(mps.expectation(terms), sv.expectation(terms), places=12)
+        self.assertEqual([mps.measure(q) for q in range(3)], [sv.measure(q) for q in range(3)])
+        self.assertIsNone(sv.truncation())
+        # The default threshold may drop rounding-level singular values, nothing more.
+        self.assertLess(mps.truncation()["discarded_weight"], 1e-14)
+        hist = np.bincount(mps.sample(1000), minlength=8)
+        self.assertEqual(hist.sum(), 1000)
+
+    def test_large_mps_session(self):
+        n = 150
+        s = qcore.Session(n, seed=2, method="mps", max_bond=16)
+        s.apply(self.ghz(n, measured=False))
+        self.assertAlmostEqual(s.probability(n - 1), 0.5, places=12)
+        first = s.measure(75)
+        self.assertEqual({s.measure(q) for q in range(0, n, 10)}, {first})
+        self.assertEqual(s.truncation()["max_bond"], 2)
+        with self.assertRaises(ValueError):
+            s.probabilities()
+        with self.assertRaises(ValueError):
+            s.sample(1)
+        with self.assertRaises(ValueError):
+            qcore.Session(2, method="stabilizer")
+        with self.assertRaises(ValueError):
+            qcore.Session(2, max_bond=4)
 
 
 def stub_signature(node):

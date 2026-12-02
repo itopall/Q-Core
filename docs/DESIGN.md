@@ -78,6 +78,17 @@ First consumer: **algorithms**, because their results are mathematically checkab
    bits of one backend shot with the same seed. Without a model, or with an empty one,
    outcomes are bitwise those of a noiseless session.
 
+   `Session::with_mps` (Python `Session(n, seed, method="mps")`) drives a
+   matrix-product state instead (decision 3), with or without noise:
+   - noisy calls draw like one shot of `MpsBackend`;
+   - `probabilities` and `amplitudes` need n ≤ 30, and `sample` needs n ≤ 64 (it
+     returns indices);
+   - `sample` takes one draw per qubit and shot;
+   - `truncation()` returns the state's `TruncationReport`.
+
+   With `fail_on_truncation`, a call that would truncate fails and the session is
+   restored, generator included. Queued gates that cannot run stay queued.
+
    In batch mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
    after it is measured) is simulated once and sampled, with one RNG draw per shot
    (`Backend::run_shots`). Any other circuit runs shot by shot. Both paths sample
@@ -195,8 +206,9 @@ First consumer: **algorithms**, because their results are mathematically checkab
 
 Known follow-ups:
 
-- The MPS backend has no `Session` or Python access yet, no gate fusion and no
-  automatic backend choice.
+- The MPS backend has no gate fusion and no automatic backend choice. MPS
+  sessions take Observables of at most 64 qubits (the `PauliString` limit), so
+  larger ones need a label-based `expectation` there.
 - Its cost model puts most of the time on circuits that need large bond dimensions
   in the SVD; QR-preconditioned Jacobi is the next step.
 - Distant diagonal gates could use the operator path instead of swaps.
