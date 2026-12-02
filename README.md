@@ -53,7 +53,7 @@ Python. To regenerate it:
 
 ```bash
 cd bindings/python
-VIRTUAL_ENV=$PWD/../../.venv-fixtures ../../.venv-fixtures/bin/maturin develop --release
+VIRTUAL_ENV=$PWD/../../.venv-fixtures ../../.venv-fixtures/bin/maturin develop --release --locked
 cd ../..
 .venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v
 ```
@@ -67,11 +67,28 @@ cut = qcore.maxcut_observable(4, edges)           # [(label, coeff), ...]
 print(qcore.expectation(ansatz.bind([0.6, 0.35]), cut))
 ```
 
+Amplitudes, probabilities and sampled indices are one-dimensional NumPy arrays
+(`complex128`, `float64`, `int64`); the module depends on `numpy`. Type stubs
+(`bindings/python/qcore.pyi`) ship with the wheel together with a `py.typed`
+marker, so editors and `mypy` see every signature:
+
+```python
+import numpy as np
+import qcore
+
+c = qcore.Circuit(3)
+c.h(0)
+c.cx(0, 2)
+psi = qcore.statevector(c)        # np.ndarray, complex128, shape (8,)
+print(np.abs(psi) ** 2)           # ≈ [0.5, 0, 0, 0, 0, 0.5, 0, 0]
+```
+
 ### Interactive sessions
 
 A `Session` keeps one live state for step-by-step programs such as games:
 
 ```python
+import numpy as np
 import qcore
 
 s = qcore.Session(2, seed=7)
@@ -80,6 +97,7 @@ bell.h(0)
 bell.cx(0, 1)
 s.apply(bell)                    # queued; runs at the next measure or peek
 print(s.probabilities())         # peek: ≈ [0.5, 0, 0, 0.5], nothing collapses
+print(np.bincount(s.sample(1000), minlength=4))   # ≈ [500, 0, 0, 500], still no collapse
 a = s.measure(0)                 # collapses; same seed + same calls = same outcomes
 print(a, s.measure(1))           # the partner always agrees
 ```
