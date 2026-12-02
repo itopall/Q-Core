@@ -8,9 +8,12 @@ pub use estimate::{estimate, estimate_on, estimate_with_noise, Estimate, Estimat
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};
+pub use qcore_sim::auto::Method;
+
+use qcore_sim::auto::{self, Plan};
 use qcore_sim::{
-    Backend, MpsBackend, NoiseModel, SeededRng, SimError, StateVector, StateVectorBackend,
-    TruncationReport,
+    Backend, MpsBackend, MpsOptions, NoiseModel, SeededRng, SimError, StabilizerBackend,
+    StateVector, StateVectorBackend, TruncationReport,
 };
 use std::collections::BTreeMap;
 
@@ -112,6 +115,85 @@ pub fn run_mps(
         counts.record(clbits)
     })?;
     Ok((counts, report))
+}
+
+/// The result of [`run_auto`]: the counts and the backend that produced them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoRun {
+    pub counts: Counts,
+    /// The backend whose counts these are. Running `circuit` on it explicitly, with its
+    /// default options and the same seed and noise, gives the same counts.
+    pub method: Method,
+    /// The MPS truncation report (as from [`run_mps`]) when `method` is [`Method::Mps`].
+    pub report: Option<TruncationReport>,
+}
+
+/// Runs `circuit` on a backend chosen from the circuit and `noise` (opt-in; [`run`]
+/// stays on the state vector). The rule, measured in `docs/benchmarks/auto-backend.md`:
+///
+/// - the stabilizer when every op is Clifford and `noise` has no Kraus channel;
+/// - the state vector up to 20 qubits;
+/// - up to the default state-vector limit (24 qubits), MPS with its bond dimension
+///   capped at `2^(⌊n/2⌋ − 5)`, and the state vector from the same seed if the cap
+///   binds (the MPS work done until then is lost);
+/// - above it, MPS with default options.
+///
+/// The same seed gives the same counts for a given Q-Core version. A later version may
+/// choose differently; [`AutoRun::method`] says which backend reproduces the counts.
+pub fn run_auto(
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&NoiseModel>,
+) -> Result<AutoRun, SimError> {
+    let mps = |options: MpsOptions| {
+        let backend = MpsBackend::default().with_options(options);
+        let backend = match noise {
+            Some(m) => backend.with_noise(m.clone()),
+            None => backend,
+        };
+        run_mps(&backend, circuit, shots, seed).map(|(counts, report)| AutoRun {
+            counts,
+            method: Method::Mps,
+            report: Some(report),
+        })
+    };
+    let state_vector = || {
+        let backend = StateVectorBackend::default();
+        let backend = match noise {
+            Some(m) => backend.with_noise(m.clone()),
+            None => backend,
+        };
+        run_on(&backend, circuit, shots, seed).map(|counts| AutoRun {
+            counts,
+            method: Method::StateVector,
+            report: None,
+        })
+    };
+    match auto::plan(circuit, noise) {
+        Plan::Stabilizer => {
+            let backend = StabilizerBackend::default();
+            let backend = match noise {
+                Some(m) => backend.with_noise(m.clone()),
+                None => backend,
+            };
+            run_on(&backend, circuit, shots, seed).map(|counts| AutoRun {
+                counts,
+                method: Method::Stabilizer,
+                report: None,
+            })
+        }
+        Plan::StateVector => state_vector(),
+        Plan::CappedMps { max_bond } => match mps(MpsOptions {
+            max_bond: Some(max_bond),
+            fail_on_truncation: true,
+            ..MpsOptions::default()
+        }) {
+            Err(SimError::TruncationRequired { .. }) => state_vector(),
+            other => other,
+        },
+        Plan::Mps => mps(MpsOptions::default()),
+    }
 }
 
 /// Exact `⟨ψ|O|ψ⟩` for the final state of a bound circuit without measurements.

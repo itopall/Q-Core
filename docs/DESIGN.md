@@ -25,6 +25,14 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - It accepts Pauli gate errors and readout errors; Kraus channels fail with
      `SimError::UnsupportedNoise`.
    - Global phase is not tracked.
+   - Terminal measurements without gate errors are sampled from a measurement plan
+     (#72, `docs/benchmarks/stabilizer-measure-all.md`): the gates run once, the
+     measurements run once with symbolic outcomes, and each shot draws its random
+     outcomes and evaluates the rest as parities of them, O(m·r/64) for m
+     measurements and r random outcomes instead of O(m·n²/64). The draws are the
+     same as measuring a copy per shot, in the same order, so counts per seed are
+     unchanged from earlier versions. Mid-circuit measurement, reset and gate errors
+     keep the per-shot path.
    - The MPS backend (design `docs/benchmarks/mps-backend-model.md`, measurements
      `docs/benchmarks/mps-backend.md`) keeps site tensors in mixed canonical form and
      runs any gate:
@@ -58,6 +66,24 @@ First consumer: **algorithms**, because their results are mathematically checkab
        because its cost follows entanglement: low-entanglement circuits run 60–1250×
        faster than the state vector at 24–26 qubits, the QFT benchmark 10–1000×
        slower.
+   - **Automatic choice is opt-in** (`qcore_rt::run_auto`, Python `method="auto"` /
+     `run_auto`, #69; rule in `qcore_sim::auto`, measurements in
+     `docs/benchmarks/auto-backend.md`). Defaults stay explicit. The rule: stabilizer
+     when every op is Clifford and the noise has no Kraus channel; state vector up to
+     20 qubits; up to the default state-vector limit (24), MPS capped at
+     χ = 2^(⌊n/2⌋ − 5) with `fail_on_truncation`, and the state vector from the same
+     seed if the cap binds; above it, uncapped MPS.
+     - The cap follows the measured break-even χ, which doubles per two qubits (32 at
+       n = 20, 64 at 22, 128 at 24). A fixed χ_auto fits one n only.
+     - The structural bound the issue proposed (product of the operator Schmidt
+       ranks of the gates crossing a cut) was dropped: it gives Ising and QFT the
+       same bound although Ising stays at χ = 9. The capped run measures χ instead;
+       a stopped run cost at most 1.4× the state-vector time at n ≥ 22.
+     - A cap that does not bind keeps the same singular values, so the counts always
+       equal an explicit run with the reported method and seed. A later version may
+       choose differently; the reported method keeps results reproducible.
+     - Kraus noise rules out the stabilizer only. Sessions and `estimate` take no
+       `"auto"`: a session cannot see its future gates.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
    seed gives the same counts for a given Q-Core version and `SimOptions`. Q-Core ships its own xoshiro256** generator
    (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
@@ -183,21 +209,37 @@ First consumer: **algorithms**, because their results are mathematically checkab
     rather than being approximated. Global phase is not carried.
     - `input float[64] name;` declares parameter `k` in declaration order (Qiskit
       declares `circuit.parameters` in its sorted order, so values bind in that
-      order). An angle that uses a parameter must be a constant multiple of one
-      parameter, which is all `Angle::Param` holds; `theta + 1` is rejected. The
-      exporter declares `p0 … p{n-1}`, unused indices included, and writes
-      `coeff*pk`.
+      order). An angle may be an affine form of the parameters (`2*theta - pi/4`,
+      `a + b + 1`); products and quotients of parameters are rejected. `Angle::Param`
+      holds one `coeff*pk` only, so a gate whose angle has several terms lowers to
+      one gate per term (`Rz(a + b) = Rz(a)·Rz(b)`; the same for `rx`, `ry`, `p`,
+      `cp`, `ctrl @ p`), parameter terms first, then the constant. No `qcore-ir`
+      change. The exporter declares `p0 … p{n-1}`, unused indices included, and
+      writes `coeff*pk`.
     - `gate` definitions are inlined at every call. A body sees its own parameters
       and qubits, the constants and the gates defined before it (no recursion). Its
       statements are checked when it is called; an invalid op it produces is
       reported at the outermost call.
     - `ctrl @` / `ctrl(n) @` apply where Q-Core has the op: `p`, `phase`, `cp`,
       `cphase`, `z` and `cz` become a multi-controlled phase (`ctrl @ z` stays
-      `cz`), `x` with one control becomes `cx`. Other gates, custom gates and
-      `negctrl` / `inv` / `pow` are rejected. `Op::Mcp` on three or more qubits
-      exports as `ctrl(n) @ p(λ)`, so every Q-Core circuit is exportable.
+      `cz`), `x` with one control becomes `cx`. Other gates and custom gates are
+      rejected. `Op::Mcp` on three or more qubits exports as `ctrl(n) @ p(λ)`, so
+      every Q-Core circuit is exportable.
+    - `negctrl @` / `negctrl(n) @` take the same gates and mix with `ctrl @` (controls
+      come first, in modifier order): X on each negated control, the controlled op,
+      X again. `inv @` reverses the lowered ops and inverts each (`s`↔`sdg`,
+      `t`↔`tdg`, angles negated); it applies to custom gates too. `pow(k) @` takes a
+      constant integer `k` (`|k| ≤ 2^20`, at most 2^22 ops per call) and repeats the
+      body, negative `k` inverting first; `pow(0)` emits nothing. Integer powers,
+      `inv` and controls commute, so modifier order never changes the unitary.
+      Everything lowers to existing ops, with no new IR gate; the lowered circuit is
+      what `to_qasm3` writes back (no modifiers except `ctrl(n) @ p`).
     - Qiskit 2.6 neither writes nor reads `ctrl @` modifiers (its exporter
-      decomposes `MCPhaseGate` into gates outside the subset). The Grover fixtures in
+      decomposes `MCPhaseGate` into gates outside the subset); it writes no `inv @`,
+      `pow` or `negctrl` either. `fixtures/aer/m3_qasm_modifiers.json` therefore
+      holds Qiskit's own affine expressions and Qiskit text whose call lines are
+      rewritten to the modifiers, checked against Aer circuits built from
+      `inverse()`, `power()` and `ctrl_state`. The Grover fixtures in
       `fixtures/aer/m3_qasm_constructs.json` are therefore Qiskit's text with
       `mcphase(λ)` calls rewritten to `ctrl(n) @ p(λ)`, checked against Aer.
 11. **Noise is simulated with quantum trajectories on the state vector**
@@ -253,7 +295,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) | Done — #1, PR #2 |
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
-| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45 |
+| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45; affine angles, `negctrl`/`inv`/`pow` — #73 |
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35; noise — #48 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
@@ -293,7 +335,9 @@ for the owner's approval before any backend code):
 
 Known follow-ups:
 
-- The MPS backend has no automatic backend choice (a separate decision). MPS
+- Automatic backend choice (#69) uses thresholds measured on one CPU and the
+  benchmark families; under gate noise or mid-circuit measurement a binding cap can
+  stop the MPS run after some shots, and that work is lost. MPS
   sessions take Observables of at most 64 qubits (the `PauliString` limit), so
   larger ones need a label-based `expectation` there.
 - After #63 the SVD still takes 83–89 % of MPS time
@@ -302,9 +346,8 @@ Known follow-ups:
   gates (`cx` has operator Schmidt rank 2), which the diagonal case suggests would
   gain little.
 
-On the stabilizer backend, measuring all n qubits costs O(n³) per
-shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
-register would need a faster measure-all; `Session` and Python peeks run on the state
+On the stabilizer backend, a `run_shots` with terminal measurements still costs one
+O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
 vector only; circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step); two errors on the same gate are
 not composed (Aer composes them; Q-Core keeps the most specific, last added one),

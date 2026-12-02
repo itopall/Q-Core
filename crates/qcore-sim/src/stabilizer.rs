@@ -104,6 +104,11 @@ fn compile(circuit: &Circuit) -> Result<Vec<Step>, SimError> {
     Ok(out)
 }
 
+/// True when every op of `circuit` compiles to Clifford steps (bound angles only).
+pub(crate) fn is_clifford(circuit: &Circuit) -> bool {
+    compile(circuit).is_ok()
+}
+
 /// A stabilizer state on `n` qubits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StabilizerState {
@@ -270,6 +275,84 @@ impl StabilizerState {
         }
     }
 
+    /// Measures `measurements` (qubit, clbit) in order on a copy of the state with the
+    /// outcomes left symbolic, and returns them as an affine map from random bits to
+    /// clbits.
+    ///
+    /// The Pauli bits of every row, and so which measurements are random, do not depend
+    /// on earlier outcomes; only the signs do, and each sign is the parity of some of
+    /// the random outcomes drawn so far plus a constant (a rowsum XORs two signs and a
+    /// constant fixed by the Pauli bits). This keeps that parity as a bit vector
+    /// ("form") per stabilizer row next to the constant `r`. Costs about as much as
+    /// measuring once.
+    ///
+    /// Only measurements follow, so a stabilizer with a nonzero form is a product of
+    /// the `Z_q` rows earlier random outcomes created and has no X bit. A random
+    /// measurement's pivot has an X bit, so its form is zero and the rowsums it causes
+    /// leave every form unchanged; destabilizer signs are never read here, so their
+    /// forms are not kept.
+    fn measure_plan(&self, measurements: &[(Qubit, usize)]) -> MeasurePlan {
+        let mut s = self.clone();
+        let n = s.n;
+        // At most n outcomes are random: each one adds an independent Z stabilizer.
+        let fw = measurements.len().min(n).div_ceil(64);
+        // Form of stabilizer `i` at `i * fw`, of the scratch row at `n * fw`.
+        let mut form = vec![0u64; (n + 1) * fw];
+        let mut plan = MeasurePlan {
+            random: 0,
+            words: fw,
+            outcomes: Vec::with_capacity(measurements.len()),
+            forms: Vec::new(),
+        };
+        for &(q, clbit) in measurements {
+            let random = (n..2 * n).find(|&row| Self::get(&s.x, s.at(row, q)));
+            if let Some(p) = random {
+                let pivot = (p - n) * fw..(p - n + 1) * fw;
+                debug_assert!(
+                    form[pivot.clone()].iter().all(|&w| w == 0),
+                    "a stabilizer with an X bit has a zero form"
+                );
+                for row in 0..2 * n {
+                    if row != p && Self::get(&s.x, s.at(row, q)) {
+                        s.rowsum(row, p);
+                    }
+                }
+                s.copy_row(p, p - n);
+                s.clear_row(p);
+                let at = s.at(p, q);
+                s.z[at.0] |= at.1;
+                let j = plan.random;
+                form[pivot.start + j / 64] |= 1 << (j % 64);
+                plan.random += 1;
+                plan.outcomes.push((clbit, Outcome::Random(j)));
+            } else {
+                let scratch = 2 * n;
+                s.clear_row(scratch);
+                let (stabs, acc) = form.split_at_mut(n * fw);
+                acc.fill(0);
+                for i in 0..n {
+                    if Self::get(&s.x, s.at(i, q)) {
+                        s.rowsum(scratch, i + n);
+                        for (a, b) in acc.iter_mut().zip(&stabs[i * fw..(i + 1) * fw]) {
+                            *a ^= b;
+                        }
+                    }
+                }
+                let f = &form[n * fw..(n + 1) * fw];
+                let parity = f.iter().any(|&w| w != 0).then(|| {
+                    plan.forms.extend_from_slice(f);
+                    plan.forms.len() / fw - 1
+                });
+                let outcome = Outcome::Fixed {
+                    constant: s.r[scratch],
+                    parity,
+                };
+                plan.outcomes.push((clbit, outcome));
+            }
+        }
+        plan
+    }
+
     /// Exact `⟨ψ|P|ψ⟩` (+1, −1 or 0) of a Pauli string given as a label in Qiskit order
     /// (one of `IXYZ` per qubit, the rightmost character on qubit 0); `None` when the
     /// label's length differs from the qubit count or it has another character.
@@ -362,6 +445,65 @@ impl StabilizerState {
     }
 }
 
+/// How one terminal measurement's outcome is formed from a shot's random bits.
+#[derive(Clone, Copy, Debug)]
+enum Outcome {
+    /// Random bit `j` itself.
+    Random(usize),
+    /// `constant`, XOR the parity of the random bits in form `parity` if any.
+    Fixed {
+        constant: bool,
+        parity: Option<usize>,
+    },
+}
+
+/// Terminal measurements of a fixed stabilizer state as an affine map over GF(2) from
+/// the shot's random bits to its clbits ([`StabilizerState::measure_plan`]).
+#[derive(Clone, Debug)]
+struct MeasurePlan {
+    /// Random bits per shot.
+    random: usize,
+    /// `u64` words per form.
+    words: usize,
+    /// Per measurement, in circuit order: its clbit and how its outcome is formed.
+    outcomes: Vec<(usize, Outcome)>,
+    /// Parity masks over the random bits, `words` words each.
+    forms: Vec<u64>,
+}
+
+impl MeasurePlan {
+    /// One shot: draws the random bits in measurement order, one `next_f64() < 0.5` each
+    /// as [`StabilizerState::measure`] does, then writes every measured clbit. `bits`
+    /// is scratch space reused across shots. O(m · r / 64) for m measurements and r
+    /// random bits, against O(m · n² / 64) for measuring the tableau.
+    fn sample(&self, rng: &mut dyn RandomSource, bits: &mut Vec<u64>, clbits: &mut [bool]) {
+        bits.clear();
+        bits.resize(self.words, 0);
+        for j in 0..self.random {
+            if rng.next_f64() < 0.5 {
+                bits[j / 64] |= 1 << (j % 64);
+            }
+        }
+        for &(clbit, outcome) in &self.outcomes {
+            clbits[clbit] = match outcome {
+                Outcome::Random(j) => bits[j / 64] >> (j % 64) & 1 == 1,
+                Outcome::Fixed { constant, parity } => {
+                    let odd = parity.is_some_and(|f| {
+                        let form = &self.forms[f * self.words..(f + 1) * self.words];
+                        form.iter()
+                            .zip(bits.iter())
+                            .map(|(a, b)| (a & b).count_ones())
+                            .sum::<u32>()
+                            % 2
+                            == 1
+                    });
+                    constant ^ odd
+                }
+            };
+        }
+    }
+}
+
 /// Backend for Clifford circuits on up to `max_qubits` qubits (default 10 000, about
 /// 25 MiB of tableau), with Pauli gate errors and readout errors from a [`NoiseModel`].
 #[derive(Clone, Debug)]
@@ -449,8 +591,10 @@ impl Backend for StabilizerBackend {
         Ok(clbits)
     }
 
-    /// With terminal measurements and no gate errors, runs the gates once and measures a
-    /// copy of the resulting state for every shot; otherwise runs shot by shot.
+    /// With terminal measurements and no gate errors, runs the gates once, measures the
+    /// resulting state once symbolically ([`MeasurePlan`]) and evaluates that plan for
+    /// every shot; otherwise runs shot by shot. Both give the same bits for the same
+    /// seed as measuring a copy of the state for every shot.
     fn run_shots(
         &self,
         circuit: &Circuit,
@@ -479,18 +623,135 @@ impl Backend for StabilizerBackend {
             .collect();
         let mut prepared = StabilizerState::zero(circuit.num_qubits());
         prepared.run(&steps, rng, &mut []);
+        let plan = prepared.measure_plan(&measurements);
         let measured = noise::measured_clbits(circuit);
         let mut clbits = vec![false; circuit.num_clbits()];
+        let mut bits = Vec::new();
         for _ in 0..shots {
-            let mut state = prepared.clone();
-            for &(qubit, clbit) in &measurements {
-                clbits[clbit] = state.measure(qubit, rng);
-            }
+            plan.sample(rng, &mut bits, &mut clbits);
             if let Some(noise) = &self.noise {
                 noise.misread(&mut clbits, &measured, rng);
             }
             record(&clbits);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReadoutError, SeededRng};
+
+    fn pick(rng: &mut SeededRng, k: usize) -> usize {
+        // `next_f64` is in [0, 1), so the product is below `k`.
+        (rng.next_f64() * k as f64) as usize
+    }
+
+    /// A random Clifford state on `n` qubits from `4n` H, S, X/Y/Z and CX steps.
+    fn random_state(n: usize, rng: &mut SeededRng) -> StabilizerState {
+        let mut s = StabilizerState::zero(n);
+        for _ in 0..4 * n {
+            let q = pick(rng, n);
+            match pick(rng, 6) {
+                0 => s.h(q),
+                1 => s.s(q),
+                2 => s.pauli(q, true, false),
+                3 => s.pauli(q, true, true),
+                4 => s.pauli(q, false, true),
+                _ if n > 1 => s.cx(q, (q + 1 + pick(rng, n - 1)) % n),
+                _ => s.h(q),
+            }
+        }
+        s
+    }
+
+    /// Every qubit once in a shuffled order, then `n / 3` repeats, on random clbits
+    /// (some written twice).
+    fn random_measurements(n: usize, rng: &mut SeededRng) -> Vec<(Qubit, usize)> {
+        let mut qubits: Vec<Qubit> = (0..n).collect();
+        for i in (1..n).rev() {
+            qubits.swap(i, pick(rng, i + 1));
+        }
+        for _ in 0..n / 3 {
+            qubits.push(pick(rng, n));
+        }
+        qubits.into_iter().map(|q| (q, pick(rng, n + 2))).collect()
+    }
+
+    #[test]
+    fn plan_gives_the_same_bits_and_draws_as_measuring_a_copy() {
+        let mut gen = SeededRng::new(31);
+        for n in [1, 2, 3, 7, 63, 64, 65, 130] {
+            for case in 0..3 {
+                let state = random_state(n, &mut gen);
+                let measurements = random_measurements(n, &mut gen);
+                let plan = state.measure_plan(&measurements);
+                let seed = 1000 + case;
+                let (mut old_rng, mut new_rng) = (SeededRng::new(seed), SeededRng::new(seed));
+                let (mut old, mut new) = (vec![false; n + 2], vec![false; n + 2]);
+                let mut bits = Vec::new();
+                for shot in 0..40 {
+                    let mut copy = state.clone();
+                    for &(q, c) in &measurements {
+                        old[c] = copy.measure(q, &mut old_rng);
+                    }
+                    plan.sample(&mut new_rng, &mut bits, &mut new);
+                    assert_eq!(old, new, "n = {n}, case {case}, shot {shot}");
+                }
+                assert_eq!(
+                    old_rng.next_f64(),
+                    new_rng.next_f64(),
+                    "n = {n}, case {case}: same number of draws"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn backend_shots_match_the_per_shot_path_with_readout_noise() {
+        let n = 70;
+        let mut gen = SeededRng::new(5);
+        let mut c = Circuit::new(n, n + 1);
+        for _ in 0..6 * n {
+            let q = pick(&mut gen, n);
+            match pick(&mut gen, 3) {
+                0 => c.h(q),
+                1 => c.s(q),
+                _ => c.cx(q, (q + 1 + pick(&mut gen, n - 1)) % n),
+            }
+            .unwrap();
+        }
+        for (q, clbit) in random_measurements(n, &mut gen) {
+            c.measure(q, clbit.min(n)).unwrap();
+        }
+        let noise = NoiseModel::new().with_readout_error(ReadoutError::new(0.1, 0.2).unwrap());
+        let backend = StabilizerBackend::default().with_noise(noise.clone());
+        let mut fast = Vec::new();
+        let mut rng = SeededRng::new(77);
+        backend
+            .run_shots(&c, 60, &mut rng, &mut |b| fast.push(b.to_vec()))
+            .unwrap();
+        // Reference: prepare once, then measure a fresh copy for every shot.
+        let gates: Vec<Step> = compile(&c)
+            .unwrap()
+            .into_iter()
+            .filter(|s| !matches!(s, Step::Measure(..)))
+            .collect();
+        let mut want_rng = SeededRng::new(77);
+        let mut prepared = StabilizerState::zero(n);
+        prepared.run(&gates, &mut want_rng, &mut []);
+        let measurements = crate::terminal_measurements(&c).unwrap();
+        let measured = noise::measured_clbits(&c);
+        let mut clbits = vec![false; n + 1];
+        for (shot, got) in fast.iter().enumerate() {
+            let mut copy = prepared.clone();
+            for &(q, cb) in &measurements {
+                clbits[cb] = copy.measure(q, &mut want_rng);
+            }
+            noise.misread(&mut clbits, &measured, &mut want_rng);
+            assert_eq!(got, &clbits, "shot {shot}");
+        }
+        assert_eq!(rng.next_f64(), want_rng.next_f64(), "same number of draws");
     }
 }

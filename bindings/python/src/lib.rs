@@ -389,9 +389,10 @@ fn backend_for(
 /// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
 /// `noise`, each shot samples its gate and readout errors (quantum trajectories).
 /// `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
-/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only) or `"mps"`
+/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only), `"mps"`
 /// (any circuit, up to 1024 qubits, fast while entanglement stays low; `max_bond` and
-/// `truncation_threshold` set its truncation, see `run_mps`).
+/// `truncation_threshold` set its truncation, see `run_mps`) or `"auto"` (one of the
+/// three chosen from the circuit and the noise, see `run_auto`).
 #[pyfunction]
 #[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
 fn run(
@@ -403,10 +404,36 @@ fn run(
     max_bond: Option<usize>,
     truncation_threshold: Option<f64>,
 ) -> PyResult<BTreeMap<String, usize>> {
+    if method == "auto" {
+        check_mps_only(method, max_bond, truncation_threshold)?;
+        return run_auto(circuit, shots, seed, noise).map(|(counts, _)| counts);
+    }
     let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
     let counts =
         qcore_rt::run_on(backend.as_ref(), &circuit.inner, shots, seed).map_err(value_error)?;
     Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+/// As `run(..., method="auto")`, and also returns the method that produced the counts
+/// (`"stabilizer"`, `"statevector"` or `"mps"`). Running with that method and the same
+/// seed and noise gives the same counts.
+///
+/// The choice: the stabilizer when every gate is Clifford and the noise has no Kraus
+/// channel; the state vector up to 20 qubits; up to 24 qubits, MPS with its bond
+/// dimension capped at `2 ** (n // 2 - 5)`, or the state vector if the cap is reached;
+/// above 24 qubits, MPS. A later Q-Core version may choose differently.
+#[pyfunction]
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None))]
+fn run_auto(
+    circuit: &PyCircuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+) -> PyResult<(BTreeMap<String, usize>, &'static str)> {
+    let r = qcore_rt::run_auto(&circuit.inner, shots, seed, noise.map(|n| &n.inner))
+        .map_err(value_error)?;
+    let counts = r.counts.iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    Ok((counts, r.method.as_str()))
 }
 
 /// As `run(..., method="mps")`, and also returns how much truncation the run needed:
@@ -852,6 +879,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_mps, m)?)?;
+    m.add_function(wrap_pyfunction!(run_auto, m)?)?;
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
     m.add_function(wrap_pyfunction!(estimate, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
