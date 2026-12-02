@@ -9,6 +9,11 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Changed
 
+- The stabilizer backend samples terminal measurements from a measurement plan
+  built once per run: each shot costs O(m·r/64) word operations instead of
+  O(m·n²/64) (measured in `docs/benchmarks/stabilizer-measure-all.md`). Counts per
+  seed are unchanged. ([#72](https://github.com/itopall/Q-Core/issues/72))
+
 - The Python distribution is renamed `qcore-sim` (the import name stays `qcore`)
   and carries PyPI metadata; the package uses maturin's mixed layout so wheels
   built from the sdist ship the type stubs and `py.typed` (#60). An environment

@@ -25,6 +25,14 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - It accepts Pauli gate errors and readout errors; Kraus channels fail with
      `SimError::UnsupportedNoise`.
    - Global phase is not tracked.
+   - Terminal measurements without gate errors are sampled from a measurement plan
+     (#72, `docs/benchmarks/stabilizer-measure-all.md`): the gates run once, the
+     measurements run once with symbolic outcomes, and each shot draws its random
+     outcomes and evaluates the rest as parities of them, O(m·r/64) for m
+     measurements and r random outcomes instead of O(m·n²/64). The draws are the
+     same as measuring a copy per shot, in the same order, so counts per seed are
+     unchanged from earlier versions. Mid-circuit measurement, reset and gate errors
+     keep the per-shot path.
    - The MPS backend (design `docs/benchmarks/mps-backend-model.md`, measurements
      `docs/benchmarks/mps-backend.md`) keeps site tensors in mixed canonical form and
      runs any gate:
@@ -332,9 +340,8 @@ Known follow-ups:
   gates (`cx` has operator Schmidt rank 2), which the diagonal case suggests would
   gain little.
 
-On the stabilizer backend, measuring all n qubits costs O(n³) per
-shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
-register would need a faster measure-all; `Session` and Python peeks run on the state
+On the stabilizer backend, a `run_shots` with terminal measurements still costs one
+O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
 vector only; circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step); two errors on the same gate are
 not composed (Aer composes them; Q-Core keeps the most specific, last added one),
