@@ -85,6 +85,21 @@ First consumer: **algorithms**, because their results are mathematically checkab
     emits for Q-Core's gate set (`qcore-qasm`). Registers are flattened in
     declaration order; anything outside the subset fails with a line and column
     rather than being approximated. Global phase is not carried.
+11. **Noise is simulated with quantum trajectories on the state vector**
+    (`qcore_sim::noise`):
+    - A `NoiseModel` holds one Pauli channel after every one-qubit gate and one after
+      every two-qubit gate (`cx`, `cz`, `swap`, two-qubit `cp`/`mcp`; multi-controlled
+      phases on 3+ qubits get none), plus a readout error on every measured clbit.
+    - Each shot first samples its errors from the seeded generator, one draw per
+      noisy gate in op order, and inserts them as X/Y/Z gates. The noisy circuit then
+      runs on the normal fast path, so memory stays 2^n instead of a density
+      matrix's 4^n.
+    - Readout errors flip the recorded bit, not the state, as in Aer.
+    - With readout errors only and terminal measurements, the circuit is still
+      simulated once and sampled.
+    - Conventions follow Qiskit: `depolarizing(p)` gives each non-identity Pauli
+      p / 4^n, and in Pauli labels the rightmost character acts on the gate's first
+      qubit. `fixtures/aer/m5_noise.json` checks them against Aer's density matrix.
 
 ## Milestones
 
@@ -95,10 +110,14 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
-| Later | Stabilizer backend, noise models | — | — |
+| M5 | Noise: Pauli channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37 |
+| Later | Stabilizer backend; non-unitary noise (amplitude damping / T1) | — | — |
 
 Known follow-ups: circuits with mid-circuit measurement or reset still re-simulate
-every shot (branch sharing would be the next step);
+every shot (branch sharing would be the next step); noise covers Pauli channels and
+readout only — amplitude damping and thermal relaxation need state-dependent Kraus
+sampling, `Session` has no noise yet, and errors cannot be set per qubit or per gate
+name;
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
 subset has no parameters (`input`), custom `gate` definitions or `ctrl @`

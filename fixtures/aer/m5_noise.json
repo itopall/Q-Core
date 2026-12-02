@@ -1,0 +1,137 @@
+{
+ "generator": {
+  "script": "tools/gen_aer_fixtures.py",
+  "qiskit": "2.6.2",
+  "qiskit_aer": "0.17.2",
+  "method": "AerSimulator(method='density_matrix') with qiskit_aer.noise, readout confusion applied to the diagonal"
+ },
+ "cases": [
+  {
+   "name": "bell_depolarizing",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] meas;\nqubit[2] q;\nh q[0];\ncx q[0], q[1];\nbarrier q[0], q[1];\nmeas[0] = measure q[0];\nmeas[1] = measure q[1];\n",
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.05
+    },
+    "two_qubit": {
+     "depolarizing": 0.1
+    }
+   },
+   "probabilities": {
+    "00": 0.47500000000000026,
+    "01": 0.02500000000000001,
+    "10": 0.02500000000000001,
+    "11": 0.4750000000000001
+   }
+  },
+  {
+   "name": "ghz3_pauli_readout",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] meas;\nqubit[3] q;\nh q[0];\ncx q[0], q[1];\ncx q[1], q[2];\nbarrier q[0], q[1], q[2];\nmeas[0] = measure q[0];\nmeas[1] = measure q[1];\nmeas[2] = measure q[2];\n",
+   "noise": {
+    "one_qubit": {
+     "pauli": {
+      "X": 0.02,
+      "Y": 0.03,
+      "Z": 0.05
+     }
+    },
+    "readout": [
+     0.02,
+     0.05
+    ]
+   },
+   "probabilities": {
+    "000": 0.4706585000000001,
+    "001": 0.0107915,
+    "010": 0.0107915,
+    "011": 0.022758499999999997,
+    "100": 0.0107915,
+    "101": 0.022758499999999997,
+    "110": 0.022758499999999997,
+    "111": 0.4286914999999999
+   }
+  },
+  {
+   "name": "ghz3_two_qubit_pauli",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] meas;\nqubit[3] q;\nh q[0];\ncx q[0], q[1];\ncx q[1], q[2];\nbarrier q[0], q[1], q[2];\nmeas[0] = measure q[0];\nmeas[1] = measure q[1];\nmeas[2] = measure q[2];\n",
+   "noise": {
+    "two_qubit": {
+     "pauli": {
+      "XI": 0.04,
+      "ZX": 0.03,
+      "YY": 0.02
+     }
+    }
+   },
+   "probabilities": {
+    "000": 0.4238500000000001,
+    "001": 0.041150000000000006,
+    "010": 0.015350000000000004,
+    "011": 0.019649999999999997,
+    "100": 0.019650000000000004,
+    "101": 0.015349999999999997,
+    "110": 0.041150000000000006,
+    "111": 0.4238499999999999
+   }
+  },
+  {
+   "name": "random_n4_all",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[4] meas;\nqubit[4] q;\nrx(6.278008685461637) q[0];\nsdg q[1];\nrx(-pi/2) q[1];\nrx(pi/2) q[1];\np(0.11634710999531439) q[1];\nh q[1];\nrz(1.0046331207370798) q[1];\nrz(0.30635373165265484) q[2];\nrx(pi/2) q[2];\nrz(5.708105496261277) q[2];\nrx(pi/2) q[2];\nrz(9.70925039387693) q[2];\ncx q[0], q[2];\nt q[2];\ncx q[0], q[2];\ntdg q[0];\nrx(0.40347120902876316) q[0];\ntdg q[2];\ny q[2];\ntdg q[2];\nz q[2];\nrx(pi/2) q[3];\np(5.527011327741266) q[3];\ncz q[0], q[3];\nt q[0];\nt q[0];\nry(5.065600322332046) q[3];\ncx q[3], q[1];\nrz(-1.0046331207370798) q[1];\ncx q[3], q[1];\nbarrier q[0], q[1], q[2], q[3];\nmeas[0] = measure q[0];\nmeas[1] = measure q[1];\nmeas[2] = measure q[2];\nmeas[3] = measure q[3];\n",
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.01
+    },
+    "two_qubit": {
+     "depolarizing": 0.03
+    },
+    "readout": [
+     0.01,
+     0.02
+    ]
+   },
+   "probabilities": {
+    "0000": 0.08764066591900667,
+    "0001": 0.027104536084030385,
+    "0010": 0.08590520718793715,
+    "0011": 0.02656781259721789,
+    "0100": 0.014304661689800444,
+    "0101": 0.008706448947607269,
+    "0110": 0.014021401062279639,
+    "0111": 0.008534044017951676,
+    "1000": 0.30016190823541583,
+    "1001": 0.015008929096342891,
+    "1010": 0.2942181080723382,
+    "1011": 0.014711722579583626,
+    "1100": 0.0484698027185872,
+    "1101": 0.003603047309211824,
+    "1110": 0.047510004644951774,
+    "1111": 0.00353169983774228
+   }
+  },
+  {
+   "name": "qft3_readout_only",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] meas;\nqubit[3] q;\nx q[0];\nx q[2];\nh q[2];\ncp(pi/2) q[2], q[1];\nh q[1];\ncp(pi/4) q[2], q[0];\ncp(pi/2) q[1], q[0];\nh q[0];\nswap q[0], q[2];\nbarrier q[0], q[1], q[2];\nmeas[0] = measure q[0];\nmeas[1] = measure q[1];\nmeas[2] = measure q[2];\n",
+   "noise": {
+    "readout": [
+     0.03,
+     0.06
+    ]
+   },
+   "probabilities": {
+    "000": 0.13659087499999997,
+    "001": 0.12863412500000004,
+    "010": 0.12863412499999993,
+    "011": 0.12114087499999998,
+    "100": 0.12863412500000002,
+    "101": 0.12114087500000005,
+    "110": 0.12114087499999994,
+    "111": 0.11408412500000001
+   }
+  }
+ ]
+}

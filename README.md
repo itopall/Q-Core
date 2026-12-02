@@ -12,7 +12,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | Path | Role |
 |---|---|
 | `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables |
-| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector first); expectation values |
+| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector first); expectation values; noise models |
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, interactive `Session` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
@@ -82,6 +82,25 @@ s.apply(bell)                    # queued; runs at the next measure or peek
 print(s.probabilities())         # peek: ≈ [0.5, 0, 0, 0.5], nothing collapses
 a = s.measure(0)                 # collapses; same seed + same calls = same outcomes
 print(a, s.measure(1))           # the partner always agrees
+```
+
+### Noise
+
+Pauli errors after gates and readout errors, simulated with quantum trajectories:
+
+```python
+import qcore
+
+noise = qcore.NoiseModel()
+noise.add_depolarizing(0.01)                 # after every one-qubit gate
+noise.add_depolarizing(0.03, num_qubits=2)   # after every two-qubit gate
+noise.add_readout(0.02, 0.05)                # P(read 1 | 0), P(read 0 | 1)
+
+bell = qcore.Circuit(2, 2)
+bell.h(0)
+bell.cx(0, 1)
+bell.measure_all()
+print(qcore.run(bell, 10_000, seed=1, noise=noise))   # mostly 00 / 11, some 01 / 10
 ```
 
 ### Running Qiskit circuits on Q-Core

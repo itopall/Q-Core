@@ -5,7 +5,7 @@ mod session;
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};
-use qcore_sim::{Backend, SeededRng, SimError, StateVector, StateVectorBackend};
+use qcore_sim::{Backend, NoiseModel, SeededRng, SimError, StateVector, StateVectorBackend};
 use std::collections::BTreeMap;
 
 /// Histogram of classical-register outcomes.
@@ -58,6 +58,22 @@ impl Counts {
 /// circuit whose measurements are all at the end is simulated once and sampled.
 pub fn run(circuit: &Circuit, shots: usize, seed: u64) -> Result<Counts, SimError> {
     run_on(&StateVectorBackend::default(), circuit, shots, seed)
+}
+
+/// Runs `circuit` for `shots` noisy shots on the default state-vector backend (quantum
+/// trajectories: each shot samples its gate and readout errors from the seeded stream).
+pub fn run_with_noise(
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+    noise: &NoiseModel,
+) -> Result<Counts, SimError> {
+    run_on(
+        &StateVectorBackend::default().with_noise(noise.clone()),
+        circuit,
+        shots,
+        seed,
+    )
 }
 
 /// Runs `circuit` for `shots` shots on `backend`, drawing randomness from one seeded stream.
