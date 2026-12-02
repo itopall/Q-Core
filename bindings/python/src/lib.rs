@@ -352,9 +352,81 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
     Ok(obs.terms().iter().map(|(c, p)| (p.label(), *c)).collect())
 }
 
+/// A live quantum state driven step by step (for games and interactive programs).
+///
+/// `apply(circuit)` queues a unitary circuit, or runs a circuit with measurements at
+/// once and returns its classical bits; `measure` and `reset` collapse the state;
+/// `probabilities`, `statevector`, `probability`, `expectation` and `sample` peek
+/// without collapsing. The same `seed` and the same calls give the same outcomes.
+#[pyclass(name = "Session", module = "qcore")]
+struct PySession {
+    inner: qcore_rt::Session,
+}
+
+#[pymethods]
+impl PySession {
+    #[new]
+    #[pyo3(signature = (num_qubits, seed = 0))]
+    fn new(num_qubits: usize, seed: u64) -> PyResult<Self> {
+        qcore_rt::Session::new(num_qubits, seed)
+            .map(|inner| PySession { inner })
+            .map_err(value_error)
+    }
+
+    #[getter]
+    fn num_qubits(&self) -> usize {
+        self.inner.num_qubits()
+    }
+
+    /// Applies a bound circuit on the session's qubits; returns its classical bits.
+    fn apply(&mut self, circuit: &PyCircuit) -> PyResult<Vec<bool>> {
+        self.inner.apply(&circuit.inner).map_err(value_error)
+    }
+
+    /// Measures `qubit` (collapses the state); returns the outcome.
+    fn measure(&mut self, qubit: usize) -> PyResult<bool> {
+        self.inner.measure(qubit).map_err(value_error)
+    }
+
+    /// Resets `qubit` to |0⟩.
+    fn reset(&mut self, qubit: usize) -> PyResult<()> {
+        self.inner.reset(qubit).map_err(value_error)
+    }
+
+    /// Probability of each basis state (qubit 0 = bit 0 of the index).
+    fn probabilities(&mut self) -> PyResult<Vec<f64>> {
+        self.inner.probabilities().map_err(value_error)
+    }
+
+    /// The current amplitudes (qubit 0 = bit 0 of the index).
+    fn statevector(&mut self) -> PyResult<Vec<Complex64>> {
+        self.inner
+            .amplitudes()
+            .map(|a| a.to_vec())
+            .map_err(value_error)
+    }
+
+    /// Probability that measuring `qubit` gives 1.
+    fn probability(&mut self, qubit: usize) -> PyResult<f64> {
+        self.inner.probability(qubit).map_err(value_error)
+    }
+
+    /// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+    fn expectation(&mut self, terms: Vec<(String, f64)>) -> PyResult<f64> {
+        let obs = observable(&terms)?;
+        self.inner.expectation(&obs).map_err(value_error)
+    }
+
+    /// Draws `shots` basis-state indices without collapsing the state.
+    fn sample(&mut self, shots: usize) -> PyResult<Vec<usize>> {
+        self.inner.sample(shots).map_err(value_error)
+    }
+}
+
 #[pymodule]
 fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCircuit>()?;
+    m.add_class::<PySession>()?;
     m.add_class::<PyParam>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;

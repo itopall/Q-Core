@@ -18,9 +18,21 @@ First consumer: **algorithms**, because their results are mathematically checkab
    seed gives the same counts for a given Q-Core version and `SimOptions`. Q-Core ships its own xoshiro256** generator
    (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
    never change with a third-party crate upgrade.
-5. **Two execution modes:** batch (`run(circuit, shots, seed)`) now; an
-   interactive session API (`apply`, `measure`, `peek`) later, for games. In batch
-   mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
+5. **Two execution modes:** batch (`run(circuit, shots, seed)`) and an interactive
+   `Session` (`qcore_rt::Session`, Python `qcore.Session`) for games and other
+   step-by-step programs:
+   - `apply(circuit)` queues unitary circuits, so gates from several calls fuse; a
+     circuit with measure or reset runs at once and returns its clbits;
+   - `measure` and `reset` collapse the state;
+   - peeks (`probabilities`, `amplitudes`, `probability(q)`, `expectation`,
+     `sample`) flush the queue but never collapse the state.
+
+   A session has its own seeded generator. The same seed and the same call sequence
+   give the same outcomes; where the queue is flushed changes results only by
+   rounding. Errors (circuit size, unbound parameters, qubit range) are returned at
+   the call and leave the session unchanged.
+
+   In batch mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
    after it is measured) is simulated once and sampled, with one RNG draw per shot
    (`Backend::run_shots`). Any other circuit runs shot by shot. Both paths sample
    the same distribution exactly. Since #33, counts for terminal-measurement
@@ -82,7 +94,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
-| Later | Session API, Stabilizer backend, noise models | — | — |
+| M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
+| Later | Stabilizer backend, noise models | — | — |
 
 Known follow-ups: circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step);

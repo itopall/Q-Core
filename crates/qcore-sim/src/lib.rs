@@ -39,6 +39,16 @@ pub enum SimError {
         state: usize,
         observable: usize,
     },
+    /// A circuit's qubit count differs from the state's.
+    CircuitSizeMismatch {
+        state: usize,
+        circuit: usize,
+    },
+    /// A qubit index is not below the state's qubit count.
+    QubitOutOfRange {
+        qubit: usize,
+        num_qubits: usize,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -63,6 +73,12 @@ impl fmt::Display for SimError {
                 f,
                 "observable acts on {observable} qubits, state has {state}"
             ),
+            SimError::CircuitSizeMismatch { state, circuit } => {
+                write!(f, "circuit has {circuit} qubits, state has {state}")
+            }
+            SimError::QubitOutOfRange { qubit, num_qubits } => {
+                write!(f, "qubit {qubit} out of range for {num_qubits} qubits")
+            }
         }
     }
 }

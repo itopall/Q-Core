@@ -13,7 +13,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 |---|---|
 | `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables |
 | `crates/qcore-sim` | Backends behind a `Backend` trait (state vector first); expectation values |
-| `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)` |
+| `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, interactive `Session` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
 | `bindings/python` | PyO3 module `qcore`, built with maturin (outside the Cargo workspace) |
@@ -65,6 +65,23 @@ edges = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
 ansatz = qcore.qaoa_maxcut(4, edges, reps=1)      # parameters: [γ0, β0]
 cut = qcore.maxcut_observable(4, edges)           # [(label, coeff), ...]
 print(qcore.expectation(ansatz.bind([0.6, 0.35]), cut))
+```
+
+### Interactive sessions
+
+A `Session` keeps one live state for step-by-step programs such as games:
+
+```python
+import qcore
+
+s = qcore.Session(2, seed=7)
+bell = qcore.Circuit(2)
+bell.h(0)
+bell.cx(0, 1)
+s.apply(bell)                    # queued; runs at the next measure or peek
+print(s.probabilities())         # peek: ≈ [0.5, 0, 0, 0.5], nothing collapses
+a = s.measure(0)                 # collapses; same seed + same calls = same outcomes
+print(a, s.measure(1))           # the partner always agrees
 ```
 
 ### Running Qiskit circuits on Q-Core

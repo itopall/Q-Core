@@ -528,6 +528,26 @@ impl StateVector {
         }
     }
 
+    /// Runs every op of a bound `circuit` on the same number of qubits, continuing from
+    /// the current state, and returns the circuit's classical register. Measurements
+    /// and resets draw from `rng`; fusion, blocking and remapping apply as in
+    /// [`StateVector::from_circuit_with`].
+    pub fn run_circuit(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        if circuit.num_qubits() != self.num_qubits {
+            return Err(SimError::CircuitSizeMismatch {
+                state: self.num_qubits,
+                circuit: circuit.num_qubits(),
+            });
+        }
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_ops(circuit, rng, &mut clbits)?;
+        Ok(clbits)
+    }
+
     /// Runs every op of a bound `circuit` on this state, writing measurements into `clbits`.
     ///
     /// With fusion on, single-qubit gates (and, with `fuse_two_qubit`, two-qubit blocks)

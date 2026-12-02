@@ -72,6 +72,47 @@ class BasicTests(unittest.TestCase):
                 self.assertEqual(qcore.statevector(c, block_qubits=block_qubits, remap=remap), want,
                                  f"block_qubits={block_qubits}, remap={remap}")
 
+    def test_session_game_loop(self):
+        """A two-qubit "guess the entangled coin" loop: entangle, peek, measure, reset."""
+        def play(seed):
+            s = qcore.Session(2, seed=seed)
+            entangle = qcore.Circuit(2)
+            entangle.h(0)
+            entangle.cx(0, 1)
+            rounds = []
+            for _ in range(200):
+                s.apply(entangle)
+                self.assertAlmostEqual(s.probability(1), 0.5, places=12)
+                np.testing.assert_allclose(s.probabilities(), [0.5, 0, 0, 0.5], atol=1e-12)
+                a = s.measure(0)
+                self.assertEqual(s.measure(1), a)  # the partner always agrees
+                rounds.append(a)
+                s.reset(0)
+                s.reset(1)
+            return rounds
+
+        rounds = play(3)
+        self.assertTrue(40 < sum(rounds) < 160)
+        self.assertEqual(rounds, play(3))
+        self.assertNotEqual(rounds, play(4))
+
+    def test_session_apply_with_measurements_and_errors(self):
+        s = qcore.Session(2)
+        flip = qcore.Circuit(2)
+        flip.x(1)
+        read = qcore.Circuit(2, 2)
+        read.measure_all()
+        s.apply(flip)
+        self.assertEqual(s.apply(read), [False, True])
+        np.testing.assert_allclose(s.statevector(), [0, 0, 1, 0], atol=1e-12)
+        self.assertEqual(len(s.sample(10)), 10)
+        self.assertAlmostEqual(s.expectation([("ZI", 1.0)]), -1.0, places=12)
+        with self.assertRaises(ValueError):
+            s.apply(qcore.Circuit(3))
+        with self.assertRaises(ValueError):
+            s.measure(2)
+        self.assertEqual(s.num_qubits, 2)
+
     def test_params_bind_and_unbound_error(self):
         c = qcore.Circuit(1)
         c.rx(2.0 * qcore.Param(0), 0)
