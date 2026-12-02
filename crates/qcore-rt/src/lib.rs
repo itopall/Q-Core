@@ -5,7 +5,10 @@ mod session;
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};
-use qcore_sim::{Backend, NoiseModel, SeededRng, SimError, StateVector, StateVectorBackend};
+use qcore_sim::{
+    Backend, MpsBackend, NoiseModel, SeededRng, SimError, StateVector, StateVectorBackend,
+    TruncationReport,
+};
 use std::collections::BTreeMap;
 
 /// Histogram of classical-register outcomes.
@@ -91,6 +94,23 @@ pub fn run_on(
     Ok(counts)
 }
 
+/// Runs `circuit` for `shots` shots on the matrix-product-state `backend`, drawing
+/// randomness from one seeded stream, and returns the counts with how much truncation
+/// the run needed (the worst shot).
+pub fn run_mps(
+    backend: &MpsBackend,
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+) -> Result<(Counts, TruncationReport), SimError> {
+    let mut rng = SeededRng::new(seed);
+    let mut counts = Counts::default();
+    let report = backend.run_shots_with_report(circuit, shots, &mut rng, &mut |clbits| {
+        counts.record(clbits)
+    })?;
+    Ok((counts, report))
+}
+
 /// Exact `⟨ψ|O|ψ⟩` for the final state of a bound circuit without measurements.
 pub fn expectation(circuit: &Circuit, observable: &Observable) -> Result<f64, SimError> {
     StateVector::from_circuit(circuit)?.expectation(observable)
@@ -160,6 +180,19 @@ mod tests {
             expectation(&measured(bell()), &zz),
             Err(SimError::NonUnitaryCircuit)
         ));
+    }
+
+    #[test]
+    fn mps_runs_report_truncation_and_match_run_on() {
+        let c = measured(ghz(60).unwrap());
+        let backend = MpsBackend::default();
+        let (counts, report) = run_mps(&backend, &c, 300, 5).unwrap();
+        assert_eq!(
+            counts.get(&"0".repeat(60)) + counts.get(&"1".repeat(60)),
+            300
+        );
+        assert_eq!((report.truncations, report.max_bond), (0, 2));
+        assert_eq!(counts, run_on(&backend, &c, 300, 5).unwrap());
     }
 
     #[test]

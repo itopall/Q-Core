@@ -19,6 +19,10 @@ simulated with AerSimulator(method="statevector"), and written to:
 - fixtures/aer/m6_stabilizer.json   — Qiskit random_clifford circuits (up to 60 qubits)
   transpiled to Q-Core's Clifford gates, with exact Pauli expectation values from
   qiskit.quantum_info.StabilizerState.
+- fixtures/aer/m7_mps.json          — low-entanglement circuits on 24–48 qubits
+  (Ising Trotter steps, a random brickwork, a QAOA ring, a QFT block among distant
+  controlled phases) in Q-Core's basis, with Pauli expectation values from
+  AerSimulator(method="matrix_product_state") at its default truncation.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -47,6 +51,7 @@ OUT_M3 = FIXTURES / "m3_qasm.json"
 OUT_M3_CONSTRUCTS = FIXTURES / "m3_qasm_constructs.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
+OUT_M7 = FIXTURES / "m7_mps.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -166,6 +171,7 @@ def main():
     write_m3_constructs()
     write_m5()
     write_m6()
+    write_m7()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -591,6 +597,102 @@ def write_m6():
                                         "random_clifford(...).to_circuit(), transpiled to Clifford gates")
     OUT_M6.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} stabilizer cases to {OUT_M6}")
+
+
+# ---------------------------------------------------------------- M7: MPS
+
+
+def ising_chain(n, steps, dt=0.1):
+    qc = QuantumCircuit(n)
+    for _ in range(steps):
+        for q in range(n - 1):
+            qc.rzz(2 * dt, q, q + 1)
+        for q in range(n):
+            qc.rx(2 * dt, q)
+    return qc
+
+
+def brickwork(n, depth, seed):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    qc = QuantumCircuit(n)
+    for layer in range(depth):
+        for q in range(n):
+            qc.ry(float(rng.uniform(0, math.pi)), q)
+            qc.rz(float(rng.uniform(0, math.pi)), q)
+        for q in range(layer % 2, n - 1, 2):
+            qc.cz(q, q + 1)
+    return qc
+
+
+def qaoa_ring(n, gammas, betas):
+    qc = QuantumCircuit(n)
+    qc.h(range(n))
+    for gamma, beta in zip(gammas, betas):
+        for q in range(n):
+            qc.rzz(gamma, q, (q + 1) % n)  # the edge (n-1, 0) spans the whole chain
+        qc.rx(2 * beta, range(n))
+    return qc
+
+
+def qft_block_with_distant_phases(n):
+    qc = QuantumCircuit(n)
+    for q in range(n):
+        qc.ry(0.2 + 0.07 * q, q)
+    qc.append(QFTGate(6), range(9, 15))
+    for q in range(0, n - 5, 3):
+        qc.cp(0.3 + 0.1 * q, q, q + 5)
+        qc.cx(q + 4, q)
+    qc.swap(1, n - 2)
+    return qc
+
+
+def mps_labels(n, rng):
+    labels = []
+    for q in (0, n // 2, n - 1):
+        labels.append("".join("Z" if k == q else "I" for k in reversed(range(n))))
+        labels.append("".join("X" if k == q else "I" for k in reversed(range(n))))
+    for q in (0, n // 3, n - 2):
+        labels.append("".join("Z" if k in (q, q + 1) else "I" for k in reversed(range(n))))
+    labels.append("".join("Y" if k in (1, n - 2) else "I" for k in reversed(range(n))))
+    for _ in range(4):
+        start = int(rng.integers(0, n - 5))
+        chars = ["I"] * n
+        for k in range(start, start + 5):
+            chars[n - 1 - k] = str(rng.choice(list("XYZ")))
+        labels.append("".join(chars))
+    return labels
+
+
+def write_m7():
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+
+    rng = np.random.default_rng(7)
+    circuits = [
+        ("ising_chain_n40_s8", ising_chain(40, 8)),
+        ("brickwork_n48_d6", brickwork(48, 6, seed=48)),
+        ("qaoa_ring_n32_p2", qaoa_ring(32, [0.7, 0.4], [0.3, 0.55])),
+        ("qft_block_distant_phases_n24", qft_block_with_distant_phases(24)),
+    ]
+    sim = AerSimulator(method="matrix_product_state")
+    cases = []
+    for name, qc in circuits:
+        tqc = to_qcore_basis(qc)
+        labels = mps_labels(tqc.num_qubits, rng)
+        ref = tqc.copy()
+        for i, label in enumerate(labels):
+            ref.save_expectation_value(Pauli(label), list(range(tqc.num_qubits)), label=f"e{i}")
+        data = sim.run(ref).result().data()
+        values = [[label, float(np.real(data[f"e{i}"]))] for i, label in enumerate(labels)]
+        cases.append({"name": name, "num_qubits": tqc.num_qubits, "qasm": qasm3.dumps(tqc),
+                      "paulis": values})
+    generator = dict(GENERATOR, method="AerSimulator(method='matrix_product_state') with default "
+                                        "truncation, circuits transpiled to Q-Core's basis")
+    OUT_M7.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} MPS cases to {OUT_M7}")
+
 
 if __name__ == "__main__":
     main()
