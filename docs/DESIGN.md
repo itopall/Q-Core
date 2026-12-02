@@ -80,8 +80,10 @@ three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, 
 only for memory-bound runs and a loss elsewhere
 (`docs/benchmarks/three-qubit-fusion-model.md`); cache blocking only covers
 kernels on qubits below the chunk size, so its gain shrinks as registers grow —
-remapping high qubits into local positions is the known extension
-(`docs/benchmarks/cache-blocking-model.md`); SIMD relies on compiler
+remapping high qubits into local positions with batched permutation passes is
+modelled to remove 63–84 % of the remaining passes and recommended, with the map
+restored before measurement, reset and reductions so results stay bitwise
+independent of the chunk size (`docs/benchmarks/qubit-remapping-model.md`); SIMD relies on compiler
 vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
 design); timings in `docs/benchmarks/`.
 
