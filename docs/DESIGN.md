@@ -163,7 +163,10 @@ every shot (branch sharing would be the next step); Kraus noise is one-qubit onl
 population of 0, `Session` has no noise yet, and errors cannot be set per qubit or
 per gate name;
 expectation values are exact only — no shot-based estimator yet; the Python
-module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
+module returns NumPy arrays for amplitudes, probabilities and samples and ships
+type stubs (`bindings/python/qcore.pyi`, checked against the runtime API by name
+and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
+and are not compared; the QASM
 subset has no affine parameter expressions (`theta + 1`), no `negctrl`/`inv`/`pow`
 and no controlled forms of other gates (e.g. `ccx`), and Qiskit's own exporter
 still writes multi-controlled phases as definitions outside the subset (transpile

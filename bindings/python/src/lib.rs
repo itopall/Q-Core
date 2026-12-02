@@ -2,9 +2,12 @@
 //! compute expectation values from Python.
 //!
 //! Observables cross the boundary as lists of `(label, coefficient)` pairs with
-//! Qiskit label order (rightmost character is qubit 0).
+//! Qiskit label order (rightmost character is qubit 0). Amplitudes, probabilities
+//! and sampled indices come back as one-dimensional NumPy arrays (`complex128`,
+//! `float64`, `int64`).
 
 use num_complex::Complex64;
+use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
@@ -280,7 +283,10 @@ fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
 #[pyfunction]
 #[pyo3(signature = (circuit, fuse = true, fuse_two_qubit = true, parallel = true, simd = true, block_qubits = None, remap = true))]
-fn statevector(
+// One argument per Python keyword argument; a struct would change the Python API.
+#[allow(clippy::too_many_arguments)]
+fn statevector<'py>(
+    py: Python<'py>,
     circuit: &PyCircuit,
     fuse: bool,
     fuse_two_qubit: bool,
@@ -288,7 +294,7 @@ fn statevector(
     simd: bool,
     block_qubits: Option<usize>,
     remap: bool,
-) -> PyResult<Vec<Complex64>> {
+) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
     let s = Switches {
         fuse,
         fuse_two_qubit,
@@ -297,7 +303,7 @@ fn statevector(
         block_qubits,
         remap,
     };
-    Ok(simulate(circuit, s)?.amplitudes().to_vec())
+    Ok(PyArray1::from_slice(py, simulate(circuit, s)?.amplitudes()))
 }
 
 /// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
@@ -505,16 +511,15 @@ impl PySession {
     }
 
     /// Probability of each basis state (qubit 0 = bit 0 of the index).
-    fn probabilities(&mut self) -> PyResult<Vec<f64>> {
-        self.inner.probabilities().map_err(value_error)
+    fn probabilities<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let p = self.inner.probabilities().map_err(value_error)?;
+        Ok(p.into_pyarray(py))
     }
 
     /// The current amplitudes (qubit 0 = bit 0 of the index).
-    fn statevector(&mut self) -> PyResult<Vec<Complex64>> {
-        self.inner
-            .amplitudes()
-            .map(|a| a.to_vec())
-            .map_err(value_error)
+    fn statevector<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
+        let a = self.inner.amplitudes().map_err(value_error)?;
+        Ok(PyArray1::from_slice(py, a))
     }
 
     /// Probability that measuring `qubit` gives 1.
@@ -529,8 +534,19 @@ impl PySession {
     }
 
     /// Draws `shots` basis-state indices without collapsing the state.
-    fn sample(&mut self, shots: usize) -> PyResult<Vec<usize>> {
-        self.inner.sample(shots).map_err(value_error)
+    ///
+    /// Signed (`int64`) so the result works directly with `np.bincount` and indexing.
+    fn sample<'py>(
+        &mut self,
+        py: Python<'py>,
+        shots: usize,
+    ) -> PyResult<Bound<'py, PyArray1<i64>>> {
+        let indices = self.inner.sample(shots).map_err(value_error)?;
+        let signed = indices
+            .into_iter()
+            .map(|i| i64::try_from(i).map_err(value_error))
+            .collect::<PyResult<Vec<i64>>>()?;
+        Ok(signed.into_pyarray(py))
     }
 }
 

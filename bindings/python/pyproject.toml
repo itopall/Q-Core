@@ -7,6 +7,7 @@ name = "qcore"
 version = "0.0.0"
 description = "Python bindings for Q-Core, a quantum circuit simulator in Rust."
 requires-python = ">=3.9"
+dependencies = ["numpy>=1.21"]
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

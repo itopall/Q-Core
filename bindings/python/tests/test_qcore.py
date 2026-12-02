@@ -4,8 +4,11 @@ Run from the repository root after `maturin develop` (see README.md):
     .venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v
 """
 
+import ast
+import inspect
 import math
 import unittest
+from pathlib import Path
 
 import numpy as np
 import qcore
@@ -17,6 +20,7 @@ from qiskit_aer import AerSimulator
 
 RING4 = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
 TOLERANCE = 1e-10
+STUB = Path(__file__).resolve().parents[1] / "qcore.pyi"
 
 
 def zz_label(n, i, j):
@@ -49,7 +53,7 @@ class BasicTests(unittest.TestCase):
         c = qcore.Circuit(2)
         c.h(0)
         c.cx(0, 1)
-        sv = np.array(qcore.statevector(c))
+        sv = qcore.statevector(c)
         np.testing.assert_allclose(sv, [1 / math.sqrt(2), 0, 0, 1 / math.sqrt(2)], atol=1e-12)
 
         m = qcore.Circuit(2, 2)
@@ -69,8 +73,8 @@ class BasicTests(unittest.TestCase):
         want = qcore.statevector(c, block_qubits=0)
         for block_qubits in (2, 3, 5):
             for remap in (False, True):
-                self.assertEqual(qcore.statevector(c, block_qubits=block_qubits, remap=remap), want,
-                                 f"block_qubits={block_qubits}, remap={remap}")
+                np.testing.assert_array_equal(qcore.statevector(c, block_qubits=block_qubits, remap=remap),
+                                              want, f"block_qubits={block_qubits}, remap={remap}")
 
     def test_session_game_loop(self):
         """A two-qubit "guess the entangled coin" loop: entangle, peek, measure, reset."""
@@ -235,10 +239,96 @@ class BasicTests(unittest.TestCase):
         ours.s(2)
         ours.h(1)
         ours.cx(1, 0)
-        theirs = Statevector(np.array(qcore.statevector(ours)))
+        theirs = Statevector(qcore.statevector(ours))
         for label in ["ZII", "IXY", "YZX", "XXX", "IYI"]:
             want = theirs.expectation_value(SparsePauliOp(label)).real
             self.assertAlmostEqual(qcore.expectation(ours, [(label, 1.0)]), want, places=10)
+
+
+class NumpyTests(unittest.TestCase):
+    def check_array(self, a, dtype, shape):
+        self.assertIsInstance(a, np.ndarray)
+        self.assertEqual(a.dtype, np.dtype(dtype))
+        self.assertEqual(a.shape, shape)
+
+    def test_dtypes_and_shapes(self):
+        c = qcore.Circuit(3)
+        c.h(0)
+        c.cx(0, 2)
+        self.check_array(qcore.statevector(c), np.complex128, (8,))
+        s = qcore.Session(3, seed=5)
+        s.apply(c)
+        self.check_array(s.statevector(), np.complex128, (8,))
+        self.check_array(s.probabilities(), np.float64, (8,))
+        shots = s.sample(1000)
+        self.check_array(shots, np.int64, (1000,))
+        self.check_array(s.sample(0), np.int64, (0,))
+        # Indices feed straight into NumPy: only |000> and |101> occur.
+        hist = np.bincount(shots, minlength=8)
+        self.assertEqual(hist.sum(), 1000)
+        self.assertEqual(set(np.flatnonzero(hist)), {0b000, 0b101})
+        np.testing.assert_allclose(s.probabilities(), np.abs(s.statevector()) ** 2, atol=1e-12)
+
+    def test_arrays_are_independent_copies(self):
+        s = qcore.Session(1)
+        sv = s.statevector()
+        sv[0] = 0
+        self.assertEqual(s.probabilities()[0], 1.0)
+
+
+def stub_signature(node):
+    """Parameter names and literal defaults of a stub `def`, without `self`/`cls`."""
+    args = node.args.posonlyargs + node.args.args
+    defaults = [None] * (len(args) - len(node.args.defaults)) + node.args.defaults
+    params = [(a.arg, inspect.Parameter.empty if d is None else ast.literal_eval(d))
+              for a, d in zip(args, defaults)]
+    if params and params[0][0] in ("self", "cls"):
+        params = params[1:]
+    return params
+
+
+def runtime_signature(obj):
+    return [(p.name, p.default) for p in inspect.signature(obj).parameters.values()
+            if p.name != "self"]
+
+
+class StubTests(unittest.TestCase):
+    """`qcore.pyi` names every runtime class, function, method and parameter, and no more."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tree = ast.parse(STUB.read_text(encoding="utf-8"))
+
+    def test_module_names_match(self):
+        stub = {n.name for n in self.tree.body
+                if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and not n.name.startswith("_")}
+        self.assertEqual(stub, set(qcore.__all__))
+
+    def test_functions_match(self):
+        for node in self.tree.body:
+            if isinstance(node, ast.FunctionDef):
+                self.assertEqual(stub_signature(node), runtime_signature(getattr(qcore, node.name)), node.name)
+
+    def test_classes_match(self):
+        for node in self.tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            cls = getattr(qcore, node.name)
+            defs = {n.name: n for n in node.body if isinstance(n, ast.FunctionDef)}
+            runtime = {k for k in vars(cls) if not k.startswith("__")}
+            self.assertEqual({k for k in defs if not k.startswith("__")}, runtime, node.name)
+            dunders = {k for k in defs if k.startswith("__")}
+            self.assertLessEqual(dunders, set(vars(cls)) | {"__new__"}, node.name)
+            self.assertEqual(stub_signature(defs["__new__"]), runtime_signature(cls), node.name)
+            for name, fn in defs.items():
+                is_property = any(isinstance(d, ast.Name) and d.id == "property" for d in fn.decorator_list)
+                self.assertEqual(is_property, isinstance(vars(cls).get(name), property)
+                                 or type(vars(cls).get(name)).__name__ == "getset_descriptor",
+                                 f"{node.name}.{name}")
+                if name.startswith("__") or is_property:
+                    continue
+                self.assertEqual(stub_signature(fn), runtime_signature(getattr(cls, name)),
+                                 f"{node.name}.{name}")
 
 
 class QaoaTests(unittest.TestCase):
@@ -246,7 +336,7 @@ class QaoaTests(unittest.TestCase):
         circuit = qcore.qaoa_maxcut(n, edges, reps)
         self.assertEqual(circuit.num_params, 2 * reps)
         bound = circuit.bind(params)
-        ours = np.array(qcore.statevector(bound))
+        ours = qcore.statevector(bound)
         theirs = aer_qaoa_state(n, edges, reps, params)
         self.assertLess(distance_up_to_global_phase(ours, theirs), TOLERANCE)
 
@@ -286,7 +376,7 @@ class QasmTests(unittest.TestCase):
         for seed in range(5):
             qc = transpile(random_circuit(5, 10, max_operands=3, seed=100 + seed),
                            basis_gates=QCORE_BASIS, optimization_level=0)
-            ours = np.array(qcore.statevector(qcore.from_qasm3(qasm3.dumps(qc))))
+            ours = qcore.statevector(qcore.from_qasm3(qasm3.dumps(qc)))
             ref = qc.copy()
             ref.save_statevector()
             theirs = np.asarray(sim.run(ref).result().get_statevector())
