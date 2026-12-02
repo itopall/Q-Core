@@ -304,6 +304,7 @@ dependencies = [
 name = "qcore-rt"
 version = "0.0.0"
 dependencies = [
+ "num-complex",
  "qcore-algo",
  "qcore-ir",
  "qcore-sim",

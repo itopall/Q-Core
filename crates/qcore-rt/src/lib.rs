@@ -1,4 +1,8 @@
-//! Runtime: batch execution with seeded shots; interactive sessions later.
+//! Runtime: batch execution with seeded shots, and interactive [`Session`]s.
+
+mod session;
+
+pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};
 use qcore_sim::{Backend, SeededRng, SimError, StateVector, StateVectorBackend};

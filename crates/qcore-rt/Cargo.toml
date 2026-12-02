@@ -1,11 +1,12 @@
 [package]
 name = "qcore-rt"
-description = "Runtime: batch execution with seeded shots; interactive sessions later."
+description = "Runtime: batch execution with seeded shots and interactive sessions."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+num-complex = "0.4.6"
 qcore-ir = { path = "../qcore-ir" }
 qcore-sim = { path = "../qcore-sim" }
 
