@@ -178,6 +178,21 @@ Truncation follows Aer's `matrix_product_state` rules: singular values are dropp
 while their squared sum stays within `truncation_threshold` (default 1e-16), and at
 most `max_bond` are kept. `fidelity_lower_bound` says how far that moved the state.
 
+### Letting Q-Core choose the backend
+
+`method="auto"` (opt-in; the default stays `"statevector"`) picks the backend from
+the circuit and the noise model, and `run_auto` also says which one ran:
+
+```python
+counts, method = qcore.run_auto(c, 100, seed=1)   # "mps" for the chain above
+```
+
+Clifford circuits without Kraus noise go to the stabilizer, up to 20 qubits to the
+state vector, up to 24 to MPS with a bond-dimension cap (the state vector if the cap
+is reached) and above that to MPS. Running with the returned method and the same seed
+gives the same counts. The thresholds are measured in
+`docs/benchmarks/auto-backend.md`; `Session` and `estimate` take explicit methods only.
+
 ### Noise
 
 Pauli or relaxation (T1/T2) errors after gates and readout errors, simulated with
