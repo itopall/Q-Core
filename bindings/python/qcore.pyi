@@ -22,6 +22,9 @@ _TruncationReport = dict[str, Union[float, int]]
 """MPS truncation: `discarded_weight`, `fidelity_lower_bound` (floats), `max_bond`,
 `truncations` (ints)."""
 
+_Estimate = dict[str, Union[float, int]]
+"""A shot-based estimate: `value`, `std_error` (floats), `groups`, `shots` (ints)."""
+
 @final
 class Param:
     """A circuit parameter: the angle `coeff × values[index]` once bound."""
@@ -167,6 +170,19 @@ def expectation(
     remap: bool = True,
 ) -> float:
     """Exact `<ψ|O|ψ>` with `O = Σ coeff · Pauli(label)`."""
+
+def estimate(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    shots: int,
+    seed: int = 0,
+    noise: Optional[NoiseModel] = None,
+    method: Literal["statevector", "stabilizer", "mps"] = "statevector",
+    max_bond: Optional[int] = None,
+    truncation_threshold: Optional[float] = None,
+) -> _Estimate:
+    """Shot-based `<ψ|O|ψ>`: `shots` shots per qubit-wise commuting group of terms, with
+    the standard error from the sample variances; reproducible per `seed`."""
 
 def qaoa_maxcut(n: int, edges: list[_Edge], reps: int) -> Circuit:
     """QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`."""

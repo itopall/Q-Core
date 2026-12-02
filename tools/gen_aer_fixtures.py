@@ -23,6 +23,11 @@ simulated with AerSimulator(method="statevector"), and written to:
   (Ising Trotter steps, a random brickwork, a QAOA ring, a QFT block among distant
   controlled phases) in Q-Core's basis, with Pauli expectation values from
   AerSimulator(method="matrix_product_state") at its default truncation.
+- fixtures/aer/estimator.json       — circuits, Pauli observables and noise models with
+  the exact mean and per-shot variance of Q-Core's shot-based estimator (qubit-wise
+  commuting groups, basis change, measurement), each group's outcome distribution
+  from AerSimulator(method="density_matrix"), plus the exact noiseless value from
+  qiskit.quantum_info.Statevector.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -52,6 +57,7 @@ OUT_M3_CONSTRUCTS = FIXTURES / "m3_qasm_constructs.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
 OUT_M7 = FIXTURES / "m7_mps.json"
+OUT_ESTIMATOR = FIXTURES / "estimator.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -172,6 +178,7 @@ def main():
     write_m5()
     write_m6()
     write_m7()
+    write_estimator()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -692,6 +699,101 @@ def write_m7():
                                         "truncation, circuits transpiled to Q-Core's basis")
     OUT_M7.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} MPS cases to {OUT_M7}")
+
+
+
+# ---------------------------------------------------------------- shot-based estimator
+
+
+def qubit_wise_groups(terms):
+    """Q-Core's grouping (crates/qcore-rt/src/estimate.rs): identity terms add a
+    constant; every other term joins the first group whose letters agree with it on
+    every qubit both act on, in term order. Labels are Qiskit's (qubit 0 rightmost)."""
+    constant, groups = 0.0, []  # group: (letters {qubit: letter}, [(label, coeff)])
+    for label, coeff in terms:
+        letters = {q: ch for q, ch in enumerate(reversed(label)) if ch != "I"}
+        if not letters:
+            constant += coeff
+            continue
+        for g_letters, members in groups:
+            if all(g_letters.get(q, ch) == ch for q, ch in letters.items()):
+                g_letters.update(letters)
+                members.append((label, coeff))
+                break
+        else:
+            groups.append((dict(letters), [(label, coeff)]))
+    return constant, groups
+
+
+def group_moments(tqc, letters, members, spec):
+    """Exact mean and per-shot variance of one group's shot value under `spec`: the
+    basis change is appended as noisy gates, and readout errors apply to every bit."""
+    qc = tqc.copy()
+    for q in sorted(letters):
+        if letters[q] == "Y":
+            qc.sdg(q)
+        if letters[q] in "XY":
+            qc.h(q)
+    probs = noisy_probabilities(qc, spec)
+    mean = second = 0.0
+    for bits, p in probs.items():
+        value = 0.0
+        for label, coeff in members:
+            parity = sum(int(bits[-1 - q]) for q, ch in enumerate(reversed(label)) if ch != "I")
+            value += coeff * (-1) ** parity
+        mean += p * value
+        second += p * value * value
+    return mean, max(second - mean * mean, 0.0)
+
+
+def tilted_n3():
+    qc = QuantumCircuit(3)
+    qc.ry(0.7, 0)
+    qc.rz(0.4, 0)
+    qc.rx(1.1, 1)
+    qc.cx(0, 1)
+    qc.h(2)
+    qc.cp(0.9, 1, 2)
+    qc.ry(-0.3, 2)
+    return qc
+
+
+# (name, circuit, [(label, coeff)], noise spec)
+ESTIMATOR_CASES = [
+    ("random_n4_noiseless", random_n4(),
+     [("ZZII", 0.7), ("IXIX", -0.4), ("YIYI", 0.3), ("IIIZ", 1.1), ("IIII", 0.25)], {}),
+    ("random_n4_depolarizing_readout", random_n4(),
+     [("ZZII", 0.7), ("IXIX", -0.4), ("YIYI", 0.3), ("IIIZ", 1.1), ("IIII", 0.25)],
+     {"one_qubit": {"depolarizing": 0.01}, "two_qubit": {"depolarizing": 0.03}, "readout": [0.01, 0.02]}),
+    ("ghz3_thermal_readout", ghz(3), [("XXX", 1.0), ("ZZI", 0.5), ("YYX", -0.8), ("IZZ", 0.5)],
+     {"one_qubit": {"thermal_relaxation": [50.0, 30.0, 5.0]}, "two_qubit": {"depolarizing": 0.02},
+      "readout": [0.01, 0.03]}),
+    ("tilted3_two_qubit_pauli", tilted_n3(), [("XYZ", 0.6), ("ZIX", -1.2), ("IYI", 0.9), ("XII", 0.4)],
+     {"one_qubit": {"pauli": {"X": 0.02, "Y": 0.03, "Z": 0.05}},
+      "two_qubit": {"pauli": {"XI": 0.04, "ZX": 0.03, "YY": 0.02}}}),
+    ("tilted3_amplitude_damping", tilted_n3(), [("ZZZ", 1.0), ("YXI", 0.7), ("IIY", -0.5)],
+     {"one_qubit": {"amplitude_damping": 0.1}, "readout": [0.02, 0.05]}),
+]
+
+
+def write_estimator():
+    cases = []
+    for name, qc, terms, spec in ESTIMATOR_CASES:
+        tqc = to_qcore_basis(qc)
+        exact = float(Statevector(tqc).expectation_value(SparsePauliOp.from_list(terms)).real)
+        constant, groups = qubit_wise_groups(terms)
+        moments = [group_moments(tqc, letters, members, spec) for letters, members in groups]
+        mean = constant + sum(m for m, _ in moments)
+        if not spec:
+            assert abs(mean - exact) < 1e-10, (name, mean, exact)
+        cases.append({"name": name, "num_qubits": tqc.num_qubits, "qasm": qasm3.dumps(tqc),
+                      "terms": [[label, coeff] for label, coeff in terms], "noise": spec,
+                      "exact_noiseless": exact, "groups": len(groups), "mean": mean,
+                      "group_variances": [v for _, v in moments]})
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix') with qiskit_aer.noise per "
+                                        "measured group; qiskit.quantum_info.Statevector for the noiseless value")
+    OUT_ESTIMATOR.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} estimator cases to {OUT_ESTIMATOR}")
 
 
 if __name__ == "__main__":

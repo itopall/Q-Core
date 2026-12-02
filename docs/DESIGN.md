@@ -135,6 +135,21 @@ First consumer: **algorithms**, because their results are mathematically checkab
    frontends.
 8. **Observables are real-weighted Pauli sums** with Qiskit label order (rightmost
    character is qubit 0); expectation values are exact on the state vector.
+   `qcore_rt::estimate` / `estimate_on` (Python `qcore.estimate`) estimate them from
+   shots instead, as hardware would (#59):
+   - terms are grouped greedily in term order: each joins the first group whose
+     letters agree with it on every qubit both act on (qubit-wise commuting);
+     identity terms are added exactly;
+   - each group runs the circuit, a basis change (`h` for X, `sdg` then `h` for Y)
+     and a measurement of its qubits, for `shots` shots on any backend;
+   - the estimate is the sum of the group means, the standard error
+     `sqrt(Σ sample variance / shots)`; at least 2 shots per group;
+   - the basis change is made of ordinary gates, so a `NoiseModel` gives it gate
+     errors and the measured bits readout errors, as on a device. Nothing in the
+     backends or the noise model changed for it;
+   - all groups draw from one `SeededRng` in group order, so a seed reproduces the
+     estimate. `fixtures/aer/estimator.json` holds each group's exact mean and
+     per-shot variance from Aer's density matrix under the same noise.
 9. **Python bindings live outside the Cargo workspace** (`bindings/python`, built
    with maturin) so `cargo test --workspace` never links libpython. Observables
    cross the boundary as `(label, coeff)` lists.
@@ -244,8 +259,9 @@ register would need a faster measure-all; `Session` and Python peeks run on the 
 vector only; circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step); Kraus noise is one-qubit only
 (two-qubit errors are Pauli channels), thermal relaxation assumes an excited-state
-population of 0, and errors cannot be set per qubit or per gate name;
-expectation values are exact only — no shot-based estimator yet; the Python
+population of 0, and errors cannot be set per qubit or per gate name; the
+shot-based estimator gives every group the same shot count and groups greedily
+(no shot allocation by variance, no grouping of general commuting terms); the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/qcore.pyi`, checked against the runtime API by name
 and signature), but its docstrings live in two places (`src/lib.rs` and the stub)

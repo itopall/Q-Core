@@ -5,6 +5,17 @@ All notable changes to Q-Core are recorded here. Versions follow
 the public API. Each item links its issue and pull request; the design decisions
 behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
+## [Unreleased]
+
+### Added
+
+- Shot-based expectation values: `qcore_rt::estimate`, `estimate_with_noise` and
+  `estimate_on` (Python `qcore.estimate`) measure a Pauli observable in qubit-wise
+  commuting groups and return the estimate with its standard error, on any backend
+  and under any noise model, reproducible per seed. Checked against exact means and
+  variances from Aer's density matrix (`fixtures/aer/estimator.json`).
+  ([#59](https://github.com/itopall/Q-Core/issues/59))
+
 ## [0.1.0] — 2026-12-02
 
 First release. Q-Core is a classical simulator; it claims no quantum advantage.
@@ -118,7 +129,8 @@ or qubit map; `tests/kernel_equivalence.rs` checks them bitwise.
 
 See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: no
 DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
-exact expectation values only (no shot-based estimator), and an OpenQASM subset
+exact expectation values only (no shot-based estimator; added since, see
+Unreleased), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
 [0.1.0]: https://github.com/itopall/Q-Core/releases/tag/v0.1.0

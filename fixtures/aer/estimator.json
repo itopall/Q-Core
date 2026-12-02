@@ -1,0 +1,219 @@
+{
+ "generator": {
+  "script": "tools/gen_aer_fixtures.py",
+  "qiskit": "2.6.2",
+  "qiskit_aer": "0.17.2",
+  "method": "AerSimulator(method='density_matrix') with qiskit_aer.noise per measured group; qiskit.quantum_info.Statevector for the noiseless value"
+ },
+ "cases": [
+  {
+   "name": "random_n4_noiseless",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[4] q;\nrx(6.278008685461637) q[0];\nsdg q[1];\nrx(-pi/2) q[1];\nrx(pi/2) q[1];\np(0.11634710999531439) q[1];\nh q[1];\nrz(1.0046331207370798) q[1];\nrz(0.30635373165265484) q[2];\nrx(pi/2) q[2];\nrz(5.708105496261277) q[2];\nrx(pi/2) q[2];\nrz(9.70925039387693) q[2];\ncx q[0], q[2];\nt q[2];\ncx q[0], q[2];\ntdg q[0];\nrx(0.40347120902876316) q[0];\ntdg q[2];\ny q[2];\ntdg q[2];\nz q[2];\nrx(pi/2) q[3];\np(5.527011327741266) q[3];\ncz q[0], q[3];\nt q[0];\nt q[0];\nry(5.065600322332046) q[3];\ncx q[3], q[1];\nrz(-1.0046331207370798) q[1];\ncx q[3], q[1];\n",
+   "terms": [
+    [
+     "ZZII",
+     0.7
+    ],
+    [
+     "IXIX",
+     -0.4
+    ],
+    [
+     "YIYI",
+     0.3
+    ],
+    [
+     "IIIZ",
+     1.1
+    ],
+    [
+     "IIII",
+     0.25
+    ]
+   ],
+   "noise": {},
+   "exact_noiseless": 0.7446962146739144,
+   "groups": 2,
+   "mean": 0.7446962146739148,
+   "group_variances": [
+    0.4269858404874969,
+    0.22102951295535558
+   ]
+  },
+  {
+   "name": "random_n4_depolarizing_readout",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[4] q;\nrx(6.278008685461637) q[0];\nsdg q[1];\nrx(-pi/2) q[1];\nrx(pi/2) q[1];\np(0.11634710999531439) q[1];\nh q[1];\nrz(1.0046331207370798) q[1];\nrz(0.30635373165265484) q[2];\nrx(pi/2) q[2];\nrz(5.708105496261277) q[2];\nrx(pi/2) q[2];\nrz(9.70925039387693) q[2];\ncx q[0], q[2];\nt q[2];\ncx q[0], q[2];\ntdg q[0];\nrx(0.40347120902876316) q[0];\ntdg q[2];\ny q[2];\ntdg q[2];\nz q[2];\nrx(pi/2) q[3];\np(5.527011327741266) q[3];\ncz q[0], q[3];\nt q[0];\nt q[0];\nry(5.065600322332046) q[3];\ncx q[3], q[1];\nrz(-1.0046331207370798) q[1];\ncx q[3], q[1];\n",
+   "terms": [
+    [
+     "ZZII",
+     0.7
+    ],
+    [
+     "IXIX",
+     -0.4
+    ],
+    [
+     "YIYI",
+     0.3
+    ],
+    [
+     "IIIZ",
+     1.1
+    ],
+    [
+     "IIII",
+     0.25
+    ]
+   ],
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.01
+    },
+    "two_qubit": {
+     "depolarizing": 0.03
+    },
+    "readout": [
+     0.01,
+     0.02
+    ]
+   },
+   "exact_noiseless": 0.7446962146739144,
+   "groups": 2,
+   "mean": 0.759999796973641,
+   "group_variances": [
+    0.7436845829198904,
+    0.23677330271425817
+   ]
+  },
+  {
+   "name": "ghz3_thermal_readout",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nh q[0];\ncx q[0], q[1];\ncx q[1], q[2];\n",
+   "terms": [
+    [
+     "XXX",
+     1.0
+    ],
+    [
+     "ZZI",
+     0.5
+    ],
+    [
+     "YYX",
+     -0.8
+    ],
+    [
+     "IZZ",
+     0.5
+    ]
+   ],
+   "noise": {
+    "one_qubit": {
+     "thermal_relaxation": [
+      50.0,
+      30.0,
+      5.0
+     ]
+    },
+    "two_qubit": {
+     "depolarizing": 0.02
+    },
+    "readout": [
+     0.01,
+     0.03
+    ]
+   },
+   "exact_noiseless": 2.7999999999999994,
+   "groups": 3,
+   "mean": 1.7366138286050576,
+   "group_variances": [
+    0.7146103637860758,
+    0.13800647469063287,
+    0.5473824281985494
+   ]
+  },
+  {
+   "name": "tilted3_two_qubit_pauli",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nry(0.7) q[0];\nrz(0.4) q[0];\nrx(1.1) q[1];\ncx q[0], q[1];\nh q[2];\ncp(0.9) q[1], q[2];\nry(-0.3) q[2];\n",
+   "terms": [
+    [
+     "XYZ",
+     0.6
+    ],
+    [
+     "ZIX",
+     -1.2
+    ],
+    [
+     "IYI",
+     0.9
+    ],
+    [
+     "XII",
+     0.4
+    ]
+   ],
+   "noise": {
+    "one_qubit": {
+     "pauli": {
+      "X": 0.02,
+      "Y": 0.03,
+      "Z": 0.05
+     }
+    },
+    "two_qubit": {
+     "pauli": {
+      "XI": 0.04,
+      "ZX": 0.03,
+      "YY": 0.02
+     }
+    }
+   },
+   "exact_noiseless": -0.5617819446166799,
+   "groups": 2,
+   "mean": -0.16459578985908793,
+   "group_variances": [
+    1.3265695717781971,
+    1.4399724352839052
+   ]
+  },
+  {
+   "name": "tilted3_amplitude_damping",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nry(0.7) q[0];\nrz(0.4) q[0];\nrx(1.1) q[1];\ncx q[0], q[1];\nh q[2];\ncp(0.9) q[1], q[2];\nry(-0.3) q[2];\n",
+   "terms": [
+    [
+     "ZZZ",
+     1.0
+    ],
+    [
+     "YXI",
+     0.7
+    ],
+    [
+     "IIY",
+     -0.5
+    ]
+   ],
+   "noise": {
+    "one_qubit": {
+     "amplitude_damping": 0.1
+    },
+    "readout": [
+     0.02,
+     0.05
+    ]
+   },
+   "exact_noiseless": 0.24172197742749604,
+   "groups": 2,
+   "mean": 0.25444800611988594,
+   "group_variances": [
+    0.9517898813168573,
+    0.6556200765834307
+   ]
+  }
+ ]
+}

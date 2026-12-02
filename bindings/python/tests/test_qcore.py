@@ -287,6 +287,58 @@ class BasicTests(unittest.TestCase):
             self.assertAlmostEqual(qcore.expectation(ours, [(label, 1.0)]), want, places=10)
 
 
+class EstimateTests(unittest.TestCase):
+    TERMS = [("ZI", 0.8), ("IX", -0.6), ("YZ", 1.3), ("II", 0.25)]
+
+    def tilted(self):
+        c = qcore.Circuit(2)
+        c.ry(0.7, 0)
+        c.rz(0.4, 0)
+        c.rx(1.1, 1)
+        c.cx(0, 1)
+        c.ry(-0.3, 1)
+        return c
+
+    def test_estimate_is_close_to_the_exact_value_and_reproducible(self):
+        c = self.tilted()
+        exact = qcore.expectation(c, self.TERMS)
+        e = qcore.estimate(c, self.TERMS, 4000, seed=3)
+        self.assertEqual(set(e), {"value", "std_error", "groups", "shots"})
+        self.assertEqual((e["groups"], e["shots"]), (2, 4000))  # ZI+IX, then YZ
+        self.assertLess(abs(e["value"] - exact), 5 * e["std_error"])
+        self.assertEqual(e, qcore.estimate(c, self.TERMS, 4000, seed=3))
+        self.assertNotEqual(e, qcore.estimate(c, self.TERMS, 4000, seed=4))
+
+    def test_noise_and_methods(self):
+        bell = qcore.Circuit(2)
+        bell.h(0)
+        bell.cx(0, 1)
+        noise = qcore.NoiseModel()
+        noise.add_readout(0.1, 0.1)
+        # Each bit flips with probability 0.1; ZZ survives with (1 - 2·0.1)².
+        e = qcore.estimate(bell, [("ZZ", 1.0)], 20_000, seed=1, noise=noise)
+        self.assertLess(abs(e["value"] - 0.64), 5 * e["std_error"])
+        for method in ("stabilizer", "mps"):
+            e = qcore.estimate(bell, [("XX", 1.0), ("ZZ", 1.0)], 10, method=method)
+            self.assertEqual((e["value"], e["std_error"]), (2.0, 0.0), method)
+
+    def test_errors(self):
+        c = self.tilted()
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, self.TERMS, 1)
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, [("Z", 1.0)], 10)
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, self.TERMS, 10, method="density")
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, self.TERMS, 10, max_bond=4)
+        m = qcore.Circuit(2, 2)
+        m.h(0)
+        m.measure_all()
+        with self.assertRaises(ValueError):
+            qcore.estimate(m, self.TERMS, 10)
+
+
 class NumpyTests(unittest.TestCase):
     def check_array(self, a, dtype, shape):
         self.assertIsInstance(a, np.ndarray)
