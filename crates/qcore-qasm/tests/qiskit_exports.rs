@@ -157,3 +157,52 @@ fn constructs_match_aer_and_round_trip() {
     }
     assert_eq!(checked, 6);
 }
+
+/// Affine angle expressions as `qasm3.dumps` writes them, and `inv @`, `pow(k) @` and
+/// `negctrl @` calls (Qiskit 2.6 writes no modifiers, so those call lines are Qiskit's
+/// text rewritten; the references come from Qiskit's `inverse()`, `power()` and
+/// `ctrl_state`, see the generator).
+#[test]
+fn affine_expressions_and_modifiers_match_aer() {
+    let fixtures = load_file(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/aer/m3_qasm_modifiers.json"
+    ));
+    let mut checked = 0;
+    for case in fixtures["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let qasm = case["qasm"].as_str().unwrap();
+        let circuit = parse(qasm).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            circuit.num_qubits() as u64,
+            case["num_qubits"].as_u64().unwrap(),
+            "{name}"
+        );
+        let bound = match case["params"].as_array() {
+            Some(values) => {
+                assert_eq!(circuit.num_params(), values.len(), "{name}");
+                let values: Vec<f64> = values.iter().map(|v| v.as_f64().unwrap()).collect();
+                circuit.bind(&values).unwrap()
+            }
+            None => circuit.clone(),
+        };
+        let sv = StateVector::from_circuit(&bound).unwrap();
+        let d = distance_up_to_global_phase(sv.amplitudes(), &amplitudes(case));
+        assert!(d < TOLERANCE, "{name}: deviation {d:e}");
+
+        // The lowered circuit exports and parses back unchanged.
+        let text = to_qasm3(&circuit).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(parse(&text).unwrap(), circuit, "{name}\n{text}");
+
+        // The construct under test is really in the text.
+        let needle = match name.split('_').next().unwrap() {
+            "inv" => "inv @ ",
+            "pow" => "pow(3) @ ",
+            "negctrl" => "negctrl @ ",
+            _ => " + ",
+        };
+        assert!(qasm.contains(needle), "{name}: no `{needle}`");
+        checked += 1;
+    }
+    assert_eq!(checked, 6);
+}

@@ -17,6 +17,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- OpenQASM 3: affine angle expressions over `input` parameters (`2*theta - pi/4`,
+  `a + b`) and the `negctrl @`, `inv @` and `pow(k) @` modifiers, all lowered to
+  existing ops (#73).
 - License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
 - Noise per gate name and qubits (`NoiseModel::with_gate_error`, Python `gates=` /
   `qubits=` on every `add_*` method), two-qubit Kraus channels

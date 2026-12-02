@@ -8,15 +8,20 @@
 //! `pi`, `tau`, `euler`, `+ - * /` and parentheses.
 //!
 //! On top of that:
-//! - `input float[64] name;` declares parameter `k` (declaration order); an angle that
-//!   uses it must be a constant multiple of one parameter, as `Angle::Param` is;
+//! - `input float[64] name;` declares parameter `k` (declaration order); an angle may
+//!   be an affine form of the parameters (`2*theta - pi/4`, `a + b`), which lowers to
+//!   one gate per term because rotations and phases add;
 //! - `gate name(params) qubits { ... }` definitions are inlined at each call; a body
 //!   may call standard gates and gates defined before it;
 //! - `ctrl @` and `ctrl(n) @` apply to `p`/`phase`/`cp`/`cphase` and `z`/`cz`
 //!   (multi-controlled phase), and to `x` with one control (`cx`).
 //!
-//! Everything else (control flow, classical types, `negctrl`/`inv`/`pow`, other
-//! controlled gates) is rejected with a line and column.
+//! - `negctrl @`, `inv @` and `pow(k) @` (constant integer `k`; negative is an inverse)
+//!   lower to existing ops: X gates around the control, the reversed body with
+//!   angles negated, the body repeated.
+//!
+//! Everything else (control flow, classical types, other controlled gates, non-integer
+//! powers) is rejected with a line and column.
 
 mod export;
 mod lexer;
@@ -281,18 +286,6 @@ c[2] = measure b[0];
 
         let cases = [
             (
-                "input float[64] w;\nqubit q;\nrz(w + 1) q;",
-                3,
-                6,
-                "constant multiple",
-            ),
-            (
-                "input float[64] w;\ninput float[64] v;\nqubit q;\nrz(w - v) q;",
-                4,
-                6,
-                "constant multiple",
-            ),
-            (
                 "input float[64] w;\nqubit q;\nrz(w*w) q;",
                 3,
                 5,
@@ -321,6 +314,128 @@ c[2] = measure b[0];
             assert_eq!((e.line, e.col), (line, col), "{src:?} → {e}");
             assert!(e.message.contains(needle), "{src:?} → {e}");
         }
+    }
+
+    #[test]
+    fn affine_angles_lower_to_one_gate_per_term() {
+        let src = "input float[64] a;\ninput float[64] b;\nqubit[2] q;\n\
+                   rz(2*a - pi/4) q[0];\nrx(a + b - a/2) q[1];\np(1 + 0*a - 1) q[0];\n\
+                   gate g(x) t { ry(x + 1) t; }\ng(-b) q[1];\nry(a - a + 0) q[0];\n";
+        let c = parse(src).unwrap();
+        let param = |index, coeff| Angle::Param { index, coeff };
+        let angles: Vec<Angle> = c.ops().iter().filter_map(Op::angle).collect();
+        assert_eq!(
+            angles,
+            vec![
+                param(0, 2.0),
+                Angle::Value(-PI / 4.0),
+                param(0, 0.5),
+                param(1, 1.0),
+                param(0, 0.0),
+                param(1, -1.0),
+                Angle::Value(1.0),
+                param(0, 0.0),
+            ]
+        );
+        // A purely constant form stays a single op, zero included.
+        let c = parse("qubit q;\nrz(1 - 1) q;").unwrap();
+        assert_eq!(c.ops().len(), 1);
+    }
+
+    #[test]
+    fn inv_reverses_and_inverts() {
+        let c = parse(
+            "qubit[2] q;\ninv @ s q[0];\ninv @ tdg q[0];\ninv @ rz(pi/3) q[1];\n\
+                       gate g a, b { h a; t a; cx a, b; cp(0.5) b, a; }\ninv @ g q[0], q[1];",
+        )
+        .unwrap();
+        let g = |gate, target| Op::Gate { gate, target };
+        assert_eq!(
+            c.ops(),
+            &[
+                g(Gate::Sdg, 0),
+                g(Gate::T, 0),
+                g(Gate::Rz(Angle::Value(-PI / 3.0)), 1),
+                Op::Mcp {
+                    qubits: vec![1, 0],
+                    lambda: Angle::Value(-0.5)
+                },
+                Op::Cx {
+                    control: 0,
+                    target: 1
+                },
+                g(Gate::Tdg, 0),
+                g(Gate::H, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn inv_negates_parameter_coefficients() {
+        let c = parse("input float[64] w;\nqubit q;\ninv @ rx(2*w + 1) q;").unwrap();
+        let angles: Vec<Angle> = c.ops().iter().filter_map(Op::angle).collect();
+        // The sum's terms are reversed and each negated.
+        assert_eq!(
+            angles,
+            vec![
+                Angle::Value(-1.0),
+                Angle::Param {
+                    index: 0,
+                    coeff: -2.0
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn pow_repeats_and_negative_powers_invert() {
+        let c = parse(
+            "qubit[2] q;\npow(3) @ s q[0];\npow(-2) @ t q[1];\npow(0) @ x q[0];\n\
+                       pow(2) @ inv @ pow(-1) @ h q[0];",
+        )
+        .unwrap();
+        let g = |gate, target| Op::Gate { gate, target };
+        let mut want = vec![g(Gate::S, 0); 3];
+        want.extend([g(Gate::Tdg, 1), g(Gate::Tdg, 1)]);
+        want.extend([g(Gate::H, 0), g(Gate::H, 0)]);
+        assert_eq!(c.ops(), &want[..]);
+    }
+
+    #[test]
+    fn negctrl_wraps_negated_controls_in_x() {
+        let c = parse(
+            "qubit[3] q;\nctrl @ negctrl @ p(0.5) q[0], q[1], q[2];\n\
+                       negctrl @ x q[0], q[1];",
+        )
+        .unwrap();
+        let x = |target| Op::Gate {
+            gate: Gate::X,
+            target,
+        };
+        assert_eq!(
+            c.ops(),
+            &[
+                x(1),
+                Op::Mcp {
+                    qubits: vec![0, 1, 2],
+                    lambda: Angle::Value(0.5)
+                },
+                x(1),
+                x(0),
+                Op::Cx {
+                    control: 0,
+                    target: 1
+                },
+                x(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn modifiers_broadcast_over_registers() {
+        let c = parse("qubit[2] a;\nqubit[2] b;\nnegctrl @ z a, b;").unwrap();
+        assert_eq!(c.ops().len(), 6);
+        assert_eq!(parse(&to_qasm3(&c).unwrap()).unwrap(), c);
     }
 
     #[test]
@@ -500,17 +615,32 @@ c[2] = measure b[0];
                 "supported only on",
             ),
             (
-                "qubit[2] q;\nnegctrl @ z q[0], q[1];",
+                "qubit[2] q;\nnegctrl @ h q[0], q[1];",
                 2,
-                1,
-                "`negctrl` is not supported",
+                11,
+                "supported only on",
             ),
             (
-                "qubit[2] q;\nctrl @ inv @ z q[0], q[1];",
+                "qubit[2] q;\nnegctrl(0) @ z q[0], q[1];",
                 2,
-                8,
-                "`inv` is not supported",
+                9,
+                "positive integer",
             ),
+            ("qubit q;\npow(0.5) @ s q;", 2, 5, "constant integer"),
+            (
+                "input float[64] w;\nqubit q;\npow(w) @ s q;",
+                3,
+                5,
+                "constant integer",
+            ),
+            ("qubit q;\npow(2000000) @ s q;", 2, 5, "constant integer"),
+            (
+                "qubit q;\npow(1024) @ pow(1024) @ pow(4) @ s q;",
+                2,
+                29,
+                "net power",
+            ),
+            ("qubit q;\ninv s q;", 2, 5, "expected `@`"),
             (
                 "qubit[2] q;\nctrl(0) @ z q[0], q[1];",
                 2,
