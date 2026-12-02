@@ -4,18 +4,18 @@
 //! Observables cross the boundary as lists of `(label, coefficient)` pairs with
 //! Qiskit label order (rightmost character is qubit 0). Amplitudes, probabilities
 //! and sampled indices come back as one-dimensional NumPy arrays (`complex128`,
-//! `float64`, `int64`).
+//! `float64`, `int64`); density matrices as `(2**n, 2**n)` `complex128` arrays.
 
 use num_complex::Complex64;
-use numpy::{IntoPyArray, PyArray1};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
 use qcore_sim::{
-    Backend, KrausChannel, MpsBackend, MpsOptions, NoiseError, NoiseModel, PauliChannel,
-    QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector, StateVectorBackend,
-    TruncationReport, TwoQubitKrausChannel,
+    Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseError,
+    NoiseModel, PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend,
+    StateVector, StateVectorBackend, TruncationReport, TwoQubitKrausChannel,
 };
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -262,8 +262,8 @@ struct Switches {
     remap: bool,
 }
 
-fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
-    let options = SimOptions {
+fn sim_options(s: Switches) -> SimOptions {
+    SimOptions {
         fuse: s.fuse,
         fuse_two_qubit: s.fuse_two_qubit,
         parallel_min_qubits: if s.parallel {
@@ -278,8 +278,51 @@ fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
         } else {
             usize::MAX
         },
+    }
+}
+
+fn simulate(circuit: &PyCircuit, s: Switches) -> PyResult<StateVector> {
+    StateVector::from_circuit_with(&circuit.inner, sim_options(s)).map_err(value_error)
+}
+
+/// A row-major `dim × dim` matrix as a 2-D NumPy array.
+fn square<'py>(py: Python<'py>, m: &[Complex64]) -> PyResult<Bound<'py, PyArray2<Complex64>>> {
+    // `m` has 4^n entries, so its square root is exact.
+    let dim = 1usize << (m.len().trailing_zeros() / 2);
+    PyArray1::from_slice(py, m).reshape([dim, dim])
+}
+
+/// Density matrix of a bound circuit without measurements (resets are channels), as a
+/// `(2**n, 2**n)` `complex128` array: `rho[r, c]` with qubit 0 = bit 0 of `r` and
+/// `c`. With `noise`, every gate error is applied exactly as a channel (no
+/// trajectories); readout errors do not change ρ. At most 14 qubits (4 GiB).
+#[pyfunction]
+#[pyo3(signature = (circuit, noise = None, fuse = true, fuse_two_qubit = true, parallel = true, simd = true, block_qubits = None, remap = true))]
+// One argument per Python keyword argument; a struct would change the Python API.
+#[allow(clippy::too_many_arguments)]
+fn density_matrix<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    noise: Option<&PyNoiseModel>,
+    fuse: bool,
+    fuse_two_qubit: bool,
+    parallel: bool,
+    simd: bool,
+    block_qubits: Option<usize>,
+    remap: bool,
+) -> PyResult<Bound<'py, PyArray2<Complex64>>> {
+    let s = Switches {
+        fuse,
+        fuse_two_qubit,
+        parallel,
+        simd,
+        block_qubits,
+        remap,
     };
-    StateVector::from_circuit_with(&circuit.inner, options).map_err(value_error)
+    let mut dm =
+        DensityMatrix::from_circuit_with(&circuit.inner, noise.map(|n| &n.inner), sim_options(s))
+            .map_err(value_error)?;
+    square(py, dm.matrix())
 }
 
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
@@ -378,9 +421,16 @@ fn backend_for(
                 None => b,
             })
         }
+        "density_matrix" => {
+            let b = DensityMatrixBackend::default();
+            Box::new(match noise {
+                Some(n) => b.with_noise(n.inner.clone()),
+                None => b,
+            })
+        }
         other => {
             return Err(PyValueError::new_err(format!(
-                "unknown method {other:?}: use \"statevector\", \"stabilizer\" or \"mps\""
+                "unknown method {other:?}: use \"statevector\", \"stabilizer\", \"mps\" or \"density_matrix\""
             )))
         }
     })
@@ -391,8 +441,11 @@ fn backend_for(
 /// `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
 /// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only), `"mps"`
 /// (any circuit, up to 1024 qubits, fast while entanglement stays low; `max_bond` and
-/// `truncation_threshold` set its truncation, see `run_mps`) or `"auto"` (one of the
-/// three chosen from the circuit and the noise, see `run_auto`).
+/// `truncation_threshold` set its truncation, see `run_mps`), `"density_matrix"`
+/// (any circuit, up to 12 qubits; gate errors applied exactly as channels, terminal
+/// measurements sampled once from ρ) or `"auto"` (the stabilizer, the state vector or
+/// MPS, chosen from the circuit and the noise, see `run_auto`; never the density
+/// matrix).
 #[pyfunction]
 #[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
 fn run(
@@ -761,6 +814,12 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 /// qubits work while entanglement stays low. `probabilities` and `statevector` then
 /// need at most 30 qubits, `sample` at most 64, and `truncation()` reports how far
 /// truncation (`max_bond`, `truncation_threshold`, as in `run_mps`) moved the state.
+///
+/// With `method="density_matrix"` (at most 14 qubits) the state is the density matrix
+/// ρ, the exact average over noisy trajectories: gate errors are channels and draw
+/// nothing, `measure` draws an outcome and projects ρ, `reset` is a channel, peeks
+/// show ρ (`expectation` is `Tr(ρO)`), `density_matrix()` returns it, and
+/// `statevector()` raises `ValueError` (a mixed state has no amplitudes).
 #[pyclass(name = "Session", module = "qcore")]
 struct PySession {
     inner: qcore_rt::Session,
@@ -791,9 +850,15 @@ impl PySession {
                 mps_options(max_bond, truncation_threshold),
                 noise,
             ),
+            ("density_matrix", noise) => qcore_rt::Session::with_density_matrix(
+                num_qubits,
+                seed,
+                SimOptions::default(),
+                noise,
+            ),
             (other, _) => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown method {other:?}: use \"statevector\" or \"mps\""
+                    "unknown method {other:?}: use \"statevector\", \"mps\" or \"density_matrix\""
                 )))
             }
         }
@@ -836,10 +901,21 @@ impl PySession {
         Ok(p.into_pyarray(py))
     }
 
-    /// The current amplitudes (qubit 0 = bit 0 of the index).
+    /// The current amplitudes (qubit 0 = bit 0 of the index); `ValueError` on a
+    /// density-matrix session.
     fn statevector<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
         let a = self.inner.amplitudes().map_err(value_error)?;
         Ok(PyArray1::from_slice(py, a))
+    }
+
+    /// The density matrix as a `(2**n, 2**n)` array: ρ on a density-matrix session,
+    /// |ψ⟩⟨ψ| otherwise. At most 14 qubits.
+    fn density_matrix<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyArray2<Complex64>>> {
+        let m = self.inner.density_matrix().map_err(value_error)?;
+        square(py, m)
     }
 
     /// Probability that measuring `qubit` gives 1.
@@ -847,7 +923,7 @@ impl PySession {
         self.inner.probability(qubit).map_err(value_error)
     }
 
-    /// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+    /// Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli(label)`.
     fn expectation(&mut self, terms: Vec<(String, f64)>) -> PyResult<f64> {
         let obs = observable(&terms)?;
         self.inner.expectation(&obs).map_err(value_error)
@@ -877,6 +953,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNoiseModel>()?;
     m.add_class::<PyParam>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
+    m.add_function(wrap_pyfunction!(density_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_mps, m)?)?;
     m.add_function(wrap_pyfunction!(run_auto, m)?)?;

@@ -229,7 +229,7 @@ class BasicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qcore.run(t, 10, method="stabilizer")
         with self.assertRaises(ValueError):
-            qcore.run(bell, 10, method="density_matrix")
+            qcore.run(bell, 10, method="unitary")  # not a method name
         damping = qcore.NoiseModel()
         damping.add_amplitude_damping(0.1)
         with self.assertRaises(ValueError):
@@ -545,6 +545,92 @@ class MpsTests(unittest.TestCase):
             qcore.Session(2, method="stabilizer")
         with self.assertRaises(ValueError):
             qcore.Session(2, max_bond=4)
+
+
+class DensityMatrixTests(unittest.TestCase):
+    BASIS = ["h", "rx", "ry", "rz", "p", "cx", "cz", "swap", "cp"]
+
+    def circuit(self, n, seed):
+        qc = transpile(random_circuit(n, 5, max_operands=2, seed=seed), basis_gates=self.BASIS,
+                       optimization_level=0)
+        return qc, qcore.from_qasm3(qasm3.dumps(qc))
+
+    def test_noiseless_density_matrix_is_the_pure_state(self):
+        _, c = self.circuit(4, 3)
+        psi = qcore.statevector(c)
+        rho = qcore.density_matrix(c)
+        self.assertEqual(rho.shape, (16, 16))
+        self.assertEqual(rho.dtype, np.complex128)
+        self.assertLess(float(np.max(np.abs(rho - np.outer(psi, psi.conj())))), 1e-12)
+
+    def test_noisy_density_matrix_matches_aer(self):
+        from qiskit_aer.noise import NoiseModel, depolarizing_error, kraus_error, thermal_relaxation_error
+
+        qc, c = self.circuit(3, 21)
+        g = 0.2
+        k0 = np.eye(4, dtype=complex)
+        k0[3, 3] = math.sqrt(1 - g)
+        k1 = np.zeros((4, 4), dtype=complex)
+        k1[0, 3] = math.sqrt(g)
+        aer_noise = NoiseModel()
+        aer_noise.add_all_qubit_quantum_error(thermal_relaxation_error(40.0, 25.0, 6.0),
+                                              ["h", "rx", "ry", "rz", "p"])
+        aer_noise.add_all_qubit_quantum_error(depolarizing_error(0.08, 2), ["cz", "swap", "cp"])
+        aer_noise.add_all_qubit_quantum_error(kraus_error([k0, k1]), ["cx"])
+        dm = qc.copy()
+        dm.save_density_matrix()
+        sim = AerSimulator(method="density_matrix", noise_model=aer_noise)
+        want = np.asarray(sim.run(dm).result().data()["density_matrix"])
+
+        noise = qcore.NoiseModel()
+        noise.add_thermal_relaxation(40.0, 25.0, 6.0)
+        noise.add_depolarizing(0.08, num_qubits=2)
+        noise.add_kraus([k0, k1], gates=["cx"])
+        rho = qcore.density_matrix(c, noise=noise)
+        self.assertLess(float(np.max(np.abs(rho - want))), TOLERANCE)
+        session = qcore.Session(3, seed=1, noise=noise, method="density_matrix")
+        session.apply(c)
+        self.assertLess(float(np.max(np.abs(session.density_matrix() - want))), TOLERANCE)
+        labels = [("ZZI", 0.5), ("XYZ", 1.0), ("IIX", -0.3)]
+        op = SparsePauliOp([lab for lab, _ in labels], [w for _, w in labels]).to_matrix()
+        self.assertLess(abs(session.expectation(labels) - float(np.trace(want @ op).real)), TOLERANCE)
+        with self.assertRaises(ValueError):
+            session.statevector()
+
+    def test_counts_follow_rho_and_repeat_per_seed(self):
+        qc, c = self.circuit(3, 5)
+        noise = qcore.NoiseModel()
+        noise.add_depolarizing(0.05)
+        noise.add_readout(0.02, 0.04)
+        probs = np.real(np.diag(qcore.density_matrix(c, noise=noise)))
+        qc.measure_all()
+        c = qcore.from_qasm3(qasm3.dumps(qc))
+        shots = 20_000
+        counts = qcore.run(c, shots, seed=7, noise=noise, method="density_matrix")
+        self.assertEqual(counts, qcore.run(c, shots, seed=7, noise=noise, method="density_matrix"))
+        confusion = np.array([[0.98, 0.02], [0.04, 0.96]])
+        for read in range(8):
+            p = sum(probs[t] * np.prod([confusion[(t >> q) & 1][(read >> q) & 1] for q in range(3)])
+                    for t in range(8))
+            got = counts.get(format(read, "03b"), 0) / shots
+            self.assertLess(abs(got - p), 5 * math.sqrt(p * (1 - p) / shots) + 1e-9, read)
+        est = qcore.estimate(self.circuit(3, 5)[1], [("ZZZ", 1.0)], 4000, seed=2,
+                             method="density_matrix")
+        self.assertIn("value", est)
+
+    def test_limits_and_errors(self):
+        with self.assertRaises(ValueError):
+            qcore.density_matrix(qcore.Circuit(15))
+        big = qcore.Circuit(13, 13)
+        big.measure_all()
+        with self.assertRaises(ValueError):
+            qcore.run(big, 1, method="density_matrix")
+        with self.assertRaises(ValueError):
+            qcore.Session(1, method="density_matrix", max_bond=4)
+        measured = qcore.Circuit(1, 1)
+        measured.measure(0, 0)
+        with self.assertRaises(ValueError):
+            qcore.density_matrix(measured)
 
 
 def stub_signature(node):
