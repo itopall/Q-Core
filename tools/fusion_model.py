@@ -20,9 +20,15 @@ in docs/benchmarks/qubit-remapping-model.md): a logical -> physical qubit map le
 permutation pass move the qubits of the next stretch of kernels below c, so the whole
 stretch runs chunk-wise. Permutations are pure data movement and are costed as passes.
 
+With --permutation it turns pass counts into time (issue #27; results in
+docs/benchmarks/batched-permutation-model.md): two constants fitted on measured runs
+without and with blocking, checked against the measured swap variant, then used to
+predict an in-place batched permutation pass and an out-of-place gather.
+
     .venv-fixtures/bin/python -I tools/fusion_model.py              # three-qubit fusion
     .venv-fixtures/bin/python -I tools/fusion_model.py --blocking   # cache blocking
     .venv-fixtures/bin/python -I tools/fusion_model.py --remap      # qubit remapping
+    .venv-fixtures/bin/python -I tools/fusion_model.py --permutation  # batched permutation
 """
 import argparse
 import sys
@@ -335,16 +341,21 @@ def inorder(kernels, is_local, run):
     return total, run
 
 
-def remap_passes(log, n, c, batched, restore=True):
-    """Memory passes of in-order blocking with greedy qubit remapping.
+def remap_traffic(log, n, c, perm_cost, remap=True, restore=True):
+    """Traffic of in-order blocking with greedy qubit remapping.
 
     When a kernel touches a qubit mapped at or above c, the window starting there is
     the longest stretch of kernels touching at most c distinct qubits. The window is
     either run as plain in-order blocking under the current map, or preceded by a
-    permutation that maps all its qubits below c, so it becomes one run; the cheaper
-    of the two is taken. Evicted qubits are the local ones whose next use is farthest
-    (Belady). With `restore`, the state is permuted back to the identity map at the
-    end. Returns (passes, number of permutations, qubits moved)."""
+    permutation (costed by `perm_cost(k)` for k moved qubits) that maps all its qubits
+    below c, so it becomes one run; the cheaper of the two is taken. Evicted qubits are
+    the local ones whose next use is farthest (Belady). With `restore`, the state is
+    permuted back to the identity map at the end. `remap=False` is plain blocking.
+
+    Returns (kernel passes, local work, permutation sizes, restored): out-of-cache
+    passes of the kernels (a chunked run counts at most one), the summed weights of
+    kernels that ran inside chunks (in-cache work), the number of qubits each
+    permutation moved, and the number of high qubits the final restore moves."""
     phys = list(range(n))  # logical -> physical
     where = list(range(n))  # physical -> logical
 
@@ -357,10 +368,16 @@ def remap_passes(log, n, c, batched, restore=True):
                 return t
         return len(log)
 
-    total, run, perms, moved, i = 0.0, 0.0, 0, 0, 0
+    passes, local, run, sizes, i = 0.0, 0.0, 0.0, [], 0
     while i < len(log):
         if is_local(log[i][1]):
             run += log[i][2]
+            local += log[i][2]
+            i += 1
+            continue
+        if not remap:
+            passes += min(run, 1.0) + log[i][2]
+            run = 0.0
             i += 1
             continue
         window, j = set(), i
@@ -370,26 +387,38 @@ def remap_passes(log, n, c, batched, restore=True):
         need = sorted(q for q in window if phys[q] >= c)
         stay_closed, stay_open = inorder(log[i:j], is_local, run)
         win_mem = sum(m for _, _, m, _ in log[i:j])
-        remap_cost = min(run, 1.0) + permutation_cost(len(need), batched) + min(win_mem, 1.0)
+        remap_cost = min(run, 1.0) + perm_cost(len(need)) + min(win_mem, 1.0)
         if remap_cost < stay_closed + min(stay_open, 1.0):
             victims = sorted((where[p] for p in range(c) if where[p] not in window),
                              key=lambda q: next_use(q, j), reverse=True)[:len(need)]
             for q, v in zip(need, victims):
                 phys[q], phys[v] = phys[v], phys[q]
                 where[phys[q]], where[phys[v]] = q, v
-            total += min(run, 1.0) + permutation_cost(len(need), batched)
+            passes += min(run, 1.0)
             run = win_mem
-            perms += 1
-            moved += len(need)
+            local += win_mem
+            sizes.append(len(need))
         else:
-            total += stay_closed
-            run = stay_open
+            for _, qs, m, _ in log[i:j]:
+                if is_local(qs):
+                    run += m
+                    local += m
+                else:
+                    passes += min(run, 1.0) + m
+                    run = 0.0
         i = j
-    total += min(run, 1.0)
-    if restore:
-        displaced = sum(1 for q in range(n) if phys[q] != q and phys[q] >= c)
-        total += permutation_cost(displaced, batched)
-    return total, perms, moved
+    passes += min(run, 1.0)
+    restored = sum(1 for q in range(n) if phys[q] != q and phys[q] >= c) if restore else 0
+    return passes, local, sizes, restored
+
+
+def remap_passes(log, n, c, batched, restore=True):
+    """Memory passes of in-order blocking with greedy qubit remapping, permutations
+    costed by `permutation_cost` (see `remap_traffic`). Returns (passes, number of
+    permutations, qubits moved), the restore at the end not counted as a permutation."""
+    cost = lambda k: permutation_cost(k, batched)  # noqa: E731
+    passes, _, sizes, restored = remap_traffic(log, n, c, cost, restore=restore)
+    return passes + sum(cost(k) for k in sizes) + cost(restored), len(sizes), sum(sizes)
 
 
 def check_remap():
@@ -434,16 +463,97 @@ def main_remap():
             print(f"| {fam} | {n} | {now:.1f} | " + " | ".join(cells) + f" | {perms16} |")
 
 
+# Wall-clock inputs, all cores, i7-13650HX, chunk c = 16 (ms). Sources:
+#   off: blocking off, chunk sweep (docs/benchmarks/cache-blocking.md, same run as
+#        the c = 16 column there); blocked / swaps: docs/benchmarks/qubit-remapping.md
+#        (one run per pair); swap_ms / pass_ms: tools/pass_costs.py (one swap(top, 3)
+#        and one h(top) pass, blocking off).
+MEASURED = {
+    ("random-d20", 22): {"off": 612.0, "blocked": 466.3, "swaps": 352.8},
+    ("random-d20", 24): {"off": 1896.8, "blocked": 1652.5, "swaps": 1238.3},
+    ("qft", 22): {"off": 370.7, "blocked": 243.6, "swaps": 188.3},
+    ("qft", 24): {"off": 2012.1, "blocked": 1286.7, "swaps": 977.5},
+}
+# Per-pass costs (ms), tools/pass_costs.py: one swap(top, 3); one h(top) pass with
+# blocking off on all cores and on one thread; one h(0) pass inside chunks (in cache).
+PASS_MS = {22: {"swap": 2.23, "pass": 2.52, "pass_1t": 4.32, "chunk": 1.02},
+           24: {"swap": 10.67, "pass": 12.00, "pass_1t": 17.46, "chunk": 3.52}}
+# Permutation designs, cost of one permutation in ms (k = qubits moved):
+#   swaps    : today, one swap kernel per moved qubit;
+#   in-place : one parallel pass over the state (needs `unsafe`: scattered pairs);
+#   safe     : in place without `unsafe`, parallel only across groups of 2^k chunks,
+#              of which there are 2^(n-c-k), often fewer than threads: bounded here
+#              by one single-threaded pass;
+#   gather   : out of place into a second state-sized buffer: read source,
+#              read-for-ownership and write target, about 1.5 passes, 2x memory.
+DESIGNS = [
+    ("swaps", lambda ms, k: k * ms["swap"]),
+    ("in-place", lambda ms, k: ms["pass"]),
+    ("safe in-place", lambda ms, k: ms["pass_1t"]),
+    ("gather", lambda ms, k: 1.5 * ms["pass"]),
+]
+
+
+def main_permutation():
+    """Calibrated time model: T = alpha * kernel passes + beta * in-cache work +
+    permutation time, with alpha, beta either fitted (alpha from the unblocked run,
+    beta from the blocked one) or taken directly from tools/pass_costs.py. The
+    measured swap variant checks both before they predict the other designs.
+
+    The swaps cell compares with the measured swap time; every other design cell
+    compares with the same model's swap prediction, so the two constant sets' errors
+    largely cancel in that ratio."""
+    check_remap()
+    c = 16
+    swaps_rule = lambda k: 0.5 * k  # noqa: E731  (the rule the implementation uses)
+    batched_rule = lambda k: permutation_cost(k, batched=True)  # noqa: E731
+    head = " | ".join(name for name, _ in DESIGNS)
+    print(f"| circuit | n | constants | alpha / beta (ms) | off / blocked predicted | {head} |")
+    print("|" + "---|" * (5 + len(DESIGNS)))
+    for fam, build in FAMILIES:
+        for n in (22, 24):
+            m = MEASURED[(fam, n)]
+            ms = PASS_MS[n]
+            ops = ops_of(transpile(build(n), basis_gates=BASIS, optimization_level=0))
+            log = run2(ops, n).log
+            now = sum(w for _, _, w, _ in log)
+            p_blk, l_blk, _, _ = remap_traffic(log, n, c, swaps_rule, remap=False)
+            fit_alpha = m["off"] / now
+            fit_beta = (m["blocked"] - fit_alpha * p_blk) / l_blk
+            for label, alpha, beta in [("fitted", fit_alpha, fit_beta),
+                                       ("direct", ms["pass"], ms["chunk"])]:
+                cells, swaps_t = [], None
+                for name, perm_ms in DESIGNS:
+                    rule = swaps_rule if name == "swaps" else batched_rule
+                    p, l, sizes, restored = remap_traffic(log, n, c, rule)
+                    perms = sizes + ([restored] if restored else [])
+                    t = alpha * p + beta * l + sum(perm_ms(ms, k) for k in perms)
+                    if swaps_t is None:
+                        swaps_t = t
+                        cells.append(f"{t:.0f} ({(t / m['swaps'] - 1) * 100:+.0f} % vs measured)")
+                    else:
+                        cells.append(f"{t:.0f} ({(t / swaps_t - 1) * 100:+.0f} %)")
+                off = alpha * now
+                blk = alpha * p_blk + beta * l_blk
+                print(f"| {fam} | {n} | {label} | {alpha:.2f} / {beta:.2f} "
+                      f"| {off:.0f} / {blk:.0f} (measured {m['off']:.0f} / {m['blocked']:.0f}) | "
+                      + " | ".join(cells) + " |")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Fusion and cache-blocking cost models.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--blocking", action="store_true", help="model cache blocking")
     mode.add_argument("--remap", action="store_true", help="model qubit remapping")
+    mode.add_argument("--permutation", action="store_true",
+                      help="calibrated time model of batched permutations")
     args = parser.parse_args()
     if args.blocking:
         return main_blocking()
     if args.remap:
         return main_remap()
+    if args.permutation:
+        return main_permutation()
     print("| circuit | n | model | kernels | memory (passes) | arith (cmul/amp) |")
     print("|---|---|---|---|---|---|")
     for fam, build in FAMILIES:

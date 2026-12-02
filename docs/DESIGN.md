@@ -87,10 +87,12 @@ only for memory-bound runs and a loss elsewhere
 (`docs/benchmarks/three-qubit-fusion-model.md`); cache blocking only covers
 kernels on qubits below the chunk size; qubit remapping extends it with one swap
 pass per moved qubit (−21 to −29 % at 22–26 qubits on all cores,
-`docs/benchmarks/qubit-remapping.md`) — a batched permutation pass would roughly
-double the pass reduction (`docs/benchmarks/qubit-remapping-model.md`) but needs
-`unsafe` beyond the AVX2 calls or a state-sized scratch buffer, so it waits for a
-decision; the remapping threshold and chunk size are tuned on one CPU; SIMD relies on compiler
+`docs/benchmarks/qubit-remapping.md`). A swap pass measures about 0.9 of a full
+pass, so batching each remap's swaps into one permutation pass is modelled at a
+further −15 to −41 % without `unsafe` or extra memory (parallel across chunk groups),
+−24 to −48 % fully parallel with `unsafe`; the safe design is recommended first, an
+out-of-place gather is rejected for doubling memory
+(`docs/benchmarks/batched-permutation-model.md`); the remapping threshold and chunk size are tuned on one CPU; SIMD relies on compiler
 vectorisation of the AVX2 build (no hand-written intrinsics, no AVX-512, no FMA by
 design); timings in `docs/benchmarks/`.
 
