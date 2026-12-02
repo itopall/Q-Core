@@ -326,3 +326,76 @@ pub(crate) fn apply_2q_diag(amps: &mut [C], diag: [C; 4], q0: usize, q1: usize, 
         }
     });
 }
+
+/// Smallest block (2^this amplitudes) [`apply_bit_exchange`] cuts the state into, so
+/// tiny exchanged low bits do not turn into millions of tiny groups.
+pub(crate) const MIN_EXCHANGE_BLOCK_BITS: usize = 12;
+
+/// Exchanges index bit `h` with index bit `l` for every `(h, l)` in `pairs` at once:
+/// one pass that moves each amplitude whose index changes. Amplitudes move exactly,
+/// so this equals the same exchanges done as separate swap kernels, bit for bit.
+///
+/// Every low bit must lie below every high bit, and all bits must be distinct. The
+/// state is cut into blocks of 2^b amplitudes with `b` above every low bit and at most
+/// the lowest high bit; blocks whose indices differ only in the high bits form a group
+/// of 2^k blocks that exchanges amplitudes only among itself. Groups go to threads
+/// when `parallel`, so no thread needs scattered access to the state.
+pub(crate) fn apply_bit_exchange(amps: &mut [C], pairs: &[(usize, usize)], parallel: bool) {
+    let k = pairs.len();
+    if k == 0 {
+        return;
+    }
+    let low: Vec<usize> = pairs.iter().map(|&(_, l)| l).collect();
+    let l_max = low.iter().copied().max().unwrap_or(0);
+    let h_min = pairs.iter().map(|&(h, _)| h).min().unwrap_or(0);
+    debug_assert!(l_max < h_min, "every low bit must lie below every high bit");
+    let b = (l_max + 1).max(MIN_EXCHANGE_BLOCK_BITS).min(h_min);
+    // Bit i of `a` placed at position `pos[i]`.
+    let spread = |a: usize, pos: &[usize]| {
+        pos.iter()
+            .enumerate()
+            .fold(0usize, |m, (i, &p)| m | ((a >> i & 1) << p))
+    };
+    let high_in_block_index: Vec<usize> = pairs.iter().map(|&(h, _)| h - b).collect();
+    let high_mask = spread(usize::MAX, &high_in_block_index);
+    let low_mask = spread(usize::MAX, &low);
+    let low_pattern: Vec<usize> = (0..1usize << k).map(|a| spread(a, &low)).collect();
+
+    let mut blocks: Vec<Option<&mut [C]>> = amps.chunks_mut(1usize << b).map(Some).collect();
+    let mut groups: Vec<Vec<&mut [C]>> = Vec::with_capacity(blocks.len() >> k);
+    for key in (0..blocks.len()).filter(|key| key & high_mask == 0) {
+        groups.push(
+            (0..1usize << k)
+                .map(|a| {
+                    blocks[key | spread(a, &high_in_block_index)]
+                        .take()
+                        .expect("every block belongs to exactly one group")
+                })
+                .collect(),
+        );
+    }
+    // Block `a` of a group holds the amplitudes whose high bits read `a`. The amplitude
+    // at offset `pos` of block `a` belongs in block `t` (the low bits of `pos`) at
+    // offset `pos` with its low bits replaced by `a`; each pair is swapped once, from
+    // the side with the smaller block number.
+    let exchange = |group: &mut Vec<&mut [C]>| {
+        for a in 0..group.len() {
+            let (head, tail) = group.split_at_mut(a + 1);
+            for (pos, x) in head[a].iter_mut().enumerate() {
+                let t = low
+                    .iter()
+                    .enumerate()
+                    .fold(0usize, |m, (i, &l)| m | ((pos >> l & 1) << i));
+                if t > a {
+                    let target = (pos & !low_mask) | low_pattern[a];
+                    std::mem::swap(x, &mut tail[t - a - 1][target]);
+                }
+            }
+        }
+    };
+    if parallel {
+        groups.par_iter_mut().for_each(exchange);
+    } else {
+        groups.iter_mut().for_each(exchange);
+    }
+}

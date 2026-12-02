@@ -10,11 +10,12 @@
 //! to applying the kernels one by one.
 //!
 //! Qubit remapping ([`apply_remapped`]) extends this to kernels on high qubits: a
-//! logical → physical qubit map lets swap passes move the qubits of the next stretch of
-//! kernels below `c`, so the whole stretch runs chunk-wise. Swaps move amplitudes
-//! exactly and every kernel does the same arithmetic per amplitude under any map, so
-//! once the identity map is restored the state is bitwise the one plain execution
-//! gives. Cost model and measurements: `docs/benchmarks/qubit-remapping-model.md`.
+//! logical → physical qubit map lets one permutation pass move the qubits of the next
+//! stretch of kernels below `c`, so the whole stretch runs chunk-wise. Permutations move
+//! amplitudes exactly and every kernel does the same arithmetic per amplitude under any
+//! map, so once the identity map is restored the state is bitwise the one plain
+//! execution gives. Cost models and measurements: `docs/benchmarks/qubit-remapping*.md`
+//! and `docs/benchmarks/batched-permutation-model.md`.
 
 use crate::gates::{self, Mat2};
 use crate::kernels::{self, Exec, Mat4};
@@ -238,15 +239,115 @@ impl QubitMap {
         bits(mask).all(|q| self.phys[q] < c)
     }
 
-    /// Swaps the physical positions of logical qubits `a` and `b`, moving the
-    /// amplitudes with a swap kernel.
-    fn swap(&mut self, a: Qubit, b: Qubit, ex: &mut Executor) {
+    /// Swaps the physical positions of logical qubits `a` and `b` in the map only.
+    fn relabel(&mut self, a: Qubit, b: Qubit) {
         let (pa, pb) = (self.phys[a], self.phys[b]);
-        ex.push(Kernel::Swap { a: pa, b: pb });
         self.phys.swap(a, b);
         self.logical[pa] = b;
         self.logical[pb] = a;
     }
+
+    /// Swaps the physical positions of logical qubits `a` and `b`, moving the
+    /// amplitudes with a swap kernel (queued in the run when both are local).
+    fn swap(&mut self, a: Qubit, b: Qubit, ex: &mut Executor) {
+        let (pa, pb) = (self.phys[a], self.phys[b]);
+        ex.push(Kernel::Swap { a: pa, b: pb });
+        self.relabel(a, b);
+    }
+
+    /// Exchanges the physical positions of each `(high, low)` pair of logical qubits
+    /// (`high` mapped at or above `c`, `low` below it) in one permutation pass.
+    ///
+    /// The `low` qubits are first moved to the physical positions just below
+    /// `MIN_EXCHANGE_BLOCK_BITS` (2^12-amplitude blocks) with local swaps, which join
+    /// the current chunked run and cost no extra pass. Small blocks split the pass into
+    /// many independent groups for the threads; low positions at the top of the block
+    /// keep each group's writes in contiguous runs. Measured at 24 qubits: exchanged
+    /// positions at the top of a 2^16 chunk left threads idle (QFT at 26 qubits ran
+    /// slower than plain swaps), and positions 0..k scattered every write.
+    ///
+    /// At most [`MAX_EXCHANGE_PAIRS`] pairs go into one pass; more are split over
+    /// several. Returns the number of passes.
+    fn exchange(&mut self, pairs: &[(Qubit, Qubit)], ex: &mut Executor) -> usize {
+        for batch in pairs.chunks(MAX_EXCHANGE_PAIRS) {
+            let k = batch.len();
+            let top = kernels::MIN_EXCHANGE_BLOCK_BITS.min(ex.c).max(k);
+            for (i, &(_, low)) in batch.iter().enumerate() {
+                let slot = top - k + i;
+                if self.phys[low] != slot {
+                    let occupant = self.logical[slot];
+                    self.swap(low, occupant, ex);
+                }
+            }
+            let physical: Vec<(usize, usize)> = batch
+                .iter()
+                .map(|&(h, l)| (self.phys[h], self.phys[l]))
+                .collect();
+            debug_assert!(physical.iter().all(|&(h, l)| h >= ex.c && l < ex.c));
+            ex.flush();
+            kernels::apply_bit_exchange(ex.amps, &physical, ex.outer.parallel);
+            for &(h, l) in batch {
+                self.relabel(h, l);
+            }
+        }
+        pairs.len().div_ceil(MAX_EXCHANGE_PAIRS)
+    }
+
+    /// Returns to the identity map. One permutation pass first exchanges every high
+    /// position holding a low qubit with a low position holding a high one, preferring
+    /// the position the high qubit belongs in; any qubits still misplaced (within the
+    /// low or within the high positions) are then swapped one by one. Returns the
+    /// number of permutation and swap passes outside the chunked runs.
+    fn restore(&mut self, ex: &mut Executor) -> usize {
+        let c = ex.c;
+        let n = self.phys.len();
+        let mut passes = 0;
+        // High positions holding low qubits, and low positions holding high qubits.
+        let wrong_high: Vec<usize> = (c..n).filter(|&p| self.logical[p] < c).collect();
+        let mut wrong_low: Vec<usize> = (0..c).filter(|&p| self.logical[p] >= c).collect();
+        let mut pairs = Vec::with_capacity(wrong_high.len());
+        let mut unmatched = Vec::new();
+        for &p in &wrong_high {
+            // The high qubit that belongs at `p` sits low: bring it straight home.
+            match wrong_low.iter().position(|&l| self.logical[l] == p) {
+                Some(i) => pairs.push((self.logical[wrong_low.swap_remove(i)], self.logical[p])),
+                None => unmatched.push(p),
+            }
+        }
+        debug_assert_eq!(unmatched.len(), wrong_low.len());
+        for (&p, &l) in unmatched.iter().zip(&wrong_low) {
+            pairs.push((self.logical[l], self.logical[p]));
+        }
+        // `pairs` holds (high logical sitting low, low logical sitting high); the
+        // exchange wants (qubit mapped high, qubit mapped low).
+        let pairs: Vec<(Qubit, Qubit)> = pairs.into_iter().map(|(h, l)| (l, h)).collect();
+        passes += self.exchange(&pairs, ex);
+        for p in 0..n {
+            if self.phys[p] != p {
+                if p >= c {
+                    passes += 1;
+                }
+                let other = self.logical[p];
+                self.swap(p, other, ex);
+            }
+        }
+        passes
+    }
+}
+
+/// Most qubit pairs one permutation pass exchanges. Measured at 24 qubits on 20 threads
+/// (one full kernel pass = 11.8 ms): 1–7 pairs cost 6.0–14.7 ms, close to the share of
+/// amplitudes moved (1 − 2^−k passes), but 8, 9 and 10 pairs cost 21.9, 41.4 and
+/// 74.0 ms as each group's 2^k blocks outgrow the caches; two passes are cheaper then.
+const MAX_EXCHANGE_PAIRS: usize = 7;
+
+/// Expected passes to exchange `k` qubit pairs: 1 − 2^−k per pass of at most
+/// [`MAX_EXCHANGE_PAIRS`] pairs (the share of amplitudes each pass moves).
+fn exchange_passes(k: usize) -> f64 {
+    let full = k / MAX_EXCHANGE_PAIRS;
+    let rest = k % MAX_EXCHANGE_PAIRS;
+    let pass = |k: usize| 1.0 - 0.5f64.powi(k as i32);
+    full as f64 * pass(MAX_EXCHANGE_PAIRS) + if rest > 0 { pass(rest) } else { 0.0 }
 }
 
 /// Indices of the set bits of `mask`, lowest first.
@@ -260,10 +361,13 @@ fn bits(mask: usize) -> impl Iterator<Item = usize> {
 ///
 /// At each kernel that touches a qubit mapped at or above `c`, the window starting
 /// there is the longest stretch of kernels touching at most `c` distinct qubits. If
-/// swapping the window's high qubits below `c` (0.5 passes per swap) and running the
-/// window as one chunked run costs fewer passes than plain blocking of the window, the
-/// swaps happen; the evicted local qubits are those used again last (Belady). This is
-/// the rule `tools/fusion_model.py --remap` models. Returns the number of swaps.
+/// moving the window's k high qubits below `c` in one permutation pass (costed
+/// 1 − 2^−k passes, the share of amplitudes it moves) and running the window as one
+/// chunked run costs fewer passes than plain blocking of the window, the permutation
+/// happens; the evicted local qubits are those used again last (Belady), the lowest
+/// positions first among equals, which gives the permutation more independent groups.
+/// This is the rule `tools/fusion_model.py --remap` models with batched permutations.
+/// Returns the number of permutation and swap passes outside the chunked runs.
 pub(crate) fn apply_remapped(
     amps: &mut [Complex64],
     kernels: &[Kernel],
@@ -285,7 +389,7 @@ pub(crate) fn apply_remapped(
             .unwrap_or(usize::MAX)
     };
     let mut map = QubitMap::identity(n);
-    let mut swaps = 0;
+    let mut passes = 0;
     let mut ex = Executor {
         amps,
         c,
@@ -323,19 +427,18 @@ pub(crate) fn apply_remapped(
         }
         stay += run.min(1.0);
         let window_passes: f64 = kernels[i..j].iter().map(Kernel::passes).sum();
-        let remap = ex.run_passes.min(1.0) + 0.5 * need.len() as f64 + window_passes.min(1.0);
+        let permutation = exchange_passes(need.len());
+        let remap = ex.run_passes.min(1.0) + permutation + window_passes.min(1.0);
         if remap < stay {
             let mut victims: Vec<Qubit> = (0..c)
                 .map(|p| map.logical[p])
                 .filter(|&q| window >> q & 1 == 0)
                 .collect();
-            victims.sort_by_key(|&q| (std::cmp::Reverse(next_use(q, j)), q));
+            victims.sort_by_key(|&q| (std::cmp::Reverse(next_use(q, j)), map.phys[q]));
             // The window holds at most `c` qubits, so enough local ones are outside it.
             debug_assert!(victims.len() >= need.len());
-            for (&q, &v) in need.iter().zip(&victims) {
-                map.swap(q, v, &mut ex);
-                swaps += 1;
-            }
+            let pairs: Vec<(Qubit, Qubit)> = need.iter().copied().zip(victims).collect();
+            passes += map.exchange(&pairs, &mut ex);
             // The window is now local; the loop queues it as one run.
             continue;
         }
@@ -344,15 +447,9 @@ pub(crate) fn apply_remapped(
         }
         i = j;
     }
-    for p in 0..n {
-        if map.phys[p] != p {
-            let other = map.logical[p];
-            map.swap(p, other, &mut ex);
-            swaps += 1;
-        }
-    }
+    passes += map.restore(&mut ex);
     ex.flush();
-    swaps
+    passes
 }
 
 #[cfg(test)]
@@ -439,10 +536,68 @@ mod tests {
         for c in [2, 3, 4, 8] {
             for parallel in [false, true] {
                 let mut got = start_state(n);
-                let swaps = apply_remapped(&mut got, &ks, c, Exec::new(parallel, true));
-                assert!(swaps > 0, "c = {c}: the test must exercise remapping");
+                let passes = apply_remapped(&mut got, &ks, c, Exec::new(parallel, true));
+                assert!(passes > 0, "c = {c}: the test must exercise remapping");
                 assert_eq!(got, want, "c = {c}, parallel = {parallel}");
             }
+        }
+    }
+
+    #[test]
+    fn bit_exchange_equals_the_same_swaps_one_by_one() {
+        let n = 15;
+        // Low bits below, at and above the minimum block size (2^12), one to five pairs.
+        let cases: &[&[(usize, usize)]] = &[
+            &[(14, 0)],
+            &[(13, 3), (14, 5)],
+            &[(12, 0), (13, 1), (14, 2)],
+            &[(13, 11), (14, 12)],
+            &[(10, 0), (11, 4), (12, 9), (13, 2), (14, 7)],
+            &[(14, 13)],
+        ];
+        for &pairs in cases {
+            let mut want = start_state(n);
+            for &(h, l) in pairs {
+                Kernel::Swap { a: h, b: l }.apply(&mut want, Exec::new(false, false));
+            }
+            for parallel in [false, true] {
+                let mut got = start_state(n);
+                kernels::apply_bit_exchange(&mut got, pairs, parallel);
+                assert_eq!(got, want, "{pairs:?}, parallel = {parallel}");
+            }
+        }
+    }
+
+    #[test]
+    fn remapping_splits_large_exchanges_and_stays_bitwise_identical() {
+        // A long stretch on all eight high qubits of a 16-qubit register with c = 8
+        // needs eight pairs at once, more than one pass takes.
+        let n = 16;
+        let mut ks = Vec::new();
+        for round in 0..4u64 {
+            for q in 8..16 {
+                ks.push(Kernel::Mat4 {
+                    q0: q,
+                    q1: 8 + (q + 1) % 8,
+                    m: dense4(round * 16 + q as u64),
+                });
+            }
+            for q in 0..8 {
+                ks.push(Kernel::Mat2 {
+                    q,
+                    m: [[ONE, ZERO], [ZERO, Complex64::new(0.0, 1.0)]],
+                });
+            }
+        }
+        let mut want = start_state(n);
+        ks.iter()
+            .for_each(|k| k.apply(&mut want, Exec::new(false, false)));
+        assert_eq!(exchange_passes(8), exchange_passes(7) + exchange_passes(1));
+        for parallel in [false, true] {
+            let mut got = start_state(n);
+            let passes = apply_remapped(&mut got, &ks, 8, Exec::new(parallel, true));
+            assert!(passes >= 2, "the test must exercise a split exchange");
+            assert_eq!(got, want, "parallel = {parallel}");
         }
     }
 }

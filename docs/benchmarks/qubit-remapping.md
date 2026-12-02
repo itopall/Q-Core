@@ -1,5 +1,8 @@
 # Qubit remapping: measurements
 
+> Superseded in part by `batched-permutation.md` (#29): the swap kernels described
+> here were replaced by one batched permutation pass per remap boundary.
+
 Issue #25, following the model in `qubit-remapping-model.md` (#23). Remapping is on
 by default from 22 qubits (`SimOptions::remap_min_qubits`), on the parallel path only.
 
