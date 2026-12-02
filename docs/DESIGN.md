@@ -95,6 +95,25 @@ First consumer: **algorithms**, because their results are mathematically checkab
     emits for Q-Core's gate set (`qcore-qasm`). Registers are flattened in
     declaration order; anything outside the subset fails with a line and column
     rather than being approximated. Global phase is not carried.
+    - `input float[64] name;` declares parameter `k` in declaration order (Qiskit
+      declares `circuit.parameters` in its sorted order, so values bind in that
+      order). An angle that uses a parameter must be a constant multiple of one
+      parameter, which is all `Angle::Param` holds; `theta + 1` is rejected. The
+      exporter declares `p0 … p{n-1}`, unused indices included, and writes
+      `coeff*pk`.
+    - `gate` definitions are inlined at every call. A body sees its own parameters
+      and qubits, the constants and the gates defined before it (no recursion). Its
+      statements are checked when it is called; an invalid op it produces is
+      reported at the outermost call.
+    - `ctrl @` / `ctrl(n) @` apply where Q-Core has the op: `p`, `phase`, `cp`,
+      `cphase`, `z` and `cz` become a multi-controlled phase (`ctrl @ z` stays
+      `cz`), `x` with one control becomes `cx`. Other gates, custom gates and
+      `negctrl` / `inv` / `pow` are rejected. `Op::Mcp` on three or more qubits
+      exports as `ctrl(n) @ p(λ)`, so every Q-Core circuit is exportable.
+    - Qiskit 2.6 neither writes nor reads `ctrl @` modifiers (its exporter
+      decomposes `MCPhaseGate` into gates outside the subset). The Grover fixtures in
+      `fixtures/aer/m3_qasm_constructs.json` are therefore Qiskit's text with
+      `mcphase(λ)` calls rewritten to `ctrl(n) @ p(λ)`, checked against Aer.
 11. **Noise is simulated with quantum trajectories on the state vector**
     (`qcore_sim::noise`):
     - A `NoiseModel` holds one channel after every one-qubit gate (Pauli, or a Kraus
@@ -129,7 +148,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) | Done — #1, PR #2 |
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
-| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
+| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45 |
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
@@ -145,9 +164,10 @@ population of 0, `Session` has no noise yet, and errors cannot be set per qubit 
 per gate name;
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns plain lists (no NumPy arrays) and has no type stubs; the QASM
-subset has no parameters (`input`), custom `gate` definitions or `ctrl @`
-modifiers, so multi-controlled phases on 3+ qubits (e.g. Grover's MCZ) cannot be
-exported; fusion stops at two-qubit blocks on purpose — a cost model showed
+subset has no affine parameter expressions (`theta + 1`), no `negctrl`/`inv`/`pow`
+and no controlled forms of other gates (e.g. `ccx`), and Qiskit's own exporter
+still writes multi-controlled phases as definitions outside the subset (transpile
+them away, or keep `mcphase` and rewrite it as the fixtures do); fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
 only for memory-bound runs and a loss elsewhere
 (`docs/benchmarks/three-qubit-fusion-model.md`); cache blocking only covers

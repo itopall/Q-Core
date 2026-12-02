@@ -9,7 +9,7 @@ pub(crate) enum Tok {
     Str(String),
     /// Physical qubit `$n`.
     Physical(usize),
-    /// One of `; , ( ) [ ] { } -> = + - * /`.
+    /// One of `; , ( ) [ ] { } -> = + - * / @`.
     Sym(&'static str),
     Eof,
 }
@@ -22,7 +22,7 @@ pub(crate) struct Token {
 }
 
 const SYMBOLS: &[&str] = &[
-    "->", ";", ",", "(", ")", "[", "]", "{", "}", "=", "+", "-", "*", "/",
+    "->", ";", ",", "(", ")", "[", "]", "{", "}", "=", "+", "-", "*", "/", "@",
 ];
 
 pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
@@ -218,7 +218,7 @@ mod tests {
                 Tok::Eof
             ]
         );
-        let e = lex("x q;\n  @").unwrap_err();
+        let e = lex("x q;\n  #").unwrap_err();
         assert_eq!((e.line, e.col), (2, 3));
         assert!(lex("/* open").is_err());
         assert!(lex("\"open").is_err());

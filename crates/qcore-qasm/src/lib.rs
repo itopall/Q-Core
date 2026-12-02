@@ -4,10 +4,19 @@
 //! `OPENQASM 3[.x];`, `include "stdgates.inc";`, `qubit`/`bit` and `qreg`/`creg`
 //! declarations (laid out in declaration order) or physical qubits `$k`, the gates
 //! `id x y z h s sdg t tdg rx ry rz p cx cz swap cp`, both `measure` forms,
-//! `reset`, `barrier`, and register broadcast. Angles are constant expressions
-//! over numbers, `pi`, `tau`, `euler`, `+ - * /` and parentheses. Everything
-//! else (custom gates, control flow, parameters, modifiers) is rejected with a
-//! line and column.
+//! `reset`, `barrier`, and register broadcast. Angles are expressions over numbers,
+//! `pi`, `tau`, `euler`, `+ - * /` and parentheses.
+//!
+//! On top of that:
+//! - `input float[64] name;` declares parameter `k` (declaration order); an angle that
+//!   uses it must be a constant multiple of one parameter, as `Angle::Param` is;
+//! - `gate name(params) qubits { ... }` definitions are inlined at each call; a body
+//!   may call standard gates and gates defined before it;
+//! - `ctrl @` and `ctrl(n) @` apply to `p`/`phase`/`cp`/`cphase` and `z`/`cz`
+//!   (multi-controlled phase), and to `x` with one control (`cx`).
+//!
+//! Everything else (control flow, classical types, `negctrl`/`inv`/`pow`, other
+//! controlled gates) is rejected with a line and column.
 
 mod export;
 mod lexer;
@@ -52,14 +61,6 @@ impl std::error::Error for ParseError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportError {
     pub message: String,
-}
-
-impl ExportError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
 }
 
 impl fmt::Display for ExportError {
@@ -178,20 +179,11 @@ c[2] = measure b[0];
             ),
             ("qubit[1] q;\nsx q[0];", 2, "unknown gate"),
             (
-                "qubit[1] q;\ngate g a { x a; }",
-                2,
-                "`gate` is not supported",
-            ),
-            (
-                "qubit[1] q;\ninput float[64] t;",
-                2,
-                "`input` is not supported",
-            ),
-            (
                 "qubit[1] q;\nrz(theta) q[0];",
                 2,
-                "unknown constant `theta`",
+                "unknown parameter or constant `theta`",
             ),
+            ("qubit[1] q;\nif (c) x q[0];", 2, "`if` is not supported"),
             ("qubit[1] q;\nx q[1];", 2, "out of range"),
             ("qubit[1] q;\nx r[0];", 2, "undeclared register"),
             ("qubit[1] q;\nrz(1/0) q[0];", 2, "division by zero"),
@@ -230,13 +222,333 @@ c[2] = measure b[0];
         let text = to_qasm3(&c).unwrap();
         assert_eq!(parse(&text).unwrap(), c);
 
-        let mut big = Circuit::new(3, 0);
-        big.mcz(&[0, 1, 2]).unwrap();
-        assert!(to_qasm3(&big).unwrap_err().message.contains("3 qubits"));
+        let mut big = Circuit::new(4, 0);
+        big.mcz(&[2, 0, 3])
+            .unwrap()
+            .mcp(-0.25, &[0, 1, 2, 3])
+            .unwrap();
+        let text = to_qasm3(&big).unwrap();
+        assert!(
+            text.contains("ctrl(2) @ p(3.141592653589793) q[2], q[0], q[3];"),
+            "{text}"
+        );
+        assert!(text.contains("ctrl(3) @ p(-0.25) q[0], q[1], q[2], q[3];"));
+        assert_eq!(parse(&text).unwrap(), big);
+    }
 
-        let mut unbound = Circuit::new(1, 0);
-        unbound.rz(Angle::param(0), 0).unwrap();
-        assert!(to_qasm3(&unbound).unwrap_err().message.contains("unbound"));
+    #[test]
+    fn unbound_circuits_export_input_declarations() {
+        let mut c = Circuit::new(2, 0);
+        c.rz(Angle::param(2), 0)
+            .unwrap()
+            .rx(Angle::param(0).scaled(-0.5), 1)
+            .unwrap()
+            .cp(Angle::param(2).scaled(3.0), 0, 1)
+            .unwrap();
+        c.mcp(Angle::param(0).scaled(1e-300), &[0, 1]).unwrap();
+        let text = to_qasm3(&c).unwrap();
+        // Unused index 1 is declared too, so indices survive the round trip.
+        assert!(text.contains(
+            "input float[64] p0;\ninput float[64] p1;\ninput float[64] p2;\nqubit[2] q;\n"
+        ));
+        assert!(text.contains("rz(p2) q[0];\nrx(-0.5*p0) q[1];\ncp(3.0*p2) q[0], q[1];"));
+        let back = parse(&text).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(back.num_params(), 3);
+    }
+
+    #[test]
+    fn inputs_become_parameters_in_declaration_order() {
+        let src = "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] theta;\n\
+                   input float[64] _v_0_;\ninput float γ;\nqubit[2] q;\n\
+                   rz(γ) q[0];\nrx(2*theta) q[1];\ncp(-theta/2) q[0], q[1];\n\
+                   p((-0.5)*_v_0_) q[1];\nry(theta*3 - theta + 0) q[0];\nrz(pi/2) q[1];\n";
+        let c = parse(src).unwrap();
+        let angles: Vec<Angle> = c.ops().iter().filter_map(Op::angle).collect();
+        let param = |index, coeff| Angle::Param { index, coeff };
+        assert_eq!(
+            angles,
+            vec![
+                param(2, 1.0),
+                param(0, 2.0),
+                param(0, -0.5),
+                param(1, -0.5),
+                param(0, 2.0),
+                Angle::Value(PI / 2.0),
+            ]
+        );
+        assert_eq!(c.num_params(), 3);
+
+        let cases = [
+            (
+                "input float[64] w;\nqubit q;\nrz(w + 1) q;",
+                3,
+                6,
+                "constant multiple",
+            ),
+            (
+                "input float[64] w;\ninput float[64] v;\nqubit q;\nrz(w - v) q;",
+                4,
+                6,
+                "constant multiple",
+            ),
+            (
+                "input float[64] w;\nqubit q;\nrz(w*w) q;",
+                3,
+                5,
+                "constant multiple",
+            ),
+            (
+                "input float[64] w;\nqubit q;\nrz(1/w) q;",
+                3,
+                5,
+                "constant multiple",
+            ),
+            ("input int[64] w;", 1, 7, "only `input float[64]`"),
+            ("input float[32] w;", 1, 7, "only `input float[64]`"),
+            (
+                "input float[64] w;\ninput float[64] w;",
+                2,
+                17,
+                "already declared",
+            ),
+            ("input float[64] pi;", 1, 17, "already declared"),
+            ("input float[64] t;", 1, 17, "already declared"),
+            ("qubit[1] q;\ninput float[64] q;", 2, 17, "already declared"),
+        ];
+        for (src, line, col, needle) in cases {
+            let e = parse(src).unwrap_err();
+            assert_eq!((e.line, e.col), (line, col), "{src:?} → {e}");
+            assert!(e.message.contains(needle), "{src:?} → {e}");
+        }
+    }
+
+    #[test]
+    fn gate_definitions_are_inlined_at_each_call() {
+        // Shape of `qiskit.qasm3.dumps` for custom gates, plus nesting and broadcast.
+        // The gate parameter `b` shadows the input `b` inside `pair`.
+        let src = "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] b;\n\
+                   gate bell _gate_q_0, _gate_q_1 {\n  h _gate_q_0;\n  cx _gate_q_0, _gate_q_1;\n}\n\
+                   gate pair(b, c) x, y {\n  ry(b) x;\n  bell y, x;\n  rz(c/2 * b) y;\n}\n\
+                   qubit[2] q;\nqubit[2] r;\npair(-b, 0.5) q[1], r[0];\nbell q, r;\n";
+        let c = parse(src).unwrap();
+        let g = |gate, target| Op::Gate { gate, target };
+        let minus_b = Angle::param(0).scaled(-1.0);
+        assert_eq!(
+            c.ops(),
+            &[
+                g(Gate::Ry(minus_b), 1),
+                g(Gate::H, 2),
+                Op::Cx {
+                    control: 2,
+                    target: 1
+                },
+                g(Gate::Rz(minus_b.scaled(0.25)), 2),
+                // `bell q, r` broadcasts: bell(q[0], r[0]), then bell(q[1], r[1]).
+                g(Gate::H, 0),
+                Op::Cx {
+                    control: 0,
+                    target: 2
+                },
+                g(Gate::H, 1),
+                Op::Cx {
+                    control: 1,
+                    target: 3
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn gate_definition_errors_have_positions() {
+        let cases = [
+            // A body sees only gates defined before it, so recursion is impossible.
+            (
+                "qubit q;\ngate g a { g a; }\ng q;",
+                2,
+                12,
+                "not a gate call",
+            ),
+            (
+                "qubit q;\ngate f a { g a; }\ngate g a { x a; }\nf q;",
+                2,
+                12,
+                "not a gate call",
+            ),
+            // Globals other than constants are invisible in a body.
+            (
+                "input float[64] w;\nqubit q;\ngate g a { rz(w) a; }\ng q;",
+                3,
+                15,
+                "unknown name `w`",
+            ),
+            (
+                "qubit q;\ngate g a { rz(pi) b; }\ng q;",
+                2,
+                19,
+                "qubit argument",
+            ),
+            (
+                "qubit q;\nbit c;\ngate g a { measure a -> c; }\ng q;",
+                3,
+                12,
+                "not a gate call",
+            ),
+            (
+                "qubit[2] q;\ngate g a, b { cx a, b; }\ng q[1], q[1];",
+                3,
+                1,
+                "used twice",
+            ),
+            // An invalid op from a body is reported at the outermost call.
+            (
+                "qubit[2] q;\ngate g a, b { cx a, a; }\ngate f a, b { g a, b; }\nf q[0], q[1];",
+                4,
+                1,
+                "used twice",
+            ),
+            (
+                "qubit[2] q;\ngate g a, b { cx a, b; }\ngate f a, b { g a, a; }\nf q[0], q[1];",
+                3,
+                15,
+                "used twice in one gate call",
+            ),
+            (
+                "qubit q;\ngate g(w) a { rz(w) a; }\ng q;",
+                3,
+                1,
+                "takes 1 parameter",
+            ),
+            (
+                "qubit q;\ngate g a, b { x a; }\ng q;",
+                3,
+                1,
+                "acts on 2 qubit",
+            ),
+            ("qubit q;\ngate g(w, w) a { x a; }", 2, 11, "used twice"),
+            ("qubit q;\ngate g a { x a;", 2, 10, "unterminated"),
+            ("qubit q;\ngate x a { y a; }", 2, 6, "already defined"),
+            ("qubit q;\ngate q a { y a; }", 2, 6, "already defined"),
+            (
+                "qubit q;\ngate g a { y a; }\ngate g a { y a; }",
+                3,
+                6,
+                "already defined",
+            ),
+        ];
+        for (src, line, col, needle) in cases {
+            let e = parse(src).unwrap_err();
+            assert!(e.message.contains(needle), "{src:?} → {e}");
+            assert_eq!((e.line, e.col), (line, col), "{src:?} → {e}");
+        }
+    }
+
+    #[test]
+    fn ctrl_modifiers_map_to_controlled_ops() {
+        let src = "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[4] q;\n\
+                   ctrl(3) @ p(pi) q[0], q[1], q[2], q[3];\nctrl @ phase(0.5) q[2], q[1];\n\
+                   ctrl @ ctrl @ cp(-0.25) q[3], q[0], q[1], q[2];\nctrl @ z q[1], q[3];\n\
+                   ctrl(2) @ z q[0], q[1], q[2];\nctrl @ cz q[0], q[1], q[3];\nctrl @ x q[2], q[0];\n\
+                   ctrl(1 + 1) @ p(0.125) q[1], q[2], q[3];\n";
+        let c = parse(src).unwrap();
+        let mcp = |qubits: &[usize], lambda: f64| Op::Mcp {
+            qubits: qubits.to_vec(),
+            lambda: Angle::Value(lambda),
+        };
+        assert_eq!(
+            c.ops(),
+            &[
+                mcp(&[0, 1, 2, 3], PI),
+                mcp(&[2, 1], 0.5),
+                mcp(&[3, 0, 1, 2], -0.25),
+                Op::Cz { a: 1, b: 3 },
+                mcp(&[0, 1, 2], PI),
+                mcp(&[0, 1, 3], PI),
+                Op::Cx {
+                    control: 2,
+                    target: 0
+                },
+                mcp(&[1, 2, 3], 0.125),
+            ]
+        );
+        // Q-Core's export of the same circuit parses back to it.
+        assert_eq!(parse(&to_qasm3(&c).unwrap()).unwrap(), c);
+
+        let cases = [
+            (
+                "qubit[2] q;\nctrl @ h q[0], q[1];",
+                2,
+                8,
+                "supported only on",
+            ),
+            (
+                "qubit[3] q;\nctrl(2) @ x q[0], q[1], q[2];",
+                2,
+                11,
+                "supported only on",
+            ),
+            (
+                "qubit[3] q;\nctrl @ cx q[0], q[1], q[2];",
+                2,
+                8,
+                "supported only on",
+            ),
+            (
+                "qubit[2] q;\ngate g a { x a; }\nctrl @ g q[0], q[1];",
+                3,
+                8,
+                "supported only on",
+            ),
+            (
+                "qubit[2] q;\nnegctrl @ z q[0], q[1];",
+                2,
+                1,
+                "`negctrl` is not supported",
+            ),
+            (
+                "qubit[2] q;\nctrl @ inv @ z q[0], q[1];",
+                2,
+                8,
+                "`inv` is not supported",
+            ),
+            (
+                "qubit[2] q;\nctrl(0) @ z q[0], q[1];",
+                2,
+                6,
+                "positive integer",
+            ),
+            (
+                "qubit[2] q;\nctrl(1.5) @ z q[0], q[1];",
+                2,
+                6,
+                "positive integer",
+            ),
+            (
+                "input float[64] w;\nqubit[2] q;\nctrl(w) @ z q[0], q[1];",
+                3,
+                6,
+                "positive integer",
+            ),
+            ("qubit[2] q;\nctrl z q[0], q[1];", 2, 6, "expected `@`"),
+            (
+                "qubit[3] q;\nctrl(2) @ z q[0], q[1];",
+                2,
+                1,
+                "acts on 3 qubit",
+            ),
+            ("qubit[2] q;\nctrl @ p(1) q[0], q[0];", 2, 1, "used twice"),
+            (
+                "qubit[2] q;\nctrl @ foo q[0], q[1];",
+                2,
+                8,
+                "unknown gate `foo`",
+            ),
+        ];
+        for (src, line, col, needle) in cases {
+            let e = parse(src).unwrap_err();
+            assert!(e.message.contains(needle), "{src:?} → {e}");
+            assert_eq!((e.line, e.col), (line, col), "{src:?} → {e}");
+        }
     }
 
     #[test]
