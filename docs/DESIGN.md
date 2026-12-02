@@ -14,7 +14,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
    QIT integration; changing it later is expensive.
 3. **Backends declare capabilities** (max qubits, gate set, noise support) so the
    runtime can pick one. Built: StateVector (any gate, ≤ 30 qubits) and Stabilizer
-   (`qcore_sim::stabilizer`, M6). Planned: DensityMatrix → MPS.
+   (`qcore_sim::stabilizer`, M6). Planned: MPS (M7, design below, awaiting
+   approval), then DensityMatrix.
    - The stabilizer backend is an Aaronson–Gottesman tableau with bit-packed rows:
      O(n) per gate, O(n²) per measurement, about n²/4 bytes. It runs Clifford ops
      only: H, S, S†, X/Y/Z, rotations by multiples of π/2, cx, cz, swap, cp/mcp with
@@ -24,6 +25,16 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - It accepts Pauli gate errors and readout errors; Kraus channels fail with
      `SimError::UnsupportedNoise`.
    - Global phase is not tracked.
+   - Proposed MPS backend (M7, `docs/benchmarks/mps-backend-model.md`): site tensors
+     in mixed canonical form, Aer's truncation rule (relative discarded weight
+     ≤ 1e-16, optional bond cap) with the discarded weight reported per run, swap
+     routing that moves qubits back after each gate, sequential sampling from the
+     canonical form, and a self-written one-sided Jacobi SVD: `faer` documents its
+     results as not portable across platforms and can select FMA at run time, and
+     `nalgebra` depends on `matrixmultiply`, which does; both conflict with the
+     CPU-independence invariant. All per-gate work is sequential. The
+     user selects the backend; it is not picked from n, because its cost follows
+     entanglement.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
    seed gives the same counts for a given Q-Core version and `SimOptions`. Q-Core ships its own xoshiro256** generator
    (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
@@ -133,7 +144,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
-| Later | DensityMatrix and MPS backends | — | — |
+| M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Design and cost model recorded — #44; implementation awaits approval |
+| Later | DensityMatrix backend | — | — |
 
 Known follow-ups: on the stabilizer backend, measuring all n qubits costs O(n³) per
 shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
