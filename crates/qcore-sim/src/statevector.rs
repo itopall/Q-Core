@@ -489,6 +489,38 @@ impl StateVector {
         outcome
     }
 
+    /// Draws `shots` basis-state indices from the probabilities |amplitude|², one `rng`
+    /// draw per shot, returned in shot order.
+    ///
+    /// The draws are sorted and matched against the running sum of probabilities in one
+    /// sequential sweep, so no 2^n-sized table is allocated. As in [`StateVector::measure`],
+    /// each draw is scaled by the total probability, so rounding drift in the norm cannot
+    /// push it past the last state; states with probability 0 are never drawn.
+    pub fn sample(&self, shots: usize, rng: &mut dyn RandomSource) -> Vec<usize> {
+        let total = self.norm_sqr();
+        let mut draws: Vec<(f64, usize)> = (0..shots)
+            .map(|shot| (rng.next_f64() * total, shot))
+            .collect();
+        draws.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // The last state that can be drawn: the last with nonzero probability.
+        let last = self
+            .amps
+            .iter()
+            .rposition(|a| a.norm_sqr() > 0.0)
+            .unwrap_or(0);
+        let mut out = vec![0; shots];
+        let (mut state, mut below) = (0usize, 0.0);
+        for &(r, shot) in &draws {
+            // State `state` covers [below, below + p); skip states that end at or before r.
+            while state < last && below + self.amps[state].norm_sqr() <= r {
+                below += self.amps[state].norm_sqr();
+                state += 1;
+            }
+            out[shot] = state;
+        }
+        out
+    }
+
     /// Resets `q` to |0⟩ (measure, then flip on outcome 1).
     pub fn reset(&mut self, q: Qubit, rng: &mut dyn RandomSource) {
         if self.measure(q, rng) {
@@ -561,6 +593,23 @@ mod tests {
                 "amp[{i}] = {a}, expected {re}+{im}i"
             );
         }
+    }
+
+    #[test]
+    fn sample_skips_zero_probability_states_and_follows_the_weights() {
+        // Probabilities 1/4, 0, 0, 3/4 on two qubits (states 0 and 3).
+        let mut c = Circuit::new(2, 0);
+        c.ry(2.0 * (3.0f64.sqrt()).atan(), 0)
+            .unwrap()
+            .cx(0, 1)
+            .unwrap();
+        let sv = StateVector::from_circuit(&c).unwrap();
+        let draws = sv.sample(20_000, &mut SeededRng::new(4));
+        assert!(draws.iter().all(|&s| s == 0 || s == 3));
+        let f = draws.iter().filter(|&&s| s == 3).count() as f64 / 20_000.0;
+        // 5 sigma for p = 3/4 at 20 000 draws is about 0.015.
+        assert!((f - 0.75).abs() < 0.015, "fraction of state 3 = {f}");
+        assert!(sv.sample(0, &mut SeededRng::new(4)).is_empty());
     }
 
     #[test]

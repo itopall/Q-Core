@@ -50,7 +50,8 @@ impl Counts {
 
 /// Runs `circuit` for `shots` shots on the default state-vector backend.
 ///
-/// The same `seed` always yields the same counts.
+/// The same `seed` always yields the same counts (for a given Q-Core version). A
+/// circuit whose measurements are all at the end is simulated once and sampled.
 pub fn run(circuit: &Circuit, shots: usize, seed: u64) -> Result<Counts, SimError> {
     run_on(&StateVectorBackend::default(), circuit, shots, seed)
 }
@@ -64,9 +65,9 @@ pub fn run_on(
 ) -> Result<Counts, SimError> {
     let mut rng = SeededRng::new(seed);
     let mut counts = Counts::default();
-    for _ in 0..shots {
-        counts.record(&backend.run_shot(circuit, &mut rng)?);
-    }
+    backend.run_shots(circuit, shots, &mut rng, &mut |clbits| {
+        counts.record(clbits)
+    })?;
     Ok(counts)
 }
 
