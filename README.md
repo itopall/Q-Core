@@ -143,6 +143,19 @@ bell.measure_all()
 print(qcore.run(bell, 10_000, seed=1, noise=noise))   # mostly 00 / 11, some 01 / 10
 ```
 
+A `Session` takes the same model, so a game can play on noisy qubits. Each session is
+one trajectory: gates get errors as they run, readout errors flip the reported bit
+(not the state), and the same seed and calls still give the same outcomes:
+
+```python
+s = qcore.Session(2, seed=7, noise=noise)
+entangle = qcore.Circuit(2)
+entangle.h(0)
+entangle.cx(0, 1)
+s.apply(entangle)
+print(s.measure(0), s.measure(1))   # usually equal, sometimes not
+```
+
 ### Running Qiskit circuits on Q-Core
 
 Transpile to Q-Core's gate set, export with `qiskit.qasm3.dumps`, parse with

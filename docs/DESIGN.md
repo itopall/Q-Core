@@ -61,7 +61,22 @@ First consumer: **algorithms**, because their results are mathematically checkab
    A session has its own seeded generator. The same seed and the same call sequence
    give the same outcomes; where the queue is flushed changes results only by
    rounding. Errors (circuit size, unbound parameters, qubit range) are returned at
-   the call and leave the session unchanged.
+   the call and leave the session unchanged, generator included.
+
+   `Session::with_noise` (Python `Session(n, seed, noise=model)`) runs a session
+   under a `NoiseModel` (decision 11). The session is one trajectory, sampled like one
+   shot of the noisy state-vector backend through the public
+   `StateVector::run_circuit_with_noise`:
+   - every gate it runs gets the model's error, whether queued or inside a circuit
+     with measurements, drawn when the gate runs;
+   - readout errors flip the bits `measure` and `apply` report, one draw per measured
+     bit, never the state; resets get no error;
+   - peeks show the trajectory's pure state, not the average over trajectories, and
+     `sample` adds no readout error.
+
+   A circuit with measurements applied to a fresh noisy session returns exactly the
+   bits of one backend shot with the same seed. Without a model, or with an empty one,
+   outcomes are bitwise those of a noiseless session.
 
    In batch mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
    after it is measured) is simulated once and sampled, with one RNG draw per shot
@@ -158,6 +173,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
     - Readout errors flip the recorded bit, not the state, as in Aer.
     - With readout errors only and terminal measurements, the circuit is still
       simulated once and sampled.
+    - Interactive sessions take the same model and draw their errors in the same
+      order as one shot (decision 5, #48).
     - Conventions follow Qiskit: `depolarizing(p)` gives each non-identity Pauli
       p / 4^n, and in Pauli labels the rightmost character acts on the gate's first
       qubit. `fixtures/aer/m5_noise.json` checks them against Aer's density matrix.
@@ -170,23 +187,27 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45 |
-| M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
+| M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35; noise — #48 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
 | Later | DensityMatrix backend | — | — |
 
-Known follow-ups: the MPS backend has no `Session` or Python access yet, no
-gate fusion, and no automatic backend choice. Its SVD dominates on circuits that
-need large bond dimensions (QR-preconditioned Jacobi is the next step). Distant
-diagonal gates could use the operator path instead of swaps. On the stabilizer backend, measuring all n qubits costs O(n³) per
+Known follow-ups:
+
+- The MPS backend has no `Session` or Python access yet, no gate fusion and no
+  automatic backend choice.
+- Its cost model puts most of the time on circuits that need large bond dimensions
+  in the SVD; QR-preconditioned Jacobi is the next step.
+- Distant diagonal gates could use the operator path instead of swaps.
+
+On the stabilizer backend, measuring all n qubits costs O(n³) per
 shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
 register would need a faster measure-all; `Session` and Python peeks run on the state
 vector only; circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step); Kraus noise is one-qubit only
 (two-qubit errors are Pauli channels), thermal relaxation assumes an excited-state
-population of 0, `Session` has no noise yet, and errors cannot be set per qubit or
-per gate name;
+population of 0, and errors cannot be set per qubit or per gate name;
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/qcore.pyi`, checked against the runtime API by name

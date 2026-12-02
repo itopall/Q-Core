@@ -71,7 +71,7 @@ class Circuit:
 
 @final
 class NoiseModel:
-    """Gate and readout errors for `run(..., noise=model)`."""
+    """Gate and readout errors for `run(..., noise=model)` and `Session(..., noise=model)`."""
 
     def __new__(cls) -> NoiseModel: ...
     def add_depolarizing(self, p: float, num_qubits: int = 1) -> None: ...
@@ -83,9 +83,13 @@ class NoiseModel:
 
 @final
 class Session:
-    """A live quantum state driven step by step (for games and interactive programs)."""
+    """A live quantum state driven step by step (for games and interactive programs).
 
-    def __new__(cls, num_qubits: int, seed: int = 0) -> Session: ...
+    With `noise`, every gate gets the model's error and readout errors flip the
+    reported bits (not the state); peeks show the current noisy trajectory.
+    """
+
+    def __new__(cls, num_qubits: int, seed: int = 0, noise: Optional[NoiseModel] = None) -> Session: ...
     @property
     def num_qubits(self) -> int: ...
     def apply(self, circuit: Circuit) -> list[bool]:

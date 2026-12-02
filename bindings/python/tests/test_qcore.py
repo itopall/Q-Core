@@ -100,6 +100,48 @@ class BasicTests(unittest.TestCase):
         self.assertEqual(rounds, play(3))
         self.assertNotEqual(rounds, play(4))
 
+    def test_noisy_session_game_loop(self):
+        """The entangled-coin loop on noisy qubits: partners disagree at the rate the
+        batch run predicts, readout flips only reported bits, and a seed repeats."""
+        noise = qcore.NoiseModel()
+        noise.add_depolarizing(0.1)
+        noise.add_depolarizing(0.1, num_qubits=2)
+        noise.add_readout(0.05, 0.05)
+        entangle = qcore.Circuit(2)
+        entangle.h(0)
+        entangle.cx(0, 1)
+        rounds = 4000
+
+        def play(seed):
+            s = qcore.Session(2, seed=seed, noise=noise)
+            out = []
+            for _ in range(rounds):
+                s.apply(entangle)
+                out.append((s.measure(0), s.measure(1)))
+                s.reset(0)
+                s.reset(1)
+            return out
+
+        out = play(3)
+        self.assertEqual(out, play(3))
+        self.assertNotEqual(out, play(4))
+        disagree = sum(a != b for a, b in out) / rounds
+        measured = qcore.Circuit(2, 2)
+        measured.h(0)
+        measured.cx(0, 1)
+        measured.measure_all()
+        counts = qcore.run(measured, rounds, seed=5, noise=noise)
+        want = (counts.get("01", 0) + counts.get("10", 0)) / rounds
+        p = (disagree + want) / 2
+        self.assertLess(abs(disagree - want), 5 * (2 * p * (1 - p) / rounds) ** 0.5)
+        self.assertGreater(want, 0.1)  # noiseless partners never disagree
+
+        flips = qcore.NoiseModel()
+        flips.add_readout(1.0, 1.0)
+        s = qcore.Session(1, noise=flips)
+        self.assertTrue(s.measure(0))  # a true 0 always reads as 1
+        np.testing.assert_array_equal(s.probabilities(), [1.0, 0.0])
+
     def test_session_apply_with_measurements_and_errors(self):
         s = qcore.Session(2)
         flip = qcore.Circuit(2)
