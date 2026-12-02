@@ -20,7 +20,6 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 - OpenQASM 3: affine angle expressions over `input` parameters (`2*theta - pi/4`,
   `a + b`) and the `negctrl @`, `inv @` and `pow(k) @` modifiers, all lowered to
   existing ops (#73).
-
 - Opt-in automatic backend choice: `qcore_rt::run_auto` (Python `run_auto` and
   `run(..., method="auto")`) picks the stabilizer, state-vector or MPS backend from
   the circuit and the noise model and reports which one produced the counts.
