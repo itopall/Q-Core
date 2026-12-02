@@ -1,0 +1,195 @@
+# Builds the `qcore-sim` release artifacts and publishes them.
+#
+# - Tag push `v*`: manylinux_2_28 x86_64 wheels for CPython 3.9-3.14 and the sdist,
+#   a smoke test per wheel, the full Python suite on 3.12, then the files and their
+#   SHA-256 sums are attached to the GitHub release of that tag (create it first).
+# - Manual run on a tag with `publish: true`: the same build and tests, then upload
+#   to PyPI through trusted publishing (no token secret). Private repositories on
+#   GitHub Free have no environment reviewers, so this manual run is the human gate.
+#
+# Quota: runs only on release tags and manual dispatch, never on pull requests.
+# Actions are pinned to commit SHAs; every job has a timeout.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload to PyPI (run this on a release tag)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MATURIN_VERSION: v1.16.0
+
+jobs:
+  version:
+    name: Tag matches package version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare tag and version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("bindings/python/pyproject.toml", "rb"))["project"]["version"])')
+          echo "package version: $version"
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [ "$REF_NAME" != "v$version" ]; then
+              echo "::error::tag $REF_NAME does not match package version $version"
+              exit 1
+            fi
+          elif [ "$PUBLISH" = "true" ]; then
+            echo "::error::publishing needs a run on a release tag, not $REF_NAME"
+            exit 1
+          fi
+
+  wheels:
+    name: Wheels (manylinux_2_28 x86_64)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          target: x86_64
+          manylinux: "2_28"
+          args: >-
+            --release --locked --out dist
+            --manifest-path bindings/python/Cargo.toml
+            --interpreter python3.9 python3.10 python3.11 python3.12 python3.13 python3.14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-wheels
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source distribution
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          command: sdist
+          args: --out dist --manifest-path bindings/python/Cargo.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  test:
+    name: Test wheel (Python ${{ matrix.python }})
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-wheels
+          path: dist
+      - name: Install the wheel
+        # numpy comes from PyPI; qcore-sim only from this run's wheels.
+        run: |
+          python -m pip install 'numpy>=1.21'
+          python -m pip install --no-index --find-links dist qcore-sim
+      - name: Smoke test
+        run: |
+          python -I - <<'EOF'
+          import pathlib
+          import numpy as np
+          import qcore
+
+          package = pathlib.Path(qcore.__file__).parent
+          assert (package / "__init__.pyi").is_file() and (package / "py.typed").is_file()
+          c = qcore.Circuit(2)
+          c.h(0)
+          c.cx(0, 1)
+          probs = np.abs(qcore.statevector(c)) ** 2
+          assert np.allclose(probs, [0.5, 0, 0, 0.5], atol=1e-12), probs
+          print(qcore.__file__, np.__version__, "ok")
+          EOF
+      - name: Full Python suite against Qiskit Aer
+        if: matrix.python == '3.12'
+        run: |
+          python -m pip install -r tools/requirements-fixtures.txt
+          python -I -m unittest discover -s bindings/python/tests -v
+
+  github-release:
+    name: Attach to GitHub release
+    if: github.event_name == 'push'
+    needs: [sdist, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Upload files and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" * --repo "$GITHUB_REPOSITORY"
+
+  pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag'
+    needs: [sdist, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/qcore-sim/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist

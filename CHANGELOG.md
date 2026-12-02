@@ -24,6 +24,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   and under any noise model, reproducible per seed. Checked against exact means and
   variances from Aer's density matrix (`fixtures/aer/estimator.json`).
   ([#59](https://github.com/itopall/Q-Core/issues/59))
+- Release workflow: `manylinux_2_28` x86_64 wheels for CPython 3.9–3.14 and the
+  sdist on every `v*` tag, attached to the GitHub release; PyPI publishing by
+  manual dispatch through trusted publishing (#65).
 
 ## [0.1.0] — 2026-12-02
 
