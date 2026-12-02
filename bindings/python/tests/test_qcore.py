@@ -253,6 +253,59 @@ class BasicTests(unittest.TestCase):
         c.measure(0, 0)
         self.assertEqual(qcore.run(c, 50, noise=noise), {"1": 50})
 
+    def test_noise_rules_by_gate_and_qubits(self):
+        c = qcore.Circuit(2, 2)
+        c.x(0)
+        c.x(1)
+        c.measure_all()
+        noise = qcore.NoiseModel()
+        noise.add_pauli([("X", 1.0)])                          # every gate: flips back
+        self.assertEqual(qcore.run(c, 20, noise=noise), {"00": 20})
+        noise.add_pauli([("Z", 1.0)], gates=["x"])             # x: no visible error
+        self.assertEqual(qcore.run(c, 20, noise=noise), {"11": 20})
+        noise.add_pauli([("X", 1.0)], gates=["x"], qubits=[1])  # but x on qubit 1 flips
+        self.assertEqual(qcore.run(c, 20, noise=noise), {"01": 20})
+        for method in ("stabilizer", "mps"):
+            self.assertEqual(qcore.run(c, 20, noise=noise, method=method), {"01": 20}, method)
+        with self.assertRaises(ValueError):
+            noise.add_pauli([("X", 0.1)], gates=["ccx"])
+        with self.assertRaises(ValueError):
+            noise.add_pauli([("X", 0.1)], gates=["cx"])
+        with self.assertRaises(ValueError):
+            noise.add_depolarizing(0.1, num_qubits=2, qubits=[0, 0])
+        with self.assertRaises(ValueError):
+            noise.add_kraus([np.eye(3)])
+        with self.assertRaises(ValueError):
+            noise.add_kraus([np.ones((4, 4))])
+
+    def test_two_qubit_kraus_and_excited_population(self):
+        g, shots = 0.3, 20_000
+        k0 = np.eye(4, dtype=complex)
+        k0[3, 3] = math.sqrt(1 - g)
+        k1 = np.zeros((4, 4), dtype=complex)
+        k1[0, 3] = math.sqrt(g)                                 # |11> -> |00>
+        noise = qcore.NoiseModel()
+        noise.add_kraus([k0, k1], gates=["cx"])
+        bell = qcore.Circuit(3, 3)
+        bell.h(0)
+        bell.cx(0, 2)                                           # distant qubits
+        bell.measure_all()
+        for method in ("statevector", "mps"):
+            counts = qcore.run(bell, shots, seed=4, noise=noise, method=method)
+            self.assertEqual(set(counts) - {"000", "101"}, set(), method)
+            p = (1 - g) / 2
+            sigma = math.sqrt(p * (1 - p) / shots)
+            self.assertLess(abs(counts.get("101", 0) / shots - p), 5 * sigma, method)
+        # Long after T1, every qubit sits at the excited-state population.
+        noise = qcore.NoiseModel()
+        noise.add_thermal_relaxation(10.0, 15.0, 400.0, excited_state_population=0.2)
+        c = qcore.Circuit(1, 1)
+        c.x(0)
+        c.measure(0, 0)
+        counts = qcore.run(c, shots, seed=5, noise=noise)
+        sigma = math.sqrt(0.2 * 0.8 / shots)
+        self.assertLess(abs(counts.get("1", 0) / shots - 0.2), 5 * sigma)
+
     def test_params_bind_and_unbound_error(self):
         c = qcore.Circuit(1)
         c.rx(2.0 * qcore.Param(0), 0)

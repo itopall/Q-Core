@@ -4,19 +4,28 @@
 //! `phase_damping_error`, `thermal_relaxation_error` and `ReadoutError`). Q-Core rebuilds each
 //! noise model from the fixture's parameters with its own constructors, so the test
 //! also checks that the conventions agree.
+//!
+//! `fixtures/aer/noise_rules.json` adds errors per gate name and qubits, two-qubit
+//! Kraus errors and thermal relaxation with an excited-state population (#66), run on
+//! the state vector and MPS backends.
 
+use num_complex::Complex64;
 use qcore_qasm::parse;
-use qcore_sim::{KrausChannel, NoiseModel, PauliChannel, ReadoutError};
+use qcore_sim::{
+    Backend, KrausChannel, MpsBackend, NoiseModel, PauliChannel, QuantumError, ReadoutError,
+    StateVectorBackend, TwoQubitKrausChannel,
+};
 use serde_json::Value;
 
 const SHOTS: usize = 40_000;
 
 fn load() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/aer/m5_noise.json"
-    );
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    load_file("m5_noise.json")
+}
+
+fn load_file(name: &str) -> Value {
+    let path = format!("{}/../../fixtures/aer/{name}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
     serde_json::from_str(&text).expect("fixture file is valid JSON")
 }
 
@@ -44,7 +53,44 @@ fn kraus(entry: &Value) -> Option<KrausChannel> {
     }
     let t = entry["thermal_relaxation"].as_array()?;
     let t: Vec<f64> = t.iter().map(|x| x.as_f64().unwrap()).collect();
-    Some(KrausChannel::thermal_relaxation(t[0], t[1], t[2]).unwrap())
+    let p1 = t.get(3).copied().unwrap_or(0.0);
+    Some(KrausChannel::thermal_relaxation_with_excited_population(t[0], t[1], t[2], p1).unwrap())
+}
+
+/// A rule's error from the fixture (see `quantum_error` in the generator).
+fn quantum_error(entry: &Value) -> QuantumError {
+    if let Some(k) = kraus(entry) {
+        return k.into();
+    }
+    if let Some(ops) = entry["kraus2"].as_array() {
+        let ops = ops
+            .iter()
+            .map(|k| {
+                let mut m = [[Complex64::new(0.0, 0.0); 4]; 4];
+                for (r, row) in k.as_array().unwrap().iter().enumerate() {
+                    for (c, z) in row.as_array().unwrap().iter().enumerate() {
+                        m[r][c] = Complex64::new(z[0].as_f64().unwrap(), z[1].as_f64().unwrap());
+                    }
+                }
+                m
+            })
+            .collect();
+        return TwoQubitKrausChannel::new(ops).unwrap().into();
+    }
+    if let Some(pair) = entry["product"].as_array() {
+        let (a, b) = (kraus(&pair[0]).unwrap(), kraus(&pair[1]).unwrap());
+        return TwoQubitKrausChannel::product(&a, &b).into();
+    }
+    let n = entry["num_qubits"].as_u64().map_or_else(
+        || {
+            entry["pauli"]
+                .as_object()
+                .and_then(|o| o.keys().next())
+                .map_or(1, String::len)
+        },
+        |n| n as usize,
+    );
+    channel(entry, n).into()
 }
 
 fn noise_model(spec: &Value) -> NoiseModel {
@@ -59,6 +105,20 @@ fn noise_model(spec: &Value) -> NoiseModel {
     if !spec["two_qubit"].is_null() {
         model = model
             .with_two_qubit_error(channel(&spec["two_qubit"], 2))
+            .unwrap();
+    }
+    for rule in spec["rules"].as_array().into_iter().flatten() {
+        let gates: Vec<&str> = rule["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g.as_str().unwrap())
+            .collect();
+        let qubits: Option<Vec<usize>> = rule["qubits"]
+            .as_array()
+            .map(|q| q.iter().map(|x| x.as_u64().unwrap() as usize).collect());
+        model = model
+            .with_gate_error(quantum_error(&rule["error"]), &gates, qubits.as_deref())
             .unwrap();
     }
     if let Some(r) = spec["readout"].as_array() {
@@ -107,4 +167,47 @@ fn noiseless_model_matches_plain_runs() {
         qcore_rt::run_with_noise(&circuit, 500, 7, &NoiseModel::new()).unwrap(),
         qcore_rt::run(&circuit, 500, 7).unwrap()
     );
+}
+
+#[test]
+fn noise_rules_match_aer_density_matrix_probabilities() {
+    let fixtures = load_file("noise_rules.json");
+    let cases = fixtures["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 5, "fixture cases");
+    for (i, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();
+        let model = noise_model(&case["noise"]);
+        let expected = case["probabilities"].as_object().unwrap();
+        let backends: [(&str, Box<dyn Backend>); 2] = [
+            (
+                "statevector",
+                Box::new(StateVectorBackend::default().with_noise(model.clone())),
+            ),
+            (
+                "mps",
+                Box::new(MpsBackend::default().with_noise(model.clone())),
+            ),
+        ];
+        for (label, backend) in backends {
+            let counts =
+                qcore_rt::run_on(backend.as_ref(), &circuit, SHOTS, 3000 + i as u64).unwrap();
+            for (bits, seen) in counts.iter() {
+                assert!(
+                    expected.contains_key(bits),
+                    "{name} ({label}): outcome {bits} has probability 0 in Aer but was seen {seen} times"
+                );
+            }
+            for (bits, p) in expected {
+                let p = p.as_f64().unwrap();
+                let f = counts.get(bits) as f64 / SHOTS as f64;
+                let sigma = (p * (1.0 - p) / SHOTS as f64).sqrt();
+                assert!(
+                    (f - p).abs() <= 5.0 * sigma + 1e-12,
+                    "{name} ({label}): outcome {bits} frequency {f} vs Aer {p} (5σ = {})",
+                    5.0 * sigma
+                );
+            }
+        }
+    }
 }

@@ -9,6 +9,9 @@ use std::f64::consts::FRAC_PI_4;
 /// Row-major 2x2 complex matrix.
 pub type Mat2 = [[Complex64; 2]; 2];
 
+/// Row-major 4x4 complex matrix.
+pub type Mat4 = [[Complex64; 4]; 4];
+
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
 const ONE: Complex64 = Complex64::new(1.0, 0.0);
 const I: Complex64 = Complex64::new(0.0, 1.0);

@@ -23,6 +23,11 @@ simulated with AerSimulator(method="statevector"), and written to:
   (Ising Trotter steps, a random brickwork, a QAOA ring, a QFT block among distant
   controlled phases) in Q-Core's basis, with Pauli expectation values from
   AerSimulator(method="matrix_product_state") at its default truncation.
+- fixtures/aer/noise_rules.json     — measured circuits with noise per gate name and
+  qubits (add_quantum_error / add_all_qubit_quantum_error), two-qubit Kraus errors
+  (kraus_error, tensor products of one-qubit errors) and thermal relaxation with an
+  excited-state population, with exact outcome probabilities from
+  AerSimulator(method="density_matrix").
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -52,6 +57,7 @@ OUT_M3_CONSTRUCTS = FIXTURES / "m3_qasm_constructs.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
 OUT_M7 = FIXTURES / "m7_mps.json"
+OUT_NOISE_RULES = FIXTURES / "noise_rules.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -172,6 +178,7 @@ def main():
     write_m5()
     write_m6()
     write_m7()
+    write_noise_rules()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -490,12 +497,13 @@ def noise_model(spec):
     return nm
 
 
-def noisy_probabilities(qc, spec):
-    """Exact outcome distribution of `qc` + measure_all under `spec`: the density-matrix
-    diagonal after the noisy gates, then each qubit's readout confusion."""
+def noisy_probabilities(qc, spec, nm=None):
+    """Exact outcome distribution of `qc` + measure_all under `spec` (or the Aer model
+    `nm` built from it): the density-matrix diagonal after the noisy gates, then each
+    qubit's readout confusion."""
     import numpy as np
 
-    sim = AerSimulator(method="density_matrix", noise_model=noise_model(spec))
+    sim = AerSimulator(method="density_matrix", noise_model=nm if nm is not None else noise_model(spec))
     dm_circuit = qc.copy()
     dm_circuit.save_density_matrix()
     rho = np.asarray(sim.run(dm_circuit).result().data()["density_matrix"])
@@ -692,6 +700,176 @@ def write_m7():
                                         "truncation, circuits transpiled to Q-Core's basis")
     OUT_M7.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} MPS cases to {OUT_M7}")
+
+
+
+# ---------------------------------------------------------------- noise rules (#66)
+
+
+def quantum_error(entry):
+    """Qiskit's error for one rule entry (Q-Core rebuilds it from the same entry)."""
+    import numpy as np
+    from qiskit_aer.noise import (amplitude_damping_error, depolarizing_error, kraus_error,
+                                  pauli_error, phase_damping_error, thermal_relaxation_error)
+
+    if "depolarizing" in entry:
+        return depolarizing_error(entry["depolarizing"], entry.get("num_qubits", 1))
+    if "amplitude_damping" in entry:
+        return amplitude_damping_error(entry["amplitude_damping"])
+    if "phase_damping" in entry:
+        return phase_damping_error(entry["phase_damping"])
+    if "thermal_relaxation" in entry:
+        t1, t2, time, *p1 = entry["thermal_relaxation"]
+        return thermal_relaxation_error(t1, t2, time, excited_state_population=p1[0] if p1 else 0)
+    if "kraus2" in entry:
+        return kraus_error([np.array([[complex(*z) for z in row] for row in k]) for k in entry["kraus2"]])
+    if "product" in entry:
+        first, second = entry["product"]
+        # `first` on the gate's first qubit (qubit 0 of the error): second ⊗ first.
+        return quantum_error(first).expand(quantum_error(second))
+    terms = list(entry["pauli"].items())
+    n = len(terms[0][0])
+    return pauli_error(terms + [("I" * n, 1.0 - sum(p for _, p in terms))])
+
+
+def error_qubits(entry):
+    if "product" in entry or "kraus2" in entry:
+        return 2
+    if "pauli" in entry:
+        return len(next(iter(entry["pauli"])))
+    return entry.get("num_qubits", 1)
+
+
+def rules_noise_model(spec):
+    """Aer's model for Q-Core's precedence: per gate and qubits the last matching rule
+    with qubits, else the last matching rule without, else the all-gate slot."""
+    from qiskit_aer.noise import NoiseModel, ReadoutError
+
+    def slot(arity):
+        if arity == 1 and "one_qubit" in spec:
+            return spec["one_qubit"]
+        if arity == 2 and "two_qubit" in spec:
+            return dict(spec["two_qubit"], num_qubits=2) if "depolarizing" in spec["two_qubit"] else spec["two_qubit"]
+        return None
+
+    def matches(rule, gate, arity):
+        return error_qubits(rule["error"]) == arity and (not rule["gates"] or gate in rule["gates"])
+
+    nm = NoiseModel()
+    rules = spec.get("rules", [])
+    for gates, arity in [(ONE_QUBIT_GATES, 1), (TWO_QUBIT_GATES, 2)]:
+        for gate in gates:
+            found = [r for r in rules if r["qubits"] is None and matches(r, gate, arity)]
+            entry = found[-1]["error"] if found else slot(arity)
+            if entry is not None:
+                nm.add_all_qubit_quantum_error(quantum_error(entry), [gate])
+            for qubits in {tuple(r["qubits"]) for r in rules if r["qubits"] is not None}:
+                local = [r for r in rules if r["qubits"] == list(qubits) and matches(r, gate, arity)]
+                if local and len(qubits) == arity:
+                    nm.add_quantum_error(quantum_error(local[-1]["error"]), [gate], list(qubits))
+    if "readout" in spec:
+        p1_given_0, p0_given_1 = spec["readout"]
+        nm.add_all_qubit_readout_error(
+            ReadoutError([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]]))
+    return nm
+
+
+def correlated_decay(g):
+    """|11⟩ → |00⟩ with probability g, as 4×4 Kraus operators in [re, im] pairs."""
+    k0 = [[[1.0 if r == c else 0.0, 0.0] for c in range(4)] for r in range(4)]
+    k0[3][3] = [math.sqrt(1 - g), 0.0]
+    k1 = [[[0.0, 0.0] for _ in range(4)] for _ in range(4)]
+    k1[0][3] = [math.sqrt(g), 0.0]
+    return [k0, k1]
+
+
+def mixed_gates_n4():
+    """Every gate a rule can name, on four qubits, with distant two-qubit gates."""
+    qc = QuantumCircuit(4)
+    qc.h(0)
+    qc.x(1)
+    qc.ry(0.7, 2)
+    qc.rx(1.1, 3)
+    qc.cx(0, 1)
+    qc.s(1)
+    qc.cz(1, 3)
+    qc.rz(0.4, 2)
+    qc.cp(0.9, 2, 0)
+    qc.sdg(3)
+    qc.swap(3, 0)
+    qc.t(2)
+    qc.cx(2, 1)
+    qc.h(3)
+    qc.p(0.3, 0)
+    qc.cx(3, 0)
+    return qc
+
+
+def bell_pairs_n4():
+    """Bell pairs on (0, 2) and (3, 1): the cx gates act on distant qubits."""
+    qc = QuantumCircuit(4)
+    qc.h(0)
+    qc.cx(0, 2)
+    qc.h(3)
+    qc.cx(3, 1)
+    qc.ry(0.6, 1)
+    return qc
+
+
+# (name, circuit, noise spec)
+NOISE_RULES_CASES = [
+    ("per_qubit_and_per_gate_pauli", mixed_gates_n4(), {
+        "one_qubit": {"depolarizing": 0.02},
+        "two_qubit": {"depolarizing": 0.04},
+        "rules": [
+            {"gates": ["h"], "qubits": [0], "error": {"depolarizing": 0.3}},
+            {"gates": ["rz", "ry"], "qubits": None, "error": {"pauli": {"X": 0.1}}},
+            {"gates": ["cx"], "qubits": [2, 1], "error": {"pauli": {"XI": 0.15, "ZY": 0.05}}},
+            {"gates": [], "qubits": [3, 0], "error": {"pauli": {"IX": 0.2}}},
+        ],
+        "readout": [0.02, 0.04]}),
+    ("per_gate_kraus_and_pauli", mixed_gates_n4(), {
+        "two_qubit": {"pauli": {"XX": 0.03, "ZI": 0.02}},
+        "rules": [
+            {"gates": ["x", "h", "rx"], "qubits": None, "error": {"amplitude_damping": 0.15}},
+            {"gates": ["s", "sdg", "t"], "qubits": None, "error": {"phase_damping": 0.3}},
+            {"gates": [], "qubits": [2], "error": {"thermal_relaxation": [30.0, 20.0, 4.0, 0.1]}},
+        ]}),
+    ("two_qubit_kraus_correlated_decay", bell_pairs_n4(), {
+        "rules": [
+            {"gates": ["cx"], "qubits": None, "error": {"kraus2": correlated_decay(0.25)}},
+            {"gates": ["cx"], "qubits": [3, 1], "error": {"kraus2": correlated_decay(0.6)}},
+        ],
+        "readout": [0.01, 0.03]}),
+    ("thermal_products_on_two_qubit_gates", mixed_gates_n4(), {
+        "one_qubit": {"thermal_relaxation": [50.0, 40.0, 2.0, 0.05]},
+        "rules": [
+            {"gates": ["cx", "cz", "cp", "swap"], "qubits": None, "error": {"product": [
+                {"thermal_relaxation": [50.0, 40.0, 6.0, 0.05]},
+                {"thermal_relaxation": [25.0, 45.0, 6.0, 0.2]}]}},
+            {"gates": ["cz"], "qubits": [1, 3], "error": {"product": [
+                {"amplitude_damping": 0.3}, {"phase_damping": 0.5}]}},
+        ]}),
+    ("excited_population", prepare_excited(), {
+        "one_qubit": {"thermal_relaxation": [20.0, 15.0, 6.0, 0.3]},
+        "readout": [0.02, 0.01]}),
+]
+
+
+def write_noise_rules():
+    cases = []
+    for name, qc, spec in NOISE_RULES_CASES:
+        tqc = to_qcore_basis(qc)
+        measured = tqc.copy()
+        measured.measure_all()
+        nm = rules_noise_model(spec)
+        cases.append({"name": name, "num_qubits": tqc.num_qubits, "qasm": qasm3.dumps(measured),
+                      "noise": spec, "probabilities": noisy_probabilities(tqc, spec, nm)})
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix') with qiskit_aer.noise "
+                                        "add_quantum_error / add_all_qubit_quantum_error, circuits in "
+                                        "Q-Core's basis")
+    OUT_NOISE_RULES.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} noise-rule cases to {OUT_NOISE_RULES}")
 
 
 if __name__ == "__main__":

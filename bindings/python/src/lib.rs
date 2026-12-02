@@ -13,8 +13,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
 use qcore_sim::{
-    Backend, KrausChannel, MpsBackend, MpsOptions, NoiseModel, PauliChannel, ReadoutError,
-    SimOptions, StabilizerBackend, StateVector, StateVectorBackend, TruncationReport,
+    Backend, KrausChannel, MpsBackend, MpsOptions, NoiseError, NoiseModel, PauliChannel,
+    QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector, StateVectorBackend,
+    TruncationReport, TwoQubitKrausChannel,
 };
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -427,10 +428,16 @@ fn run_mps<'py>(
 /// Gate and readout errors for `run(..., noise=model)`.
 ///
 /// One channel follows every one-qubit gate (Pauli, or amplitude damping / phase damping
-/// / thermal relaxation) and one Pauli channel every two-qubit gate (`cx`, `cz`,
-/// `swap`, `cp`); a readout error flips measured bits. Labels follow Qiskit: the
-/// rightmost character acts on the gate's first qubit. Setting a one-qubit error
-/// replaces the previous one.
+/// / thermal relaxation) and one channel every two-qubit gate (`cx`, `cz`, `swap`,
+/// `cp`); a readout error flips measured bits. Labels follow Qiskit: the rightmost
+/// character acts on the gate's first qubit. Setting an all-gate error replaces the
+/// previous one of the same size.
+///
+/// With `gates` (Aer's names, e.g. `["h", "rz"]`) and/or `qubits` (the gate's qubits in
+/// order), an `add_*` call adds a rule instead, as Aer's `add_quantum_error` /
+/// `add_all_qubit_quantum_error`. Each gate gets one error: the last matching rule with
+/// qubits, else the last matching rule without, else the all-gate error. Errors are not
+/// composed.
 #[pyclass(name = "NoiseModel", module = "qcore")]
 #[derive(Clone, Default)]
 struct PyNoiseModel {
@@ -438,15 +445,55 @@ struct PyNoiseModel {
 }
 
 impl PyNoiseModel {
-    fn set_channel(&mut self, channel: PauliChannel) -> PyResult<()> {
+    /// Adds `error` as a rule when `gates` or `qubits` is given, else with `slot`.
+    fn add(
+        &mut self,
+        error: QuantumError,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+        slot: impl FnOnce(NoiseModel, QuantumError) -> Result<NoiseModel, NoiseError>,
+    ) -> PyResult<()> {
         let model = self.inner.clone();
-        self.inner = match channel.num_qubits() {
-            1 => model.with_one_qubit_error(channel),
-            _ => model.with_two_qubit_error(channel),
+        self.inner = if gates.is_none() && qubits.is_none() {
+            slot(model, error)
+        } else {
+            let names: Vec<&str> = gates.iter().flatten().map(String::as_str).collect();
+            model.with_gate_error(error, &names, qubits.as_deref())
         }
         .map_err(value_error)?;
         Ok(())
     }
+
+    /// The all-gate slot for a Pauli channel of its size.
+    fn pauli_slot(model: NoiseModel, error: QuantumError) -> Result<NoiseModel, NoiseError> {
+        match error {
+            QuantumError::Pauli(c) if c.num_qubits() == 1 => model.with_one_qubit_error(c),
+            QuantumError::Pauli(c) => model.with_two_qubit_error(c),
+            other => model.with_gate_error(other, &[], None),
+        }
+    }
+
+    /// The all-gate slot for a one-qubit Kraus channel.
+    fn kraus_slot(model: NoiseModel, error: QuantumError) -> Result<NoiseModel, NoiseError> {
+        match error {
+            QuantumError::Kraus(k) => Ok(model.with_one_qubit_kraus(k)),
+            other => model.with_gate_error(other, &[], None),
+        }
+    }
+}
+
+/// A Kraus operator from nested rows (2×2 or 4×4).
+fn kraus_matrix<const N: usize>(rows: &[Vec<Complex64>]) -> PyResult<[[Complex64; N]; N]> {
+    let mut m = [[Complex64::new(0.0, 0.0); N]; N];
+    if rows.len() != N || rows.iter().any(|r| r.len() != N) {
+        return Err(PyValueError::new_err(
+            "Kraus operators must all be 2x2 or all 4x4",
+        ));
+    }
+    for (r, row) in rows.iter().enumerate() {
+        m[r].copy_from_slice(row);
+    }
+    Ok(m)
 }
 
 #[pymethods]
@@ -457,39 +504,117 @@ impl PyNoiseModel {
     }
 
     /// Depolarizing error with probability `p` (Qiskit's convention) after every gate on
-    /// `num_qubits` (1 or 2) qubits.
-    #[pyo3(signature = (p, num_qubits = 1))]
-    fn add_depolarizing(&mut self, p: f64, num_qubits: usize) -> PyResult<()> {
-        self.set_channel(PauliChannel::depolarizing(num_qubits, p).map_err(value_error)?)
+    /// `num_qubits` (1 or 2) qubits, or after the `gates` / `qubits` a rule names.
+    #[pyo3(signature = (p, num_qubits = 1, gates = None, qubits = None))]
+    fn add_depolarizing(
+        &mut self,
+        p: f64,
+        num_qubits: usize,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let c = PauliChannel::depolarizing(num_qubits, p).map_err(value_error)?;
+        self.add(c.into(), gates, qubits, Self::pauli_slot)
     }
 
     /// Pauli error from `[(label, probability), ...]` (e.g. `[("X", 0.01), ("Z", 0.02)]`)
-    /// after every gate on as many qubits as the labels have characters.
-    fn add_pauli(&mut self, terms: Vec<(String, f64)>) -> PyResult<()> {
+    /// after every gate on as many qubits as the labels have characters, or after the
+    /// `gates` / `qubits` a rule names.
+    #[pyo3(signature = (terms, gates = None, qubits = None))]
+    fn add_pauli(
+        &mut self,
+        terms: Vec<(String, f64)>,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
         let refs: Vec<(&str, f64)> = terms.iter().map(|(l, p)| (l.as_str(), *p)).collect();
-        self.set_channel(PauliChannel::new(&refs).map_err(value_error)?)
+        let c = PauliChannel::new(&refs).map_err(value_error)?;
+        self.add(c.into(), gates, qubits, Self::pauli_slot)
     }
 
-    /// Amplitude damping (T1 decay) with probability `gamma` after every one-qubit gate.
-    fn add_amplitude_damping(&mut self, gamma: f64) -> PyResult<()> {
-        let channel = KrausChannel::amplitude_damping(gamma).map_err(value_error)?;
-        self.inner = self.inner.clone().with_one_qubit_kraus(channel);
-        Ok(())
+    /// Amplitude damping (T1 decay) with probability `gamma` after every one-qubit gate,
+    /// or after the `gates` / `qubits` a rule names.
+    #[pyo3(signature = (gamma, gates = None, qubits = None))]
+    fn add_amplitude_damping(
+        &mut self,
+        gamma: f64,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let k = KrausChannel::amplitude_damping(gamma).map_err(value_error)?;
+        self.add(k.into(), gates, qubits, Self::kraus_slot)
     }
 
-    /// Phase damping (pure dephasing) with parameter `lam` after every one-qubit gate.
-    fn add_phase_damping(&mut self, lam: f64) -> PyResult<()> {
-        let channel = KrausChannel::phase_damping(lam).map_err(value_error)?;
-        self.inner = self.inner.clone().with_one_qubit_kraus(channel);
-        Ok(())
+    /// Phase damping (pure dephasing) with parameter `lam` after every one-qubit gate, or
+    /// after the `gates` / `qubits` a rule names.
+    #[pyo3(signature = (lam, gates = None, qubits = None))]
+    fn add_phase_damping(
+        &mut self,
+        lam: f64,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let k = KrausChannel::phase_damping(lam).map_err(value_error)?;
+        self.add(k.into(), gates, qubits, Self::kraus_slot)
     }
 
     /// Thermal relaxation over `time` with times `t1`, `t2` (same unit, `t2 <= 2*t1`)
-    /// after every one-qubit gate, as Qiskit's `thermal_relaxation_error`.
-    fn add_thermal_relaxation(&mut self, t1: f64, t2: f64, time: f64) -> PyResult<()> {
-        let channel = KrausChannel::thermal_relaxation(t1, t2, time).map_err(value_error)?;
-        self.inner = self.inner.clone().with_one_qubit_kraus(channel);
-        Ok(())
+    /// towards an excited-state population `excited_state_population`, after every
+    /// one-qubit gate or the `gates` / `qubits` a rule names, as Qiskit's
+    /// `thermal_relaxation_error`.
+    #[pyo3(signature = (t1, t2, time, excited_state_population = 0.0, gates = None, qubits = None))]
+    fn add_thermal_relaxation(
+        &mut self,
+        t1: f64,
+        t2: f64,
+        time: f64,
+        excited_state_population: f64,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let k = KrausChannel::thermal_relaxation_with_excited_population(
+            t1,
+            t2,
+            time,
+            excited_state_population,
+        )
+        .map_err(value_error)?;
+        self.add(k.into(), gates, qubits, Self::kraus_slot)
+    }
+
+    /// A Kraus channel from its operators: 2×2 for a one-qubit error, 4×4 for a
+    /// two-qubit one (index `x0 + 2*x1`, `x0` the gate's first qubit, as Qiskit's
+    /// `kraus_error`). Without `gates` / `qubits`, a one-qubit channel follows every
+    /// one-qubit gate and a two-qubit channel every two-qubit gate.
+    #[pyo3(signature = (ops, gates = None, qubits = None))]
+    fn add_kraus(
+        &mut self,
+        ops: Vec<Vec<Vec<Complex64>>>,
+        gates: Option<Vec<String>>,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        let error: QuantumError = match ops.first().map(Vec::len) {
+            Some(2) => KrausChannel::new(
+                ops.iter()
+                    .map(|k| kraus_matrix::<2>(k))
+                    .collect::<PyResult<_>>()?,
+            )
+            .map_err(value_error)?
+            .into(),
+            Some(4) => TwoQubitKrausChannel::new(
+                ops.iter()
+                    .map(|k| kraus_matrix::<4>(k))
+                    .collect::<PyResult<_>>()?,
+            )
+            .map_err(value_error)?
+            .into(),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "Kraus operators must all be 2x2 or all 4x4",
+                ))
+            }
+        };
+        self.add(error, gates, qubits, Self::kraus_slot)
     }
 
     /// Readout error: a true 0 is recorded as 1 with `p1_given_0`, a true 1 as 0 with

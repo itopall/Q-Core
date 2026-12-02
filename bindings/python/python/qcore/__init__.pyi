@@ -4,7 +4,7 @@ Keep in step with `src/lib.rs`: `tests/test_qcore.py` checks that every public n
 method and parameter here exists at runtime and the other way round.
 """
 
-from typing import Literal, Optional, Union, final
+from typing import Literal, Optional, Sequence, Union, final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -75,14 +75,50 @@ class Circuit:
 
 @final
 class NoiseModel:
-    """Gate and readout errors for `run(..., noise=model)` and `Session(..., noise=model)`."""
+    """Gate and readout errors for `run(..., noise=model)` and `Session(..., noise=model)`.
+
+    With `gates` (Aer's names) and/or `qubits` (the gate's qubits, in order), an `add_*`
+    call adds a rule instead of the all-gate error: each gate gets the last matching
+    rule with qubits, else the last matching rule without, else the all-gate error.
+    """
 
     def __new__(cls) -> NoiseModel: ...
-    def add_depolarizing(self, p: float, num_qubits: int = 1) -> None: ...
-    def add_pauli(self, terms: list[tuple[str, float]]) -> None: ...
-    def add_amplitude_damping(self, gamma: float) -> None: ...
-    def add_phase_damping(self, lam: float) -> None: ...
-    def add_thermal_relaxation(self, t1: float, t2: float, time: float) -> None: ...
+    def add_depolarizing(
+        self,
+        p: float,
+        num_qubits: int = 1,
+        gates: Optional[list[str]] = None,
+        qubits: Optional[list[int]] = None,
+    ) -> None: ...
+    def add_pauli(
+        self,
+        terms: list[tuple[str, float]],
+        gates: Optional[list[str]] = None,
+        qubits: Optional[list[int]] = None,
+    ) -> None: ...
+    def add_amplitude_damping(
+        self, gamma: float, gates: Optional[list[str]] = None, qubits: Optional[list[int]] = None
+    ) -> None: ...
+    def add_phase_damping(
+        self, lam: float, gates: Optional[list[str]] = None, qubits: Optional[list[int]] = None
+    ) -> None: ...
+    def add_thermal_relaxation(
+        self,
+        t1: float,
+        t2: float,
+        time: float,
+        excited_state_population: float = 0.0,
+        gates: Optional[list[str]] = None,
+        qubits: Optional[list[int]] = None,
+    ) -> None: ...
+    def add_kraus(
+        self,
+        ops: Sequence[Union[NDArray[np.complex128], Sequence[Sequence[complex]]]],
+        gates: Optional[list[str]] = None,
+        qubits: Optional[list[int]] = None,
+    ) -> None:
+        """2x2 operators for a one-qubit error, 4x4 (index `x0 + 2*x1`, `x0` the gate's
+        first qubit, as Qiskit's `kraus_error`) for a two-qubit one."""
     def add_readout(self, p1_given_0: float, p0_given_1: float) -> None: ...
 
 @final

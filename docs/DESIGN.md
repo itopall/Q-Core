@@ -182,10 +182,27 @@ First consumer: **algorithms**, because their results are mathematically checkab
       `p_i = ‖K_i ψ‖²`, one draw picks `i`, and `K_i / √p_i` is applied with the
       one-qubit kernel. Results stay independent of the thread count.
     - Models with only Pauli channels keep the pre-sampling path, so their counts per
-      seed did not change when Kraus channels were added (#39).
+      seed did not change when Kraus channels were added (#39) or with rules (#66,
+      `tests/noise_rules.rs` pins counts from the earlier code on all three backends).
     - Thermal relaxation is amplitude damping with γ = 1 − e^{−t/T1}, followed by
-      phase damping with λ = 1 − e^{−2t(1/T2 − 1/(2·T1))}, for T2 ≤ 2·T1 and
-      excited-state population 0, as in Qiskit's default.
+      phase damping with λ = 1 − e^{−2t(1/T2 − 1/(2·T1))}, for T2 ≤ 2·T1. With an
+      excited-state population p1 the amplitude damping is generalised (towards |0⟩
+      with weight 1 − p1, towards |1⟩ with weight p1), as Qiskit's
+      `thermal_relaxation_error(..., excited_state_population)`; p1 = 0 gives the same
+      operators as before (#66).
+    - Rules (`NoiseModel::with_gate_error`, Python `gates=` / `qubits=`) attach an
+      error to named gates (Aer's names) and/or exact ordered qubits, as Aer's
+      `add_quantum_error` / `add_all_qubit_quantum_error`. Each gate gets one error:
+      the last matching rule with qubits, else the last matching rule without, else
+      the all-gate slot. Errors on the same gate are not composed (#66).
+    - Two-qubit Kraus channels (`TwoQubitKrausChannel`, 4×4 operators in Qiskit's
+      order `x0 + 2·x1`, or the product of two one-qubit channels) are sampled from
+      the state like one-qubit ones: one sequential pass for `‖K_i ψ‖²`, one draw,
+      then `K_i / √p_i` with the 4×4 kernel. The MPS backend brings the qubits
+      together by swaps and reads the probabilities from the two-site tensor (#66).
+    - `NoiseModel::kraus_for(op)` (crate-internal) returns any gate's error as Kraus
+      operators, Pauli channels included, for the DensityMatrix backend (M8). The
+      public constructors and the slots kept their behaviour, so this was additive.
     - Readout errors flip the recorded bit, not the state, as in Aer.
     - With readout errors only and terminal measurements, the circuit is still
       simulated once and sampled.
@@ -247,9 +264,10 @@ On the stabilizer backend, measuring all n qubits costs O(n³) per
 shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
 register would need a faster measure-all; `Session` and Python peeks run on the state
 vector only; circuits with mid-circuit measurement or reset still re-simulate
-every shot (branch sharing would be the next step); Kraus noise is one-qubit only
-(two-qubit errors are Pauli channels), thermal relaxation assumes an excited-state
-population of 0, and errors cannot be set per qubit or per gate name;
+every shot (branch sharing would be the next step); two errors on the same gate are
+not composed (Aer composes them; Q-Core keeps the most specific, last added one),
+multi-controlled phases on three or more qubits take no gate error, and readout
+errors are the same on every qubit;
 expectation values are exact only — no shot-based estimator yet; the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name

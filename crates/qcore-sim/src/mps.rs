@@ -586,6 +586,77 @@ impl MpsState {
         self.apply_1q(&m, q);
     }
 
+    /// Samples one operator of the two-qubit `channel` on `(q0, q1)` (one draw) and
+    /// applies it. Distant qubits are brought together by swaps first, as for gates;
+    /// at the joined pair the centre form gives `‖K_i ψ‖²` from the two-site tensor.
+    fn apply_kraus2(
+        &mut self,
+        channel: &noise::TwoQubitKrausChannel,
+        q0: Qubit,
+        q1: Qubit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<(), SimError> {
+        // Qiskit's index x0 + 2·x1 to this module's 2·x_a + x_b with a = q0.
+        let to_local = |k: &Mat4| flipped(k);
+        let ops: Vec<Mat4> = channel.ops().iter().map(to_local).collect();
+        let swap = swap4();
+        // The site of the pair's left qubit, and whether q0 is its right qubit.
+        let (site, q0_right) = if q1 > q0 {
+            for k in (q0 + 1..q1).rev() {
+                self.two_site(k, &swap)?;
+            }
+            (q0, false)
+        } else {
+            for k in q1..q0 - 1 {
+                self.two_site(k, &swap)?;
+            }
+            (q0 - 1, true)
+        };
+        let ops: Vec<Mat4> = if q0_right {
+            ops.iter().map(flipped).collect()
+        } else {
+            ops
+        };
+        self.move_centre(site);
+        let (a, b) = (&self.sites[site], &self.sites[site + 1]);
+        let (l, m, r) = (a.l, a.r, b.r);
+        let theta = matmul(&a.t, &b.t, 2 * l, m, 2 * r);
+        let probs: Vec<f64> = ops
+            .iter()
+            .map(|g| {
+                let mut p = 0.0;
+                for x in 0..l {
+                    for y in 0..r {
+                        let at = |i: usize| (x * 4 + i) * r + y;
+                        let v = [theta[at(0)], theta[at(1)], theta[at(2)], theta[at(3)]];
+                        for row in g {
+                            p += (row[0] * v[0] + row[1] * v[1] + row[2] * v[2] + row[3] * v[3])
+                                .norm_sqr();
+                        }
+                    }
+                }
+                p
+            })
+            .collect();
+        let pick = noise::pick(&probs, rng);
+        let scale = Complex64::new(1.0 / probs[pick].sqrt(), 0.0);
+        let mut g = ops[pick];
+        for z in g.iter_mut().flatten() {
+            *z *= scale;
+        }
+        self.two_site(site, &g)?;
+        if q1 > q0 {
+            for k in q0 + 1..q1 {
+                self.two_site(k, &swap)?;
+            }
+        } else {
+            for k in (q1..q0 - 1).rev() {
+                self.two_site(k, &swap)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Draws every qubit up to and including `last` once from the conditional
     /// distributions (one draw per qubit), writing the outcomes into `bits`. The centre
     /// must be at site 0, so the sites after it are right-orthonormal and the
@@ -855,6 +926,9 @@ impl MpsState {
                     }
                 }
                 Some(After::Kraus(channel, q)) => self.apply_kraus(channel, q, rng),
+                Some(After::TwoQubitKraus(channel, q0, q1)) => {
+                    self.apply_kraus2(channel, q0, q1, rng)?
+                }
                 None => {}
             }
         }
