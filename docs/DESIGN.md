@@ -333,8 +333,9 @@ M8 design (approved in #74, `docs/benchmarks/density-matrix-model.md`):
   array.
   `Session::amplitudes` on ρ is an error (a mixed state has no amplitude vector),
   and `expectation(..., noise=...)` is not routed to it: the density matrix is
-  always chosen explicitly. `method="auto"` never picks it: it is the reference backend, its memory is 4^n,
-  and including it would change the counts `auto` gives per seed.
+  always chosen explicitly. `method="auto"` never picks it: it is the reference
+  backend, its memory is 4^n, and including it would change the counts `auto`
+  gives per seed.
 
 Known follow-ups:
 
