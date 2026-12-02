@@ -60,6 +60,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Performance
 
+- MPS backend: the QR and Jacobi SVD run on split real/imaginary columns with
+  fixed-order sums and an AVX2 build, and Jacobi sweeps on matrices with 128 or more
+  columns run in blocks on all cores: 1.2–2.7× faster on every benchmark circuit with
+  χ ≥ 9; GHZ chains are about 10 % slower (`docs/benchmarks/mps-jacobi.md`)
+  ([#71](https://github.com/itopall/Q-Core/issues/71)). MPS results for a seed differ
+  from the previous version by rounding and do not depend on the thread count.
 - MPS backend: QR-preconditioned Jacobi SVD, gate fusion (`MpsOptions::fuse`,
   default on) and the operator path for distant diagonal gates: 1.7–4.0× faster on
   every benchmark circuit with χ ≥ 4 (`docs/benchmarks/mps-speedup.md`)

@@ -62,7 +62,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
        norms are updated in closed form within a sweep (#63). `faer`
        documents its results as not portable across platforms and can select FMA
        at run time, and `nalgebra` depends on `matrixmultiply`, which does; both
-       conflict with the CPU-independence invariant. All MPS work is sequential.
+       conflict with the CPU-independence invariant. QR and Jacobi run on split
+       columns (real parts, then imaginary parts) with fixed-order 8-lane sums and an
+       AVX2 build without FMA. From 128 columns the Jacobi sweeps run in blocks of 8
+       on `rayon` threads: tasks of one step share no column and the block order
+       depends only on n, so results do not depend on the thread count (#71). All
+       other MPS work is sequential.
      - The user selects the backend (`run_on`/`run_mps`). It is not picked from n,
        because its cost follows entanglement: low-entanglement circuits run 60–1250×
        faster than the state vector at 24–26 qubits, the QFT benchmark 10–1000×
@@ -362,11 +367,11 @@ Known follow-ups:
   stop the MPS run after some shots, and that work is lost. MPS
   sessions take Observables of at most 64 qubits (the `PauliString` limit), so
   larger ones need a label-based `expectation` there.
-- After #63 the SVD still takes 83–89 % of MPS time
-  (`docs/benchmarks/mps-speedup.md`). Next candidates: a blocked or parallel Jacobi
-  that keeps a fixed reduction order, and the operator path for non-diagonal distant
-  gates (`cx` has operator Schmidt rank 2), which the diagonal case suggests would
-  gain little.
+- After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. Next
+  candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
+  for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the
+  diagonal case suggests would gain little. The automatic backend choice's MPS
+  thresholds were measured before #71 and may need re-measuring.
 
 On the stabilizer backend, a `run_shots` with terminal measurements still costs one
 O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
