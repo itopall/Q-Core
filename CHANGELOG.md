@@ -1,0 +1,124 @@
+# Changelog
+
+All notable changes to Q-Core are recorded here. Versions follow
+[Semantic Versioning](https://semver.org/); before 1.0 a minor version may change
+the public API. Each item links its issue and pull request; the design decisions
+behind them are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## [0.1.0] — 2026-12-02
+
+First release. Q-Core is a classical simulator; it claims no quantum advantage.
+The crates and the Python module are not published to crates.io or PyPI.
+
+### Milestones
+
+- **M0 — circuit IR and state vector.** `qcore-ir` circuit IR with validated ops,
+  a `StateVector` backend with one- and two-qubit gates, measurement, and a
+  seeded runtime (`run(circuit, shots, seed) -> Counts`). Qubit ordering is
+  little-endian, as in Qiskit. ([#1](https://github.com/itopall/Q-Core/issues/1),
+  [#2](https://github.com/itopall/Q-Core/pull/2))
+- **M1 — reference algorithms.** Deutsch–Jozsa, Bernstein–Vazirani, QFT and
+  Grover in `qcore-algo`, cross-checked against Qiskit Aer fixtures within 1e-10.
+  ([#3](https://github.com/itopall/Q-Core/issues/3),
+  [#4](https://github.com/itopall/Q-Core/pull/4))
+- **M2 — parameters, expectation values, Python.** Parametric angles with `bind`,
+  real-weighted Pauli observables with exact expectation values, QAOA MaxCut, and
+  the PyO3 module `qcore` built with maturin.
+  ([#7](https://github.com/itopall/Q-Core/issues/7),
+  [#8](https://github.com/itopall/Q-Core/pull/8))
+- **M3 — OpenQASM 3.** `qcore-qasm` parses the subset `qiskit.qasm3.dumps` emits
+  for Q-Core's gate set and exports with `to_qasm3`; benchmark against Aer.
+  ([#9](https://github.com/itopall/Q-Core/issues/9),
+  [#10](https://github.com/itopall/Q-Core/pull/10))
+- **M4 — interactive `Session`.** `apply` / `measure` / `reset` and
+  non-collapsing peeks (`probabilities`, `amplitudes`, `probability`,
+  `expectation`, `sample`), reproducible per seed, from Rust and Python.
+  ([#35](https://github.com/itopall/Q-Core/issues/35),
+  [#36](https://github.com/itopall/Q-Core/pull/36))
+- **M5 — noise models.** Pauli channels after one- and two-qubit gates and readout
+  errors, simulated with quantum trajectories
+  ([#37](https://github.com/itopall/Q-Core/issues/37),
+  [#38](https://github.com/itopall/Q-Core/pull/38)); amplitude damping, phase
+  damping and thermal relaxation (T1/T2) as Kraus channels
+  ([#39](https://github.com/itopall/Q-Core/issues/39),
+  [#40](https://github.com/itopall/Q-Core/pull/40)). Checked against Aer's
+  density matrix.
+- **M6 — stabilizer backend.** Aaronson–Gottesman tableau for Clifford circuits,
+  Pauli expectations matching Qiskit's `StabilizerState` exactly up to 60 qubits.
+  ([#41](https://github.com/itopall/Q-Core/issues/41),
+  [#42](https://github.com/itopall/Q-Core/pull/42))
+- **M7 — matrix-product-state backend.** Runs any gate; truncation follows Aer's
+  `matrix_product_state` rule, and every run reports its discarded weight and a
+  fidelity lower bound (`run_mps`, `TruncationReport`). Design record and cost
+  model ([#44](https://github.com/itopall/Q-Core/issues/44)) and implementation
+  ([#51](https://github.com/itopall/Q-Core/issues/51)) landed in
+  [#52](https://github.com/itopall/Q-Core/pull/52).
+
+### Added after the milestones
+
+- MPS sessions (`Session::with_mps`, Python `Session(n, seed, method="mps")`) and
+  the MPS backend in the Python module.
+  ([#53](https://github.com/itopall/Q-Core/issues/53),
+  [#54](https://github.com/itopall/Q-Core/pull/54))
+- Noise models in interactive sessions (`Session::with_noise`, Python
+  `Session(n, seed, noise=model)`).
+  ([#48](https://github.com/itopall/Q-Core/issues/48),
+  [#50](https://github.com/itopall/Q-Core/pull/50))
+- OpenQASM 3 `input float[64]` parameters, `gate` definitions and `ctrl @` /
+  `ctrl(n) @` modifiers. ([#45](https://github.com/itopall/Q-Core/issues/45),
+  [#47](https://github.com/itopall/Q-Core/pull/47))
+- NumPy arrays for amplitudes, probabilities and samples, and type stubs
+  (`qcore.pyi`, `py.typed`) for the Python module.
+  ([#43](https://github.com/itopall/Q-Core/issues/43),
+  [#46](https://github.com/itopall/Q-Core/pull/46))
+- Shot sampling: a circuit whose measurements are all terminal is simulated once
+  and sampled. Counts for such circuits differ from earlier builds for the same
+  seed. ([#33](https://github.com/itopall/Q-Core/issues/33),
+  [#34](https://github.com/itopall/Q-Core/pull/34))
+
+### Performance
+
+All modes give the same results on any thread count, CPU feature set, chunk size
+or qubit map; `tests/kernel_equivalence.rs` checks them bitwise.
+
+- Faster state-vector kernels, single-qubit gate fusion and `rayon` parallelism
+  ([#13](https://github.com/itopall/Q-Core/issues/13),
+  [#14](https://github.com/itopall/Q-Core/pull/14)).
+- Two-qubit block fusion and runtime-dispatched AVX2 kernels without FMA
+  ([#15](https://github.com/itopall/Q-Core/issues/15),
+  [#16](https://github.com/itopall/Q-Core/pull/16)); three-qubit fusion was
+  modelled and rejected ([#17](https://github.com/itopall/Q-Core/issues/17),
+  [#18](https://github.com/itopall/Q-Core/pull/18)).
+- Cache blocking ([#19](https://github.com/itopall/Q-Core/issues/19),
+  [#20](https://github.com/itopall/Q-Core/pull/20),
+  [#21](https://github.com/itopall/Q-Core/issues/21),
+  [#22](https://github.com/itopall/Q-Core/pull/22)).
+- Qubit remapping for cache blocking
+  ([#23](https://github.com/itopall/Q-Core/issues/23),
+  [#24](https://github.com/itopall/Q-Core/pull/24),
+  [#25](https://github.com/itopall/Q-Core/issues/25),
+  [#26](https://github.com/itopall/Q-Core/pull/26)) with batched permutation
+  passes ([#27](https://github.com/itopall/Q-Core/issues/27),
+  [#28](https://github.com/itopall/Q-Core/pull/28),
+  [#29](https://github.com/itopall/Q-Core/issues/29),
+  [#30](https://github.com/itopall/Q-Core/pull/30)); remapping threshold
+  re-measured ([#31](https://github.com/itopall/Q-Core/issues/31),
+  [#32](https://github.com/itopall/Q-Core/pull/32)).
+
+### Project
+
+- Agent instructions and milestone status
+  ([#5](https://github.com/itopall/Q-Core/issues/5),
+  [#6](https://github.com/itopall/Q-Core/pull/6)).
+- GitHub Actions checks for the workspace and the Python bindings
+  ([#11](https://github.com/itopall/Q-Core/issues/11),
+  [#12](https://github.com/itopall/Q-Core/pull/12)).
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: no
+DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
+exact expectation values only (no shot-based estimator), and an OpenQASM subset
+without affine parameter expressions or `negctrl` / `inv` / `pow`.
+
+[0.1.0]: https://github.com/itopall/Q-Core/releases/tag/v0.1.0

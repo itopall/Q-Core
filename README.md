@@ -19,6 +19,10 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `bindings/python` | PyO3 module `qcore`, built with maturin (outside the Cargo workspace) |
 | `tools/` | Aer fixture generator, Q-Core vs Aer benchmark |
 
+The current release is **v0.1.0** (milestones M0–M7); see
+[CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
+from source as below.
+
 See [docs/DESIGN.md](docs/DESIGN.md) for decisions and milestones, and
 [docs/benchmarks/m3-statevector.md](docs/benchmarks/m3-statevector.md) for the
 current timing baseline against Aer.

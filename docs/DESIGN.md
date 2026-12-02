@@ -204,6 +204,9 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
 | Later | DensityMatrix backend | — | — |
 
+M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
+lists them.
+
 Known follow-ups:
 
 - The MPS backend has no gate fusion and no automatic backend choice. MPS

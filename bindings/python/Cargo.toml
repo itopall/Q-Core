@@ -1,7 +1,7 @@
 [package]
 name = "qcore-py"
 description = "Python bindings for Q-Core (PyO3, built with maturin)."
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 publish = false
 
