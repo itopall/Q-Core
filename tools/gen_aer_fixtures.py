@@ -12,7 +12,10 @@ simulated with AerSimulator(method="statevector"), and written to:
 - fixtures/aer/m5_noise.json        — measured circuits with Qiskit noise models
   (depolarizing_error, pauli_error, amplitude_damping_error, phase_damping_error,
   thermal_relaxation_error, ReadoutError) and their exact outcome probabilities
-  from AerSimulator(method="density_matrix").
+  from AerSimulator(method="density_matrix");
+- fixtures/aer/m6_stabilizer.json   — Qiskit random_clifford circuits (up to 60 qubits)
+  transpiled to Q-Core's Clifford gates, with exact Pauli expectation values from
+  qiskit.quantum_info.StabilizerState.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -36,6 +39,7 @@ OUT = FIXTURES / "m1_statevectors.json"
 OUT_M2 = FIXTURES / "m2_variational.json"
 OUT_M3 = FIXTURES / "m3_qasm.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
+OUT_M6 = FIXTURES / "m6_stabilizer.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -153,6 +157,7 @@ def main():
     write_m2()
     write_m3()
     write_m5()
+    write_m6()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -429,6 +434,41 @@ def write_m5():
                                         "readout confusion applied to the diagonal")
     OUT_M5.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} noise cases to {OUT_M5}")
+
+
+# ---------------------------------------------------------------- M6: stabilizer
+
+CLIFFORD_BASIS = ["h", "s", "sdg", "x", "y", "z", "cx", "cz", "swap"]
+
+
+def write_m6():
+    import numpy as np
+    from qiskit.quantum_info import Pauli, StabilizerState, random_clifford
+
+    rng = np.random.default_rng(6)
+    cases = []
+    for n, seed in ((5, 1), (20, 2), (60, 3)):
+        qc = transpile(random_clifford(n, seed=seed).to_circuit(), basis_gates=CLIFFORD_BASIS,
+                       optimization_level=0)
+        state = StabilizerState(qc)
+        # The stabilizer generators (value ±1), their pairwise products (±1) and random
+        # Pauli strings (almost always 0).
+        signed = state.clifford.to_labels(mode="S")
+        paulis = [Pauli(label) for label in signed]
+        labels = [p.to_label().lstrip("-") for p in paulis]
+        for i in range(0, n - 1, 2):
+            labels.append(paulis[i].compose(paulis[i + 1]).to_label().lstrip("-i"))
+        labels += ["".join(rng.choice(list("IXYZ"), n)) for _ in range(20)]
+        values = []
+        for label in labels:
+            value = state.expectation_value(Pauli(label))
+            values.append([label, int(round(float(np.real(value))))])
+        cases.append({"name": f"random_clifford_n{n}_s{seed}", "num_qubits": n,
+                      "qasm": qasm3.dumps(qc), "paulis": values})
+    generator = dict(GENERATOR, method="qiskit.quantum_info.StabilizerState of "
+                                        "random_clifford(...).to_circuit(), transpiled to Clifford gates")
+    OUT_M6.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} stabilizer cases to {OUT_M6}")
 
 if __name__ == "__main__":
     main()

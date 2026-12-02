@@ -8,7 +8,10 @@ use num_complex::Complex64;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
-use qcore_sim::{KrausChannel, NoiseModel, PauliChannel, ReadoutError, SimOptions, StateVector};
+use qcore_sim::{
+    Backend, KrausChannel, NoiseModel, PauliChannel, ReadoutError, SimOptions, StabilizerBackend,
+    StateVector, StateVectorBackend,
+};
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -299,19 +302,40 @@ fn statevector(
 
 /// Samples `shots` runs; keys are bitstrings with the highest clbit first. With
 /// `noise`, each shot samples its gate and readout errors (quantum trajectories).
+/// `method` is `"statevector"` (any circuit, up to 24 qubits) or `"stabilizer"`
+/// (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only).
 #[pyfunction]
-#[pyo3(signature = (circuit, shots, seed = 0, noise = None))]
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector"))]
 fn run(
     circuit: &PyCircuit,
     shots: usize,
     seed: u64,
     noise: Option<&PyNoiseModel>,
+    method: &str,
 ) -> PyResult<BTreeMap<String, usize>> {
-    let counts = match noise {
-        Some(n) => qcore_rt::run_with_noise(&circuit.inner, shots, seed, &n.inner),
-        None => qcore_rt::run(&circuit.inner, shots, seed),
-    }
-    .map_err(value_error)?;
+    let backend: Box<dyn Backend> = match method {
+        "statevector" => {
+            let b = StateVectorBackend::default();
+            Box::new(match noise {
+                Some(n) => b.with_noise(n.inner.clone()),
+                None => b,
+            })
+        }
+        "stabilizer" => {
+            let b = StabilizerBackend::default();
+            Box::new(match noise {
+                Some(n) => b.with_noise(n.inner.clone()),
+                None => b,
+            })
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown method {other:?}: use \"statevector\" or \"stabilizer\""
+            )))
+        }
+    };
+    let counts =
+        qcore_rt::run_on(backend.as_ref(), &circuit.inner, shots, seed).map_err(value_error)?;
     Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 

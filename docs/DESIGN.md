@@ -13,7 +13,17 @@ First consumer: **algorithms**, because their results are mathematically checkab
    significant bit of the basis-state index). Required for Aer cross-checks and
    QIT integration; changing it later is expensive.
 3. **Backends declare capabilities** (max qubits, gate set, noise support) so the
-   runtime can pick one. Planned: StateVector → Stabilizer → DensityMatrix → MPS.
+   runtime can pick one. Built: StateVector (any gate, ≤ 30 qubits) and Stabilizer
+   (`qcore_sim::stabilizer`, M6). Planned: DensityMatrix → MPS.
+   - The stabilizer backend is an Aaronson–Gottesman tableau with bit-packed rows:
+     O(n) per gate, O(n²) per measurement, about n²/4 bytes. It runs Clifford ops
+     only: H, S, S†, X/Y/Z, rotations by multiples of π/2, cx, cz, swap, cp/mcp with
+     λ ≡ 0 or π, plus measure and reset.
+   - Every op is compiled before the state is touched; anything else fails with
+     `SimError::NotClifford { index }`.
+   - It accepts Pauli gate errors and readout errors; Kraus channels fail with
+     `SimError::UnsupportedNoise`.
+   - Global phase is not tracked.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
    seed gives the same counts for a given Q-Core version and `SimOptions`. Q-Core ships its own xoshiro256** generator
    (`qcore_sim::SeededRng`) instead of `rand_chacha`, so a seed's output can
@@ -122,9 +132,13 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9 |
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
-| Later | Stabilizer backend | — | — |
+| M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
+| Later | DensityMatrix and MPS backends | — | — |
 
-Known follow-ups: circuits with mid-circuit measurement or reset still re-simulate
+Known follow-ups: on the stabilizer backend, measuring all n qubits costs O(n³) per
+shot (about 23 ms at 1000 qubits, 2.3 s at 5000), so sampling many shots of a large
+register would need a faster measure-all; `Session` and Python peeks run on the state
+vector only; circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step); Kraus noise is one-qubit only
 (two-qubit errors are Pauli channels), thermal relaxation assumes an excited-state
 population of 0, `Session` has no noise yet, and errors cannot be set per qubit or

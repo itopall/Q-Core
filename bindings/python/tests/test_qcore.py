@@ -159,6 +159,36 @@ class BasicTests(unittest.TestCase):
             p = (a + b) / 2
             self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9, key)
 
+    def test_stabilizer_method(self):
+        n = 200
+        ghz = qcore.Circuit(n, n)
+        ghz.h(0)
+        for q in range(1, n):
+            ghz.cx(q - 1, q)
+        ghz.measure_all()
+        counts = qcore.run(ghz, 100, seed=2, method="stabilizer")
+        self.assertEqual(set(counts), {"0" * n, "1" * n})
+        bell = qcore.Circuit(2, 2)
+        bell.h(0)
+        bell.cx(0, 1)
+        bell.measure_all()
+        noise = qcore.NoiseModel()
+        # After cx, so X or Y on one qubit breaks the correlation (an error after h
+        # acting on |+> would not show in the outcomes).
+        noise.add_depolarizing(0.1, num_qubits=2)
+        noisy = qcore.run(bell, 2000, seed=1, noise=noise, method="stabilizer")
+        self.assertGreater(noisy.get("01", 0) + noisy.get("10", 0), 0)
+        t = qcore.Circuit(1, 1)
+        t.t(0)
+        with self.assertRaises(ValueError):
+            qcore.run(t, 10, method="stabilizer")
+        with self.assertRaises(ValueError):
+            qcore.run(bell, 10, method="mps")
+        damping = qcore.NoiseModel()
+        damping.add_amplitude_damping(0.1)
+        with self.assertRaises(ValueError):
+            qcore.run(bell, 10, noise=damping, method="stabilizer")
+
     def test_noise_model_errors(self):
         noise = qcore.NoiseModel()
         with self.assertRaises(ValueError):

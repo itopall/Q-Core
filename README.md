@@ -12,7 +12,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | Path | Role |
 |---|---|
 | `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables |
-| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector first); expectation values; noise models |
+| `crates/qcore-sim` | Backends behind a `Backend` trait (state vector, stabilizer); expectation values; noise models |
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, interactive `Session` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
@@ -83,6 +83,25 @@ print(s.probabilities())         # peek: ≈ [0.5, 0, 0, 0.5], nothing collapses
 a = s.measure(0)                 # collapses; same seed + same calls = same outcomes
 print(a, s.measure(1))           # the partner always agrees
 ```
+
+### Large Clifford circuits
+
+Circuits of Clifford gates (H, S, X/Y/Z, CX, CZ, SWAP, rotations by multiples of π/2)
+run on the stabilizer backend, far beyond the state vector's 30 qubits:
+
+```python
+import qcore
+
+n = 1000
+ghz = qcore.Circuit(n, n)
+ghz.h(0)
+for q in range(1, n):
+    ghz.cx(q - 1, q)
+ghz.measure_all()
+print(qcore.run(ghz, 10, seed=1, method="stabilizer").keys())   # all 0s or all 1s
+```
+
+A non-Clifford gate (e.g. `t`) raises a `ValueError` naming the op.
 
 ### Noise
 

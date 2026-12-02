@@ -6,10 +6,12 @@ pub mod gates;
 mod kernels;
 pub mod noise;
 pub mod rng;
+pub mod stabilizer;
 pub mod statevector;
 
 pub use noise::{KrausChannel, NoiseError, NoiseModel, PauliChannel, ReadoutError};
 pub use rng::{RandomSource, SeededRng};
+pub use stabilizer::{StabilizerBackend, StabilizerState};
 pub use statevector::{SimOptions, StateVector};
 
 use qcore_ir::{Circuit, Op, Qubit};
@@ -51,6 +53,13 @@ pub enum SimError {
         qubit: usize,
         num_qubits: usize,
     },
+    /// The stabilizer backend got an op that is not Clifford (`index` in `ops()`).
+    NotClifford {
+        index: usize,
+    },
+    /// The backend cannot simulate this noise model (Kraus channels on the stabilizer
+    /// backend).
+    UnsupportedNoise,
 }
 
 impl fmt::Display for SimError {
@@ -80,6 +89,16 @@ impl fmt::Display for SimError {
             }
             SimError::QubitOutOfRange { qubit, num_qubits } => {
                 write!(f, "qubit {qubit} out of range for {num_qubits} qubits")
+            }
+            SimError::NotClifford { index } => write!(
+                f,
+                "op {index} is not a Clifford operation; use the state-vector backend"
+            ),
+            SimError::UnsupportedNoise => {
+                write!(
+                    f,
+                    "this backend supports only Pauli gate errors and readout errors"
+                )
             }
         }
     }
