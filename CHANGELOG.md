@@ -25,6 +25,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `excited_state_population=`). Existing models keep their counts per seed. Checked
   against Aer's density matrix (`fixtures/aer/noise_rules.json`).
   ([#66](https://github.com/itopall/Q-Core/issues/66))
+- Release workflow: `manylinux_2_28` x86_64 wheels for CPython 3.9–3.14 and the
+  sdist on every `v*` tag, attached to the GitHub release; PyPI publishing by
+  manual dispatch through trusted publishing (#65).
 
 ## [0.1.0] — 2026-12-02
 

@@ -143,6 +143,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
    uses maturin's mixed layout (`python/qcore/`: re-exporting `__init__.py`,
    `__init__.pyi`, `py.typed`, extension `qcore.qcore`) so wheels built from the
    sdist keep the stubs (#60). Q-Core is licensed `MIT OR Apache-2.0`.
+   Release artifacts come from `.github/workflows/release.yml` (#65): a `v*` tag
+   builds `manylinux_2_28` x86_64 wheels for CPython 3.9–3.14 and the sdist,
+   tests them and attaches them to that tag's GitHub release; PyPI upload runs
+   only from a manual dispatch on the tag with `publish: true` (trusted
+   publishing), since a private GitHub Free repository has no environment
+   reviewers to gate it.
 10. **OpenQASM 3 is the interchange format,** limited to what `qiskit.qasm3.dumps`
     emits for Q-Core's gate set (`qcore-qasm`). Registers are flattened in
     declaration order; anything outside the subset fails with a line and column
