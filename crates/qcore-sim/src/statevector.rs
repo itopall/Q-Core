@@ -1,6 +1,7 @@
 //! Dense state-vector simulation.
 
 use crate::blocking::{self, Kernel};
+use crate::branch::{self, Point};
 use crate::fusion::{expand, mul4, two_qubit_matrix};
 use crate::gates::{self, Mat2};
 use crate::kernels::{self, Mat4};
@@ -83,6 +84,7 @@ fn compose(m: Mat2, p: Option<Mat2>) -> Mat2 {
 
 /// A pending block on qubits `low < high`: `post · first · pre`, plus any further
 /// two-qubit gates on the same pair. `m` always holds the full product.
+#[derive(Clone)]
 struct Block {
     low: Qubit,
     high: Qubit,
@@ -102,6 +104,7 @@ struct Block {
 /// two-qubit gates. A block with one is replayed (pre, native kernel) and its `post`
 /// matrices go back to the single-qubit queue, so a cheap gate such as `cp` (which
 /// touches a quarter of the state) is never replaced by a dense pass.
+#[derive(Clone)]
 pub(crate) struct Fuser {
     two_qubit: bool,
     single: Vec<Option<Mat2>>,
@@ -498,6 +501,14 @@ impl StateVector {
 
     /// Projective Z-basis measurement of `q`; collapses the state and returns the outcome.
     pub fn measure(&mut self, q: Qubit, rng: &mut dyn RandomSource) -> bool {
+        let (p0, p1) = self.outcome_probabilities(q);
+        let outcome = branch::draw(rng, p0, p1);
+        self.project(q, outcome, p0, p1);
+        outcome
+    }
+
+    /// The probabilities `(p0, p1)` of measuring `q` as 0 and 1, summed in index order.
+    fn outcome_probabilities(&self, q: Qubit) -> (f64, f64) {
         let bit = 1usize << q;
         let (mut p0, mut p1) = (0.0, 0.0);
         for (i, a) in self.amps.iter().enumerate() {
@@ -507,8 +518,13 @@ impl StateVector {
                 p1 += a.norm_sqr();
             }
         }
-        // Scaling r by the total keeps the choice valid even if rounding drifted the norm.
-        let outcome = rng.next_f64() * (p0 + p1) < p1;
+        (p0, p1)
+    }
+
+    /// Collapses `q` to `outcome`, given the probabilities from
+    /// [`Self::outcome_probabilities`].
+    fn project(&mut self, q: Qubit, outcome: bool, p0: f64, p1: f64) {
+        let bit = 1usize << q;
         let scale = 1.0 / if outcome { p1 } else { p0 }.sqrt();
         for (i, a) in self.amps.iter_mut().enumerate() {
             if (i & bit != 0) == outcome {
@@ -517,7 +533,6 @@ impl StateVector {
                 *a = Complex64::new(0.0, 0.0);
             }
         }
-        outcome
     }
 
     /// Draws `shots` basis-state indices from the probabilities |amplitude|², one `rng`
@@ -614,40 +629,182 @@ impl StateVector {
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
         check_bound(circuit)?;
-        let mut fuser = self
-            .options
-            .fuse
-            .then(|| Fuser::new(self.num_qubits, self.options.fuse_two_qubit));
-        for op in circuit.ops() {
-            if let Some(f) = fuser.as_mut() {
-                if f.absorb(self, op)? {
+        let mut cursor = Cursor::new(circuit, self);
+        loop {
+            let outcome = match cursor.advance(self)? {
+                Point::End => return Ok(()),
+                Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
+                Point::Fixed(bit) => bit,
+            };
+            cursor.resolve(self, outcome, clbits);
+        }
+    }
+}
+
+/// A measurement or reset whose probabilities are known and outcome is not.
+#[derive(Clone, Copy)]
+enum Pending {
+    Measure {
+        qubit: Qubit,
+        clbit: usize,
+        p0: f64,
+        p1: f64,
+    },
+    Reset {
+        qubit: Qubit,
+        p0: f64,
+        p1: f64,
+    },
+}
+
+/// A position in a circuit's ops plus the fused work pending there: runs the ops on a
+/// state up to each measurement or reset, so the outcome can be drawn (or taken from
+/// an outcome tree) in between. [`StateVector::run_ops`] is a cursor run with a draw
+/// at every stop, so both apply the same kernels in the same order.
+#[derive(Clone)]
+pub(crate) struct Cursor<'c> {
+    ops: &'c [Op],
+    next: usize,
+    fuser: Option<Fuser>,
+    pending: Option<Pending>,
+    worked: bool,
+}
+
+impl<'c> Cursor<'c> {
+    /// A cursor at the start of `circuit` (bound, on `sv`'s register).
+    pub(crate) fn new(circuit: &'c Circuit, sv: &StateVector) -> Self {
+        Cursor {
+            ops: circuit.ops(),
+            next: 0,
+            fuser: sv
+                .options
+                .fuse
+                .then(|| Fuser::new(sv.num_qubits, sv.options.fuse_two_qubit)),
+            pending: None,
+            worked: false,
+        }
+    }
+
+    /// Runs ops on `sv` up to the next measurement or reset, whose outcome
+    /// probabilities it returns, or to the end (flushing all pending work).
+    pub(crate) fn advance(&mut self, sv: &mut StateVector) -> Result<Point, SimError> {
+        debug_assert!(self.pending.is_none(), "resolve the last point first");
+        self.worked = false;
+        while let Some(op) = self.ops.get(self.next) {
+            self.next += 1;
+            if let Some(f) = self.fuser.as_mut() {
+                if f.absorb(sv, op)? {
+                    self.worked = true;
                     continue;
                 }
                 for q in op.qubits() {
-                    f.flush_qubit(self, q);
+                    f.flush_qubit(sv, q);
                 }
             }
             match *op {
                 Op::Measure { qubit, clbit } => {
-                    self.flush_run();
-                    clbits[clbit] = self.measure(qubit, rng);
+                    sv.flush_run();
+                    let (p0, p1) = sv.outcome_probabilities(qubit);
+                    self.pending = Some(Pending::Measure {
+                        qubit,
+                        clbit,
+                        p0,
+                        p1,
+                    });
+                    return Ok(Point::Draw { p0, p1 });
                 }
                 Op::Reset { qubit } => {
-                    self.flush_run();
-                    self.reset(qubit, rng);
+                    sv.flush_run();
+                    let (p0, p1) = sv.outcome_probabilities(qubit);
+                    self.pending = Some(Pending::Reset { qubit, p0, p1 });
+                    return Ok(Point::Draw { p0, p1 });
                 }
                 _ => {
+                    self.worked = true;
                     if let Some(k) = Kernel::from_op(op)? {
-                        self.emit(k);
+                        sv.emit(k);
                     }
                 }
             }
         }
-        if let Some(f) = fuser.as_mut() {
-            f.flush_all(self);
+        if let Some(f) = self.fuser.as_mut() {
+            f.flush_all(sv);
         }
-        self.flush_run();
-        Ok(())
+        sv.flush_run();
+        Ok(Point::End)
+    }
+
+    /// Applies `outcome` at the point the last [`Self::advance`] stopped at: collapses
+    /// a measured qubit and writes its clbit, or resets the qubit.
+    pub(crate) fn resolve(&mut self, sv: &mut StateVector, outcome: bool, clbits: &mut [bool]) {
+        match self.pending.take() {
+            Some(Pending::Measure {
+                qubit,
+                clbit,
+                p0,
+                p1,
+            }) => {
+                sv.project(qubit, outcome, p0, p1);
+                clbits[clbit] = outcome;
+            }
+            Some(Pending::Reset { qubit, p0, p1 }) => {
+                sv.project(qubit, outcome, p0, p1);
+                if outcome {
+                    sv.apply_x(qubit);
+                }
+            }
+            None => debug_assert!(false, "resolve called without a pending point"),
+        }
+    }
+
+    /// Whether the last [`Self::advance`] ran or queued any op besides the point it
+    /// stopped at.
+    pub(crate) fn worked(&self) -> bool {
+        self.worked
+    }
+}
+
+/// A state vector and its cursor, for the outcome tree of
+/// [`crate::StateVectorBackend::run_shots`].
+#[derive(Clone)]
+pub(crate) struct Walker<'c> {
+    sv: StateVector,
+    cursor: Cursor<'c>,
+    clbits: Vec<bool>,
+}
+
+impl<'c> Walker<'c> {
+    /// |0…0⟩ at the start of `circuit` (bound, within the register limit).
+    pub(crate) fn new(circuit: &'c Circuit, options: SimOptions) -> Result<Self, SimError> {
+        let sv = StateVector::zero_with(circuit.num_qubits(), options)?;
+        Ok(Walker {
+            cursor: Cursor::new(circuit, &sv),
+            sv,
+            clbits: vec![false; circuit.num_clbits()],
+        })
+    }
+}
+
+impl branch::Walker for Walker<'_> {
+    fn advance(&mut self) -> Result<Point, SimError> {
+        self.cursor.advance(&mut self.sv)
+    }
+
+    fn resolve(&mut self, outcome: bool) {
+        self.cursor.resolve(&mut self.sv, outcome, &mut self.clbits);
+    }
+
+    fn clbits(&self) -> &[bool] {
+        &self.clbits
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.sv.amplitudes())
+            + self.sv.run.len() * std::mem::size_of::<Kernel>()
+    }
+
+    fn worked(&self) -> bool {
+        self.cursor.worked()
     }
 }
 

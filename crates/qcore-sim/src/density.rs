@@ -19,6 +19,7 @@
 //! - A measurement draws its outcome from the diagonal and projects ρ onto it.
 
 use crate::blocking::Kernel;
+use crate::branch::{self, Point};
 use crate::fusion::mul4;
 use crate::gates::Mat2;
 use crate::kernels::{Mat16, Mat4};
@@ -149,43 +150,15 @@ impl DensityMatrix {
             });
         }
         statevector::check_bound(circuit)?;
-        let options = self.rho.options();
-        let mut fuser = options
-            .fuse
-            .then(|| Fuser::new(self.num_qubits, options.fuse_two_qubit));
-        for op in circuit.ops() {
-            let error = noise.and_then(|m| m.kraus_for(op));
-            let plain = error.is_none() && !matches!(op, Op::Measure { .. } | Op::Reset { .. });
-            if let Some(f) = fuser.as_mut() {
-                if plain && f.absorb(&mut Passes(self), op)? {
-                    continue;
-                }
-                for q in op.qubits() {
-                    f.flush_qubit(&mut Passes(self), q);
-                }
-            }
-            match *op {
-                Op::Measure { qubit, clbit } => {
-                    // An error on a measurement acts before it.
-                    if let Some(e) = error {
-                        self.apply_error(e);
-                    }
-                    clbits[clbit] = self.measure(qubit, rng);
-                }
-                Op::Reset { qubit } => {
-                    self.reset(qubit);
-                    if let Some(e) = error {
-                        self.apply_error(e);
-                    }
-                }
-                _ => self.apply_noisy(op, error)?,
-            }
+        let mut cursor = Cursor::new(circuit, noise, self);
+        loop {
+            let outcome = match cursor.advance(self)? {
+                Point::End => return Ok(()),
+                Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
+                Point::Fixed(bit) => bit,
+            };
+            cursor.resolve(self, outcome, clbits);
         }
-        if let Some(f) = fuser.as_mut() {
-            f.flush_all(&mut Passes(self));
-        }
-        self.rho.flush_run();
-        Ok(())
     }
 
     /// Applies a unitary op followed by its error chain (if any).
@@ -357,7 +330,14 @@ impl DensityMatrix {
     /// Projective Z-basis measurement of `q`: one draw from `rng` against the
     /// outcome probabilities on the diagonal, then ρ ← PρP / p.
     pub fn measure(&mut self, q: Qubit, rng: &mut dyn RandomSource) -> bool {
-        let n = self.num_qubits;
+        let (p0, p1) = self.outcome_probabilities(q);
+        let outcome = branch::draw(rng, p0, p1);
+        self.project(q, outcome, p0, p1);
+        outcome
+    }
+
+    /// The probabilities `(p0, p1)` of measuring `q` as 0 and 1, from the diagonal.
+    fn outcome_probabilities(&mut self, q: Qubit) -> (f64, f64) {
         let (mut p0, mut p1) = (0.0, 0.0);
         for (i, d) in self.diagonal().into_iter().enumerate() {
             if i >> q & 1 == 0 {
@@ -366,8 +346,12 @@ impl DensityMatrix {
                 p1 += d;
             }
         }
-        // Scaling r by the total keeps the choice valid even if rounding drifted the trace.
-        let outcome = rng.next_f64() * (p0 + p1) < p1;
+        (p0, p1)
+    }
+
+    /// ρ ← PρP / p for `outcome` of `q`, given [`Self::outcome_probabilities`].
+    fn project(&mut self, q: Qubit, outcome: bool, p0: f64, p1: f64) {
+        let n = self.num_qubits;
         let scale = Complex64::new(1.0 / if outcome { p1 } else { p0 }, 0.0);
         // Basis k = bit(column q) + 2·bit(row q): keep only k = 0 or k = 3.
         let d = if outcome {
@@ -382,7 +366,6 @@ impl DensityMatrix {
             m,
         });
         self.rho.flush_run();
-        outcome
     }
 
     /// Resets `q` to |0⟩ as the channel `{|0⟩⟨0|, |0⟩⟨1|}`; draws nothing.
@@ -602,6 +585,123 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
     Some(out)
 }
 
+/// A position in a circuit's ops plus the fused work pending there, stopped at each
+/// measurement (resets draw nothing and run inline). [`DensityMatrix::run_ops`] is a
+/// cursor run with a draw at every stop, so the outcome tree of
+/// [`DensityMatrixBackend::run_shots`] applies the same passes in the same order.
+#[derive(Clone)]
+struct Cursor<'c> {
+    ops: &'c [Op],
+    noise: Option<&'c NoiseModel>,
+    next: usize,
+    fuser: Option<Fuser>,
+    /// `(qubit, clbit, p0, p1)` of the measurement stopped at.
+    pending: Option<(Qubit, usize, f64, f64)>,
+    worked: bool,
+}
+
+impl<'c> Cursor<'c> {
+    fn new(circuit: &'c Circuit, noise: Option<&'c NoiseModel>, dm: &DensityMatrix) -> Self {
+        let options = dm.rho.options();
+        Cursor {
+            ops: circuit.ops(),
+            noise,
+            next: 0,
+            fuser: options
+                .fuse
+                .then(|| Fuser::new(dm.num_qubits, options.fuse_two_qubit)),
+            pending: None,
+            worked: false,
+        }
+    }
+
+    fn advance(&mut self, dm: &mut DensityMatrix) -> Result<Point, SimError> {
+        debug_assert!(self.pending.is_none(), "resolve the last point first");
+        self.worked = false;
+        while let Some(op) = self.ops.get(self.next) {
+            self.next += 1;
+            let error = self.noise.and_then(|m| m.kraus_for(op));
+            let plain = error.is_none() && !matches!(op, Op::Measure { .. } | Op::Reset { .. });
+            if let Some(f) = self.fuser.as_mut() {
+                if plain && f.absorb(&mut Passes(dm), op)? {
+                    self.worked = true;
+                    continue;
+                }
+                for q in op.qubits() {
+                    f.flush_qubit(&mut Passes(dm), q);
+                }
+            }
+            match *op {
+                Op::Measure { qubit, clbit } => {
+                    // An error on a measurement acts before it.
+                    if let Some(e) = error {
+                        self.worked = true;
+                        dm.apply_error(e);
+                    }
+                    let (p0, p1) = dm.outcome_probabilities(qubit);
+                    self.pending = Some((qubit, clbit, p0, p1));
+                    return Ok(Point::Draw { p0, p1 });
+                }
+                Op::Reset { qubit } => {
+                    self.worked = true;
+                    dm.reset(qubit);
+                    if let Some(e) = error {
+                        dm.apply_error(e);
+                    }
+                }
+                _ => {
+                    self.worked = true;
+                    dm.apply_noisy(op, error)?;
+                }
+            }
+        }
+        if let Some(f) = self.fuser.as_mut() {
+            f.flush_all(&mut Passes(dm));
+        }
+        dm.rho.flush_run();
+        Ok(Point::End)
+    }
+
+    fn resolve(&mut self, dm: &mut DensityMatrix, outcome: bool, clbits: &mut [bool]) {
+        let Some((qubit, clbit, p0, p1)) = self.pending.take() else {
+            debug_assert!(false, "resolve called without a pending point");
+            return;
+        };
+        dm.project(qubit, outcome, p0, p1);
+        clbits[clbit] = outcome;
+    }
+}
+
+/// A density matrix and its cursor, for the outcome tree.
+#[derive(Clone)]
+struct Walker<'c> {
+    dm: DensityMatrix,
+    cursor: Cursor<'c>,
+    clbits: Vec<bool>,
+}
+
+impl branch::Walker for Walker<'_> {
+    fn advance(&mut self) -> Result<Point, SimError> {
+        self.cursor.advance(&mut self.dm)
+    }
+
+    fn resolve(&mut self, outcome: bool) {
+        self.cursor.resolve(&mut self.dm, outcome, &mut self.clbits);
+    }
+
+    fn clbits(&self) -> &[bool] {
+        &self.clbits
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.dm.rho.amplitudes())
+    }
+
+    fn worked(&self) -> bool {
+        self.cursor.worked
+    }
+}
+
 /// Exact mixed-state backend. Memory is 16 · 4^n bytes: 256 MiB at the default
 /// limit of 12 qubits, 4 GiB at the hard limit of 14.
 #[derive(Clone, Debug)]
@@ -648,6 +748,76 @@ impl DensityMatrixBackend {
     }
 
     /// Runs `ops` on `dm`, then applies the readout errors to `clbits`.
+    /// Shots of `rest` from copies of `base` through an outcome tree of at most
+    /// `budget` bytes: per shot, the same bits as running `rest` on a copy of `base`
+    /// (measurement draws in op order, then readout errors).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_tree(
+        &self,
+        base: &DensityMatrix,
+        rest: &Circuit,
+        full: &Circuit,
+        shots: usize,
+        rng: &mut dyn RandomSource,
+        record: &mut dyn FnMut(&[bool]),
+        budget: usize,
+    ) -> Result<(), SimError> {
+        statevector::check_bound(rest)?;
+        let measured = noise::measured_clbits(full);
+        let fresh = || {
+            Ok(Walker {
+                dm: base.clone(),
+                cursor: Cursor::new(rest, self.noise.as_ref(), base),
+                clbits: vec![false; full.num_clbits()],
+            })
+        };
+        let mut finish = |clbits: &mut [bool], rng: &mut dyn RandomSource| {
+            if let Some(noise) = &self.noise {
+                noise.misread(clbits, &measured, rng);
+            }
+        };
+        branch::run_tree(&fresh, shots, budget, rng, &mut finish, record)
+    }
+
+    /// The old per-shot path for tests: `circuit`'s ops before the first measurement
+    /// run once into a base state, and `(base, rest)` is returned; with
+    /// [`Self::per_shot`] each shot continues from a copy.
+    #[cfg(test)]
+    pub(crate) fn split(&self, circuit: &Circuit) -> Result<(DensityMatrix, Circuit), SimError> {
+        let first = circuit
+            .ops()
+            .iter()
+            .position(|op| matches!(op, Op::Measure { .. }))
+            .unwrap_or(circuit.ops().len());
+        let mut base = DensityMatrix::zero_with(circuit.num_qubits(), self.options)?;
+        let prefix = {
+            let mut p = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+            for op in &circuit.ops()[..first] {
+                p.push(op.clone()).unwrap();
+            }
+            p
+        };
+        base.run_ops(
+            &prefix,
+            self.noise.as_ref(),
+            &mut crate::SeededRng::new(0),
+            &mut [],
+        )?;
+        Ok((base, ops_from(circuit, first)))
+    }
+
+    /// One shot of the old per-shot path from [`Self::split`].
+    #[cfg(test)]
+    pub(crate) fn per_shot(
+        &self,
+        base: &DensityMatrix,
+        rest: &Circuit,
+        full: &Circuit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        self.finish_shot(&mut base.clone(), rest, full, rng)
+    }
+
     fn finish_shot(
         &self,
         dm: &mut DensityMatrix,
@@ -749,11 +919,15 @@ impl Backend for DensityMatrixBackend {
                     .all(|(i, (q, _))| ms[..i].iter().all(|(r, _)| r != q))
         });
         let Some(measurements) = terminal else {
-            for _ in 0..shots {
-                let mut dm = base.clone();
-                record(&self.finish_shot(&mut dm, &rest, circuit, rng)?);
-            }
-            return Ok(());
+            return self.run_tree(
+                &base,
+                &rest,
+                circuit,
+                shots,
+                rng,
+                record,
+                branch::TREE_BUDGET_BYTES,
+            );
         };
         // Terminal: only measurements (and ops on unmeasured qubits) follow; run the
         // latter, then sample.

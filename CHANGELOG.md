@@ -7,6 +7,21 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+**Reproducibility.** Counts per seed are unchanged from 0.3.0 on every backend:
+the change below gives the same bits, shot by shot.
+
+### Changed
+
+- **Faster many-shot runs of circuits with mid-circuit measurement or reset**
+  (#100). `run_shots` keeps an outcome tree across shots: the work up to each
+  measurement is simulated once per outcome path instead of once per shot, within
+  a 1 GiB budget per call. It covers the state-vector and stabilizer backends
+  without gate errors (readout errors are fine) and the density-matrix backend with
+  any noise model. Measured 4.8–1250× on the state vector, 45–155× on the stabilizer
+  and 2.6–23× on the density matrix (`docs/benchmarks/branch-sharing.md`).
+  Gate-error trajectories on the state vector and stabilizer, and MPS, still run
+  shot by shot.
+
 ## [0.3.0] — 2026-12-03
 
 Brings the noise model to parity with Qiskit Aer (M9), parses controlled forms of

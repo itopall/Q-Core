@@ -32,8 +32,9 @@ First consumer: **algorithms**, because their results are mathematically checkab
      outcomes and evaluates the rest as parities of them, O(m·r/64) for m
      measurements and r random outcomes instead of O(m·n²/64). The draws are the
      same as measuring a copy per shot, in the same order, so counts per seed are
-     unchanged from earlier versions. Mid-circuit measurement, reset and gate errors
-     keep the per-shot path.
+     unchanged from earlier versions. Mid-circuit measurement and reset without gate
+     errors share work through the outcome tree (decision 5); gate errors keep the
+     per-shot path.
    - The MPS backend (design `docs/benchmarks/mps-backend-model.md`, measurements
      `docs/benchmarks/mps-backend.md`) keeps site tensors in mixed canonical form and
      runs any gate:
@@ -137,10 +138,33 @@ First consumer: **algorithms**, because their results are mathematically checkab
 
    In batch mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
    after it is measured) is simulated once and sampled, with one RNG draw per shot
-   (`Backend::run_shots`). Any other circuit runs shot by shot. Both paths sample
-   the same distribution exactly. Since #33, counts for terminal-measurement
-   circuits differ from earlier versions for the same seed, which decision 4 allows
-   (same version and `SimOptions`).
+   (`Backend::run_shots`). Both paths sample the same distribution exactly. Since
+   #33, counts for terminal-measurement circuits differ from earlier versions for
+   the same seed, which decision 4 allows (same version and `SimOptions`).
+
+   Other circuits (mid-circuit measurement or reset) share work across shots in an
+   outcome tree (#100, `crates/qcore-sim/src/branch.rs`) on the state-vector and
+   stabilizer backends without gate errors, and on the density matrix with any
+   noise model (its gate errors draw nothing):
+   - Between two measurements the ops are deterministic, and each measurement (or
+     state-vector reset) draws once, so a shot is a walk down a binary tree. A node
+     holds the outcome probabilities at one measurement point and, if the segment
+     leading to it ran any op and the budget allows, the state there (fused work
+     still pending included).
+   - A shot draws exactly as the per-shot path does, follows the nodes it finds and
+     simulates only from where its path leaves the tree, from a copy of the deepest
+     stored state on its path. The per-shot path (`run_ops`) is the same cursor with
+     a draw at every stop, so both apply the same kernels in the same order and the
+     bits per seed are identical to 0.3.0, shot by shot.
+   - One call keeps at most 1 GiB of stored states and nodes (heap parts of the
+     fuser queues are not counted). Beyond it, shots replay from a shallower state
+     or run on without extending the tree; results never depend on the budget. Peak
+     memory can therefore grow by up to 1 GiB over the per-shot path (at the
+     state vector's default 24 qubits, from one 256 MiB state to five).
+   - Gate-error trajectories on the state vector and stabilizer (Pauli errors are
+     drawn per shot before the run, Kraus errors during it) and every MPS circuit
+     with mid-circuit measurement keep the per-shot path.
+   Timings: `docs/benchmarks/branch-sharing.md`.
 6. **Correctness before speed, then measured speed:** state as `Vec<Complex64>`.
    Kernels (`qcore-sim/src/kernels.rs`) work on aligned block pairs of the op's
    highest qubit, which keeps loops branch-free and lets `rayon` split work
@@ -373,7 +397,8 @@ M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
 - **Measurement and reset.** Reset is a channel (no draw), as in Aer. Terminal
   measurements sample `Re diag(ρ)` once per run with the state vector's sampler.
   Non-terminal measurements sample and project per shot after a shared prefix;
-  per-outcome branches are left out (2^k copies, no feed-forward to justify them).
+  since #100 shots share per-outcome branches through the outcome tree of decision
+  5, within its memory budget, with the same bits per seed.
   `Session::measure` samples and projects, `Session::reset` is the channel.
 - **As built (#78).** Diagonal and X-shaped one-qubit gates run as a row pass and
   a column pass (the cheap scale and swap kernels) instead of a dense 4×4 pass.
@@ -420,8 +445,6 @@ Known follow-ups:
   is fusion stopping at every error; folding a noisy two-qubit gate into its
   error's 16×16 pass, or fusing noisy one-qubit gates as superoperators, would
   change ρ by rounding (and possibly counts per seed) and needs a decision.
-  Circuits with a measured qubit used again re-run every op after the first
-  measurement per shot (no branch sharing).
 
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families; under gate noise or mid-circuit measurement a binding cap can
@@ -439,8 +462,12 @@ Known follow-ups:
 
 On the stabilizer backend, a `run_shots` with terminal measurements still costs one
 O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
-vector only; circuits with mid-circuit measurement or reset still re-simulate
-every shot (branch sharing would be the next step); noise has no `delay` or idle
+vector only; circuits with mid-circuit measurement or reset share work in an outcome
+tree (#100) except under gate-error trajectories and on MPS, and a measurement
+whose outcome is random still costs a probability and a projection pass the first
+time each branch reaches it, so a terminal `measure_all` after a mid-circuit
+measurement grows the tree by one node per measurement and shot (sampling such a
+tail at once would change the draws per seed); noise has no `delay` or idle
 errors, no Kraus channels on three or more qubits and no correlated readout errors
 (M9 record, D6); the shot-based estimator gives every group the
 same shot count and groups greedily (no shot allocation by variance, no grouping of
