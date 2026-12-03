@@ -7,6 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- OpenQASM 3: `ctrl(n) @` and `negctrl(n) @` on every standard gate (`x`, `y`, `z`,
+  `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `rx`, `ry`, `rz`, `p`, `U`, `swap`, and the
+  controlled names below) and on defined gates; the standard gates `sx`, `U`, `cy`,
+  `ch`, `crx`, `cry`, `crz`, `cu`, `ccx` and `cswap`. Qiskit's own `qasm3.dumps`
+  output for multi-controlled phases (`gate mcphase…` definitions), `mcx` and other
+  controlled gates now parses without rewriting. Controlled gates lower exactly to
+  existing ops (no IR change), so every backend runs them; `to_qasm3` writes the
+  lowered ops. ([#91](https://github.com/itopall/Q-Core/issues/91))
+
 ### Changed
 
 - Noise models match Qiskit Aer's (M9): errors on the same op compose in the order

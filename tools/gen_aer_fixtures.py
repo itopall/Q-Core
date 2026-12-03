@@ -16,6 +16,11 @@ simulated with AerSimulator(method="statevector"), and written to:
   them, and `inv @` / `pow(k) @` / `negctrl @` calls (Qiskit 2.6 writes no modifiers,
   so those call lines are Qiskit's text rewritten), with Aer state vectors of
   circuits built from Qiskit's own `inverse()`, `power()` and `ctrl_state`;
+- fixtures/aer/m3_qasm_controlled.json — qiskit.qasm3.dumps output, unmodified, with
+  controlled standard gates (ccx, cswap, ch, cy, crx/cry/crz, cu, U, sx) and the
+  `gate mcphase…` / `mcx` / controlled-gate definitions Qiskit writes for
+  MCPhaseGate, MCXGate and other controlled gates, with Aer state vectors of the
+  bound circuits;
 - fixtures/aer/m5_noise.json        — measured circuits with Qiskit noise models
   (depolarizing_error, pauli_error, amplitude_damping_error, phase_damping_error,
   thermal_relaxation_error, ReadoutError) and their exact outcome probabilities
@@ -62,7 +67,7 @@ import qiskit
 import qiskit_aer
 from qiskit import QuantumCircuit, qasm3, transpile
 from qiskit.circuit import Parameter
-from qiskit.circuit.library import MCPhaseGate, PhaseGate, XGate, ZGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
+from qiskit.circuit.library import HGate, MCPhaseGate, PhaseGate, RYGate, XGate, ZGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
 from qiskit.circuit.random import random_circuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit.transpiler import Target
@@ -74,6 +79,7 @@ OUT_M2 = FIXTURES / "m2_variational.json"
 OUT_M3 = FIXTURES / "m3_qasm.json"
 OUT_M3_CONSTRUCTS = FIXTURES / "m3_qasm_constructs.json"
 OUT_M3_MODIFIERS = FIXTURES / "m3_qasm_modifiers.json"
+OUT_M3_CONTROLLED = FIXTURES / "m3_qasm_controlled.json"
 OUT_M5 = FIXTURES / "m5_noise.json"
 OUT_M6 = FIXTURES / "m6_stabilizer.json"
 OUT_M7 = FIXTURES / "m7_mps.json"
@@ -199,6 +205,7 @@ def main():
     write_m3()
     write_m3_constructs()
     write_m3_modifiers()
+    write_m3_controlled()
     write_m5()
     write_m6()
     write_m7()
@@ -647,6 +654,117 @@ def write_m3_modifiers():
     cases.extend(modifier_cases())
     OUT_M3_MODIFIERS.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} QASM modifier cases to {OUT_M3_MODIFIERS}")
+
+
+# M3 controlled gates: Qiskit's own text for controlled and multi-controlled gates.
+
+
+def _prep4(qc):
+    """Distinct non-zero amplitudes on the first four qubits, so phases show."""
+    for q, (a, b) in enumerate([(0.31, 0.4), (1.17, -1.3), (-0.83, 0.9), (2.05, 2.2)]):
+        qc.ry(a, q)
+        qc.rz(b, q)
+    qc.cx(0, 2)
+    qc.cx(3, 1)
+
+
+def mcphase_n5():
+    qc = QuantumCircuit(5)
+    _prep4(qc)
+    qc.h(4)
+    qc.mcp(0.3, [0, 1, 2], 3)
+    qc.mcp(-1.1, [1, 3], 4)
+    qc.mcp(math.pi, [0, 1, 2, 3], 4)
+    return qc
+
+
+def mcphase_params_n4():
+    t, u = Parameter("t"), Parameter("u")
+    qc = QuantumCircuit(4)
+    _prep4(qc)
+    qc.mcp(t, [0, 1], 2)
+    # A bare parameter per call: Qiskit 2.6 fails on an mcphase angle with two
+    # parameters, and for an expression such as `2*u - 0.5` it writes a definition
+    # whose body already holds the expression and passes the expression again at the
+    # call, so its text applies it twice.
+    qc.mcp(u, [3, 2, 0], 1)
+    return qc
+
+
+def controlled_std_n4():
+    qc = QuantumCircuit(4)
+    _prep4(qc)
+    qc.ccx(0, 1, 2)
+    qc.mcx([0, 1, 3], 2)
+    qc.ch(2, 3)
+    qc.cy(1, 0)
+    qc.crx(0.61, 0, 3)
+    qc.cry(-1.4, 3, 2)
+    qc.crz(2.3, 1, 0)
+    qc.cu(0.37, -0.82, 1.74, 0.55, 2, 1)
+    qc.cswap(3, 0, 2)
+    qc.u(0.1, 0.2, 0.3, 1)
+    qc.sx(3)
+    qc.append(RYGate(0.5).control(2), [0, 1, 2])
+    qc.append(HGate().control(2, ctrl_state=1), [3, 1, 0])
+    qc.append(XGate().control(1, ctrl_state=0), [2, 1])
+    return qc
+
+
+def controlled_params_n3():
+    theta, phi = Parameter("theta"), Parameter("phi")
+    qc = QuantumCircuit(3)
+    qc.ry(0.4, 0)
+    qc.h(1)
+    qc.ry(-0.9, 2)
+    qc.cry(theta, 0, 1)
+    qc.crz(2 * theta - phi, 1, 2)
+    qc.cu(theta, phi, 0.3, theta / 2, 2, 0)
+    qc.crx(phi, 2, 1)
+    return qc
+
+
+def grover_mcphase_raw(qc):
+    """`qc` in Q-Core's basis plus MCPhaseGate, exported as Qiskit writes it: each
+    multi-controlled phase becomes a `gate mcphase…` definition and its call."""
+    lam = Parameter("λ")
+    target = Target.from_configuration(
+        basis_gates=QCORE_BASIS + ["mcphase"],
+        num_qubits=qc.num_qubits,
+        custom_name_mapping={"mcphase": MCPhaseGate(lam, qc.num_qubits - 1)},
+    )
+    return transpile(qc, target=target, optimization_level=0, seed_transpiler=1)
+
+
+def m3_controlled_cases():
+    """(name, circuit, parameter values in qasm3.dumps declaration order or None,
+    text that must be in Qiskit's output). Built on demand: Qiskit numbers anonymous
+    gate definitions globally, so building them at import would rename the gates in
+    the fixtures written before this one."""
+    return [
+        ("mcphase_n5", mcphase_n5(), None, "gate mcphase"),
+        ("mcphase_params_n4", mcphase_params_n4(), [0.83, -0.29], "gate mcphase"),
+        ("controlled_std_n4", controlled_std_n4(), None, "cswap "),
+        ("controlled_params_n3", controlled_params_n3(), [-1.21, 0.37], "cu("),
+        ("grover_n4_m3_12_k2_mcphase", grover_mcphase_raw(grover(4, [3, 12], 2)), None, "gate mcphase"),
+        ("grover_n5_m1_7_30_k1_mcphase", grover_mcphase_raw(grover(5, [1, 7, 30], 1)), None, "gate mcphase"),
+    ]
+
+
+def write_m3_controlled():
+    cases = []
+    for name, qc, values, needle in m3_controlled_cases():
+        text = qasm3.dumps(qc)
+        assert needle in text and "ctrl @" not in text, (name, text)
+        case = {"name": name, "num_qubits": qc.num_qubits, "qasm": text, "compare": "global_phase"}
+        if values is not None:
+            assert len(values) == qc.num_parameters, name
+            case["params"] = values
+            qc = qc.assign_parameters(values)
+        case["amplitudes"] = [[float(a.real), float(a.imag)] for a in statevector(qc)]
+        cases.append(case)
+    OUT_M3_CONTROLLED.write_text(json.dumps({"generator": GENERATOR, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} QASM controlled-gate cases to {OUT_M3_CONTROLLED}")
 
 
 # ---------------------------------------------------------------- M5: noise

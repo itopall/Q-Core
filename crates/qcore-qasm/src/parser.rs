@@ -3,23 +3,46 @@
 use crate::lexer::{lex, Tok, Token};
 use crate::ParseError;
 use qcore_ir::{Angle, Circuit, Gate, Op};
-use std::f64::consts::{E, PI, TAU};
+use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-/// `(parameters, qubits)` of every supported gate from `stdgates.inc`.
+/// `(parameters, qubits)` of every supported gate from `stdgates.inc`, plus the
+/// built-in `U`; the qubit count includes a gate's own controls.
 fn gate_arity(name: &str) -> Option<(usize, usize)> {
     Some(match name {
-        "id" | "x" | "y" | "z" | "h" | "s" | "sdg" | "t" | "tdg" => (0, 1),
+        "id" | "x" | "y" | "z" | "h" | "s" | "sdg" | "t" | "tdg" | "sx" => (0, 1),
         "rx" | "ry" | "rz" | "p" | "phase" => (1, 1),
-        "cx" | "CX" | "cz" | "swap" => (0, 2),
-        "cp" | "cphase" => (1, 2),
+        "U" => (3, 1),
+        "cx" | "CX" | "cy" | "cz" | "ch" | "swap" => (0, 2),
+        "cp" | "cphase" | "crx" | "cry" | "crz" => (1, 2),
+        "cu" => (4, 2),
+        "ccx" | "cswap" => (0, 3),
         _ => return None,
     })
+}
+
+/// A standard gate as `(base gate, own controls)`: `ccx` is `x` with two controls.
+/// `cu` keeps its name, since its fourth parameter is a phase on its control.
+fn split_controls(name: &str) -> (&str, usize) {
+    match name {
+        "cx" | "CX" => ("x", 1),
+        "cy" => ("y", 1),
+        "cz" => ("z", 1),
+        "ch" => ("h", 1),
+        "cp" | "cphase" => ("p", 1),
+        "crx" => ("rx", 1),
+        "cry" => ("ry", 1),
+        "crz" => ("rz", 1),
+        "ccx" => ("x", 2),
+        "cswap" => ("swap", 1),
+        "cu" => ("cu", 1),
+        _ => (name, 0),
+    }
 }
 
 /// OpenQASM features outside the subset, named in the error message.
 const UNSUPPORTED: &[&str] = &[
     "def", "defcal", "cal", "if", "else", "for", "while", "switch", "output", "const", "let",
-    "float", "int", "uint", "angle", "bool", "duration", "stretch", "delay", "box", "gphase", "U",
+    "float", "int", "uint", "angle", "bool", "duration", "stretch", "delay", "box", "gphase",
     "opaque", "return", "extern",
 ];
 
@@ -31,9 +54,6 @@ const CONSTANTS: &[&str] = &["pi", "π", "tau", "τ", "euler", "ℇ"];
 
 const NOT_LINEAR: &str =
     "angle must be a constant or a sum of constant multiples of `input` parameters";
-
-const CTRL_GATES: &str =
-    "`ctrl @` and `negctrl @` are supported only on p, phase, cp, cphase, z, cz, and on x with one control";
 
 /// Largest `|k|` accepted by `pow(k) @`.
 const MAX_POW: i64 = 1 << 20;
@@ -111,76 +131,189 @@ impl Val {
     }
 }
 
-/// The ops for one call of the standard gate `name`; a parameter that is an affine
+impl Val {
+    /// True for the constant zero, a phase that can be left out.
+    fn is_zero(&self) -> bool {
+        self.is_const() && self.constant == 0.0
+    }
+}
+
+/// A phase `e^{iλ}` on the state where every qubit of `q` is 1, one op per term of
+/// `lambda`; one qubit is a `Phase` gate.
+fn mcp(q: &[usize], lambda: &Val) -> Vec<Op> {
+    lambda.angles().into_iter().map(|a| mcp_op(q, a)).collect()
+}
+
+fn mcp_op(q: &[usize], lambda: Angle) -> Op {
+    match *q {
+        [target] => Op::Gate {
+            gate: Gate::Phase(lambda),
+            target,
+        },
+        _ => Op::Mcp {
+            qubits: q.to_vec(),
+            lambda,
+        },
+    }
+}
+
+/// The ops of the uncontrolled base gate `name` on `q`; a parameter that is an affine
 /// form gives one op per term.
-fn build_op(name: &str, params: &[Val], q: &[usize]) -> Vec<Op> {
+fn base_ops(name: &str, params: &[Val], q: &[usize]) -> Vec<Op> {
     let gate = |g: Gate| Op::Gate {
         gate: g,
         target: q[0],
     };
-    let single = |g: Gate| vec![gate(g)];
-    let rotation = |f: fn(Angle) -> Gate| -> Vec<Op> {
-        params[0].angles().into_iter().map(|a| gate(f(a))).collect()
+    let rotation = |f: fn(Angle) -> Gate, v: &Val| -> Vec<Op> {
+        v.angles().into_iter().map(|a| gate(f(a))).collect()
     };
     match name {
-        "id" => single(Gate::I),
-        "x" => single(Gate::X),
-        "y" => single(Gate::Y),
-        "z" => single(Gate::Z),
-        "h" => single(Gate::H),
-        "s" => single(Gate::S),
-        "sdg" => single(Gate::Sdg),
-        "t" => single(Gate::T),
-        "tdg" => single(Gate::Tdg),
-        "rx" => rotation(Gate::Rx),
-        "ry" => rotation(Gate::Ry),
-        "rz" => rotation(Gate::Rz),
-        "p" | "phase" => rotation(Gate::Phase),
-        "cx" | "CX" => vec![Op::Cx {
-            control: q[0],
-            target: q[1],
-        }],
-        "cz" => vec![Op::Cz { a: q[0], b: q[1] }],
-        "swap" => vec![Op::Swap { a: q[0], b: q[1] }],
-        // Only names accepted by `gate_arity` reach here; the last one is cp/cphase.
-        _ => mcp(q, &params[0]),
+        "id" => vec![gate(Gate::I)],
+        "x" => vec![gate(Gate::X)],
+        "y" => vec![gate(Gate::Y)],
+        "z" => vec![gate(Gate::Z)],
+        "h" => vec![gate(Gate::H)],
+        "s" => vec![gate(Gate::S)],
+        "sdg" => vec![gate(Gate::Sdg)],
+        "t" => vec![gate(Gate::T)],
+        "tdg" => vec![gate(Gate::Tdg)],
+        // √X = H·S·H exactly, global phase included.
+        "sx" => vec![gate(Gate::H), gate(Gate::S), gate(Gate::H)],
+        "rx" => rotation(Gate::Rx, &params[0]),
+        "ry" => rotation(Gate::Ry, &params[0]),
+        "rz" => rotation(Gate::Rz, &params[0]),
+        "p" | "phase" => rotation(Gate::Phase, &params[0]),
+        // U(θ, φ, λ) = P(φ)·Ry(θ)·P(λ) exactly; zero phases are left out.
+        "U" => {
+            let mut ops = Vec::new();
+            if !params[2].is_zero() {
+                ops.extend(rotation(Gate::Phase, &params[2]));
+            }
+            ops.extend(rotation(Gate::Ry, &params[0]));
+            if !params[1].is_zero() {
+                ops.extend(rotation(Gate::Phase, &params[1]));
+            }
+            ops
+        }
+        // Only names accepted by `gate_arity` and split by `split_controls` reach here.
+        _ => vec![Op::Swap { a: q[0], b: q[1] }],
     }
 }
 
-/// A phase on the state where every qubit of `q` is 1, one op per term of `lambda`.
-fn mcp(q: &[usize], lambda: &Val) -> Vec<Op> {
-    lambda
-        .angles()
-        .into_iter()
-        .map(|a| Op::Mcp {
-            qubits: q.to_vec(),
-            lambda: a,
-        })
-        .collect()
-}
-
-/// True when `ctrl @` with `controls` controls on the standard gate `name` is an op
-/// Q-Core has.
-fn controllable(name: &str, controls: usize) -> bool {
-    match name {
-        "p" | "phase" | "cp" | "cphase" | "z" | "cz" => true,
-        "x" => controls == 1,
-        _ => false,
+/// The ops for a call of the standard gate `name` whose first `controls` qubits
+/// (modifier controls, then the gate's own) control the rest.
+fn standard_ops(name: &str, controls: usize, params: &[Val], q: &[usize]) -> Vec<Op> {
+    let (c, targets) = q.split_at(controls);
+    let (base, _) = split_controls(name);
+    let all = |t: usize| -> Vec<usize> { c.iter().copied().chain([t]).collect() };
+    match base {
+        // cu(θ, φ, λ, γ) is a phase γ on the control plus a controlled U.
+        "cu" => {
+            let mut ops = if params[3].is_zero() {
+                Vec::new()
+            } else {
+                mcp(c, &params[3])
+            };
+            for op in base_ops("U", &params[..3], targets) {
+                ops.extend(controlled(op, c).unwrap_or_default());
+            }
+            ops
+        }
+        "sx" if !c.is_empty() => {
+            let h = Op::Gate {
+                gate: Gate::H,
+                target: targets[0],
+            };
+            let mut ops = vec![h.clone()];
+            ops.extend(mcp(&all(targets[0]), &Val::num(FRAC_PI_2)));
+            ops.push(h);
+            ops
+        }
+        _ => {
+            let ops = base_ops(base, params, targets);
+            if c.is_empty() {
+                return ops;
+            }
+            // Base ops are gates, swaps and phases, all of which can be controlled.
+            ops.into_iter()
+                .flat_map(|op| controlled(op, c).unwrap_or_default())
+                .collect()
+        }
     }
 }
 
-/// The ops for `ctrl(n) @ name(params) q...`; `name` passed `controllable`.
-fn build_controlled(name: &str, controls: usize, params: &[Val], q: &[usize]) -> Vec<Op> {
-    match name {
-        "x" => vec![Op::Cx {
-            control: q[0],
-            target: q[1],
-        }],
-        "z" if controls == 1 => vec![Op::Cz { a: q[0], b: q[1] }],
-        "z" | "cz" => mcp(q, &Val::num(PI)),
-        // p, phase, cp, cphase: a phase on the state where every qubit is 1.
-        _ => mcp(q, &params[0]),
-    }
+/// `op` controlled on every qubit of `c` (not empty), in existing ops: each one-qubit
+/// gate is written `U = V·diag(e^{ia}, e^{ib})·V†`, so the controlled gate is
+/// `V · Mcp(c, a) · Mcp(c + target, b) · V†` on the target; one control keeps `Cx`/`Cz`.
+/// `None` for measure, reset and barrier.
+fn controlled(op: Op, c: &[usize]) -> Option<Vec<Op>> {
+    let with = |q: &[usize]| -> Vec<usize> { c.iter().chain(q).copied().collect() };
+    let one = |gate: Gate, target: usize| Op::Gate { gate, target };
+    // Controlled Z and X on `t`.
+    let cz = |t: usize| match *c {
+        [a] => Op::Cz { a, b: t },
+        _ => mcp_op(&with(&[t]), Angle::Value(PI)),
+    };
+    let cx = |t: usize| match *c {
+        [control] => vec![Op::Cx { control, target: t }],
+        _ => vec![one(Gate::H, t), cz(t), one(Gate::H, t)],
+    };
+    // Rz(θ) = diag(e^{-iθ/2}, e^{iθ/2}).
+    let crz = |a: Angle, t: usize| vec![mcp_op(c, a.scaled(-0.5)), mcp_op(&with(&[t]), a)];
+    let around = |before: Vec<Op>, middle: Vec<Op>, after: Vec<Op>| -> Vec<Op> {
+        before.into_iter().chain(middle).chain(after).collect()
+    };
+    Some(match op {
+        Op::Gate { gate, target: t } => match gate {
+            Gate::I => Vec::new(),
+            Gate::X => cx(t),
+            // Y = S·X·S†.
+            Gate::Y => around(vec![one(Gate::Sdg, t)], cx(t), vec![one(Gate::S, t)]),
+            Gate::Z => vec![cz(t)],
+            // H = Ry(π/4)·Z·Ry(-π/4).
+            Gate::H => vec![
+                one(Gate::Ry(Angle::Value(-FRAC_PI_4)), t),
+                cz(t),
+                one(Gate::Ry(Angle::Value(FRAC_PI_4)), t),
+            ],
+            Gate::S => vec![mcp_op(&with(&[t]), Angle::Value(FRAC_PI_2))],
+            Gate::Sdg => vec![mcp_op(&with(&[t]), Angle::Value(-FRAC_PI_2))],
+            Gate::T => vec![mcp_op(&with(&[t]), Angle::Value(FRAC_PI_4))],
+            Gate::Tdg => vec![mcp_op(&with(&[t]), Angle::Value(-FRAC_PI_4))],
+            Gate::Phase(a) => vec![mcp_op(&with(&[t]), a)],
+            Gate::Rz(a) => crz(a, t),
+            // Rx = H·Rz·H.
+            Gate::Rx(a) => around(vec![one(Gate::H, t)], crz(a, t), vec![one(Gate::H, t)]),
+            // Ry = (S·H)·Rz·(S·H)†.
+            Gate::Ry(a) => around(
+                vec![one(Gate::Sdg, t), one(Gate::H, t)],
+                crz(a, t),
+                vec![one(Gate::H, t), one(Gate::S, t)],
+            ),
+        },
+        Op::Cx { control, target } => controlled(one(Gate::X, target), &with(&[control]))?,
+        Op::Cz { a, b } => vec![mcp_op(&with(&[a, b]), Angle::Value(PI))],
+        // SWAP = CX(b→a)·CX(a→b)·CX(b→a); only the middle one needs the controls.
+        Op::Swap { a, b } => around(
+            vec![Op::Cx {
+                control: b,
+                target: a,
+            }],
+            controlled(
+                Op::Cx {
+                    control: a,
+                    target: b,
+                },
+                c,
+            )?,
+            vec![Op::Cx {
+                control: b,
+                target: a,
+            }],
+        ),
+        Op::Mcp { qubits, lambda } => vec![mcp_op(&with(&qubits), lambda)],
+        Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => return None,
+    })
 }
 
 /// The inverse of one lowered op: self-inverse gates stay, `s`/`t` swap with their
@@ -735,7 +868,7 @@ impl Parser {
                 self.expect_sym(";")?;
                 self.push_measures(&t, q, c)
             }
-            _ => self.err(&t, format!("unknown gate or statement `{word}` (supported gates: id x y z h s sdg t tdg rx ry rz p cx cz swap cp, and gates defined with `gate`)")),
+            _ => self.err(&t, format!("unknown gate or statement `{word}` (supported gates: the standard gates of stdgates.inc except u1/u2/u3, `U`, and gates defined with `gate`)")),
         }
     }
 
@@ -918,9 +1051,6 @@ impl Parser {
             (None, Some(g)) => (self.gates[g].params.len(), self.gates[g].qubits.len()),
             (None, None) => return self.err(&nt, format!("unknown gate `{name}`")),
         };
-        if controls > 0 && (custom.is_some() || !controllable(&name, controls)) {
-            return self.err(&nt, CTRL_GATES);
-        }
         let params = self.call_params()?;
         if params.len() != num_params {
             return self.err(
@@ -944,16 +1074,32 @@ impl Parser {
         }
         self.expect_sym(";")?;
         for tuple in self.broadcast(at, &operands)? {
+            // A lowered call may leave a qubit untouched (`ctrl @ id`, a control on a
+            // gate whose body skips a qubit), so `Circuit::push` would not see a repeat.
+            // A repeat in a standard call inside a body is reported at the outermost
+            // call, like any invalid op a body produces.
+            if let Some(q) = repeated(&tuple) {
+                let (line, col) = match custom {
+                    Some(_) => (at.line, at.col),
+                    None => self.position(at),
+                };
+                return Err(ParseError::new(
+                    line,
+                    col,
+                    format!("qubit {q} used twice in one gate call"),
+                ));
+            }
             let start = self.ops.len();
             match custom {
-                Some(g) => self.expand(at, g, &params, &tuple)?,
+                Some(g) => {
+                    self.expand(at, g, &params, &tuple[controls..])?;
+                    if controls > 0 {
+                        self.control_since(at, start, &tuple[..controls])?;
+                    }
+                }
                 None => {
-                    let ops = if controls > 0 {
-                        build_controlled(&name, controls, &params, &tuple)
-                    } else {
-                        build_op(&name, &params, &tuple)
-                    };
-                    for op in ops {
+                    let own = split_controls(&name).1;
+                    for op in standard_ops(&name, controls + own, &params, &tuple) {
                         self.push_op(op, at);
                     }
                 }
@@ -961,6 +1107,22 @@ impl Parser {
             if mods.exponent != 1 || mods.controls.contains(&true) {
                 self.apply_modifiers(at, start, &mods, &tuple)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Controls the ops pushed since `start` (one call of a defined gate) on `c`, the
+    /// qubits of the `ctrl`/`negctrl` modifiers.
+    fn control_since(&mut self, at: &Token, start: usize, c: &[usize]) -> Result<(), ParseError> {
+        let body: Vec<(Op, usize, usize)> = self.ops.drain(start..).collect();
+        for (op, line, col) in body {
+            match controlled(op, c) {
+                Some(ops) => self.ops.extend(ops.into_iter().map(|op| (op, line, col))),
+                None => return self.err(at, "this operation cannot be controlled"),
+            }
+        }
+        if self.ops.len() - start > MAX_EXPANSION {
+            return self.err(at, "the modified gate expands to too many operations");
         }
         Ok(())
     }
@@ -1025,13 +1187,6 @@ impl Parser {
         params: &[Val],
         qubits: &[usize],
     ) -> Result<(), ParseError> {
-        if let Some(q) = qubits
-            .iter()
-            .enumerate()
-            .find_map(|(k, q)| qubits[..k].contains(q).then_some(q))
-        {
-            return self.err(at, format!("qubit {q} used twice in one gate call"));
-        }
         if self.frames.is_empty() {
             self.site = (at.line, at.col);
         }
@@ -1064,6 +1219,14 @@ impl Parser {
         self.pos = pos;
         Ok(())
     }
+}
+
+/// The first qubit that appears twice in `qubits`.
+fn repeated(qubits: &[usize]) -> Option<usize> {
+    qubits
+        .iter()
+        .enumerate()
+        .find_map(|(k, &q)| qubits[..k].contains(&q).then_some(q))
 }
 
 fn describe(tok: &Tok) -> String {

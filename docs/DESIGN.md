@@ -227,11 +227,26 @@ First consumer: **algorithms**, because their results are mathematically checkab
       and qubits, the constants and the gates defined before it (no recursion). Its
       statements are checked when it is called; an invalid op it produces is
       reported at the outermost call.
-    - `ctrl @` / `ctrl(n) @` apply where Q-Core has the op: `p`, `phase`, `cp`,
-      `cphase`, `z` and `cz` become a multi-controlled phase (`ctrl @ z` stays
-      `cz`), `x` with one control becomes `cx`. Other gates and custom gates are
-      rejected. `Op::Mcp` on three or more qubits exports as `ctrl(n) @ p(λ)`, so
-      every Q-Core circuit is exportable.
+    - The gates are those of `stdgates.inc` except `u1`, `u2`, `u3` (whose
+      `gphase` differs between the spec and Qiskit's importer), plus the built-in
+      `U`. Controlled gates lower to existing ops with no `qcore-ir` change (#91):
+      writing a one-qubit gate as `U = V·diag(e^{ia}, e^{ib})·V†`, `ctrl(n) @ U` applies
+      `V†` to the target, `Mcp(controls, a)`, `Mcp(controls + target, b)`, then `V` (`Rz`
+      gives `a = -θ/2, b = θ/2`; `Rx`, `Ry`, `x`, `y`, `h`, `sx` conjugate it or a
+      controlled Z by `H`, `S·H` or `Ry(π/4)`), which is exact, global phase of `U`
+      included, up to rounding. One control keeps `cx`/`cz`; a controlled swap is
+      `cx · ctrl @ cx · cx`; `U(θ, φ, λ) = P(φ)·Ry(θ)·P(λ)`; `sx = H·S·H`;
+      `cu(θ, φ, λ, γ)` adds `p(γ)` on its control. The standard controlled names
+      (`cx`, `cy`, `cz`, `ch`, `cp`, `crx`, `cry`, `crz`, `cu`, `ccx`, `cswap`) are
+      their base gate with one or two own controls, after any modifier controls.
+      `ctrl @` on a defined gate controls every op of its inlined body. Every
+      backend runs the result unchanged; the stabilizer backend accepts the
+      single-controlled `x`, `y`, `z` and rejects the rest as non-Clifford. Two
+      costs were accepted: `to_qasm3` writes the lowered ops rather than `ctrl @ h`
+      (same unitary), and a noise model attaches errors to the lowered ops' names
+      (`h`, `mcphase`, …), never to `ccx` or `ch`.
+    - `Op::Mcp` on three or more qubits exports as `ctrl(n) @ p(λ)`, so every
+      Q-Core circuit is exportable.
     - `negctrl @` / `negctrl(n) @` take the same gates and mix with `ctrl @` (controls
       come first, in modifier order): X on each negated control, the controlled op,
       X again. `inv @` reverses the lowered ops and inverts each (`s`↔`sdg`,
@@ -241,14 +256,20 @@ First consumer: **algorithms**, because their results are mathematically checkab
       `inv` and controls commute, so modifier order never changes the unitary.
       Everything lowers to existing ops, with no new IR gate; the lowered circuit is
       what `to_qasm3` writes back (no modifiers except `ctrl(n) @ p`).
-    - Qiskit 2.6 neither writes nor reads `ctrl @` modifiers (its exporter
-      decomposes `MCPhaseGate` into gates outside the subset); it writes no `inv @`,
-      `pow` or `negctrl` either. `fixtures/aer/m3_qasm_modifiers.json` therefore
-      holds Qiskit's own affine expressions and Qiskit text whose call lines are
-      rewritten to the modifiers, checked against Aer circuits built from
-      `inverse()`, `power()` and `ctrl_state`. The Grover fixtures in
-      `fixtures/aer/m3_qasm_constructs.json` are therefore Qiskit's text with
-      `mcphase(λ)` calls rewritten to `ctrl(n) @ p(λ)`, checked against Aer.
+    - Qiskit 2.6 writes no `ctrl @`, `negctrl @`, `inv @` or `pow` modifiers. It
+      writes `MCPhaseGate`, `MCXGate` and other controlled gates as `gate`
+      definitions over standard gates (`crz`, `cu`, `ccx`, …), which parse as they
+      are: `fixtures/aer/m3_qasm_controlled.json` holds that text unmodified with
+      Aer state vectors. `fixtures/aer/m3_qasm_modifiers.json` holds Qiskit's own
+      affine expressions and Qiskit text whose call lines are rewritten to the
+      modifiers, checked against Aer circuits built from `inverse()`, `power()` and
+      `ctrl_state`; the Grover fixtures in `m3_qasm_constructs.json` declare
+      `mcphase` a basis gate and rewrite its calls to `ctrl(n) @ p(λ)`, so they test
+      a multi-controlled phase kept as one op.
+    - Qiskit 2.6 mis-exports an `mcphase` whose angle is a parameter expression: the
+      definition's body already holds the expression and the call passes it again,
+      so the text applies it twice (and two parameters in one angle fail to
+      export). Q-Core reads such text as written; the fixtures use bare parameters.
 11. **Noise is simulated with quantum trajectories on the state vector**
     (`qcore_sim::noise`):
     - A `NoiseModel` holds all-gate slots, one channel after every one-qubit gate
@@ -321,7 +342,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M0 | IR, StateVector, 1- and 2-qubit gates, measure, seed | Bell/GHZ amplitudes match analytic values; norm preserved (property tests) | Done — #1, PR #2 |
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
-| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45; affine angles, `negctrl`/`inv`/`pow` — #73 |
+| M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45; affine angles, `negctrl`/`inv`/`pow` — #73; controlled forms of every gate, Qiskit's `mcphase` definitions — #91 |
 | M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35; noise — #48 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
@@ -422,11 +443,10 @@ module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name
 and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
 and are not compared; the QASM
-subset takes only affine parameter expressions (#73), `pow(k) @` only for a constant
-integer k, and `ctrl @`/`negctrl @` only on the phase gates, `z`, `cz` and `x` with
-one control, so other controlled forms (e.g. `ccx`) are missing; Qiskit's own exporter
-still writes multi-controlled phases as definitions outside the subset (transpile
-them away, or keep `mcphase` and rewrite it as the fixtures do); fusion stops at two-qubit blocks on purpose — a cost model showed
+subset takes only affine parameter expressions (#73) and `pow(k) @` only for a
+constant integer k, has no `u1`/`u2`/`u3`, and lowers controlled gates to phases and
+one-qubit gates, so `to_qasm3` and noise models see the lowered ops (#91); Qiskit
+2.6 mis-exports an `mcphase` whose angle is a parameter expression (decision 10); fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain
 only for memory-bound runs and a loss elsewhere
 (`docs/benchmarks/three-qubit-fusion-model.md`); cache blocking only covers
