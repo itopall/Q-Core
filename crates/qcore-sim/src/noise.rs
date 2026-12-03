@@ -14,7 +14,9 @@
 //!
 //! Errors attach to gates through the model's all-gate slots (`with_one_qubit_error`,
 //! `with_one_qubit_kraus`, `with_two_qubit_error`) or through rules
-//! ([`NoiseModel::with_gate_error`]) that name gates and/or qubits.
+//! ([`NoiseModel::with_gate_error`]) that name gates and/or qubits. Several errors on
+//! the same gate compose in the order they were added, as in Qiskit Aer (M9,
+//! `docs/noise-parity.md`).
 
 use crate::gates::{Mat2, Mat4};
 use crate::rng::RandomSource;
@@ -22,6 +24,7 @@ use crate::statevector::StateVector;
 use crate::SimError;
 use num_complex::Complex64;
 use qcore_ir::{Circuit, Gate, Op, Qubit};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 /// Errors raised when building a noise model.
@@ -72,7 +75,7 @@ impl fmt::Display for NoiseError {
             ),
             NoiseError::UnknownGate { name } => write!(
                 f,
-                "no noise rule for gate {name:?}: use id, x, y, z, h, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap or cp"
+                "no noise rule for gate {name:?}: use id, x, y, z, h, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap, cp, mcphase, measure or reset"
             ),
             NoiseError::InvalidQubits { qubits, expected } => write!(
                 f,
@@ -93,15 +96,34 @@ fn probability(value: f64) -> Result<f64, NoiseError> {
 }
 
 /// One-qubit Paulis an error can apply (the identity is "no error").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Pauli {
     X,
     Y,
     Z,
 }
 
-/// A Pauli channel on one or two qubits: with probability `p_P` the Pauli string `P`
-/// follows the gate, otherwise nothing does.
+/// The product of two Paulis up to phase (`None` is the identity).
+fn pauli_product(a: Option<Pauli>, b: Option<Pauli>) -> Option<Pauli> {
+    let bits = |p: Option<Pauli>| match p {
+        None => 0u8,
+        Some(Pauli::X) => 1,
+        Some(Pauli::Z) => 2,
+        Some(Pauli::Y) => 3,
+    };
+    match bits(a) ^ bits(b) {
+        0 => None,
+        1 => Some(Pauli::X),
+        2 => Some(Pauli::Z),
+        _ => Some(Pauli::Y),
+    }
+}
+
+/// The largest Pauli channel, in qubits: `depolarizing(8)` already has 65 535 terms.
+pub const MAX_PAULI_QUBITS: usize = 8;
+
+/// A Pauli channel on 1 to [`MAX_PAULI_QUBITS`] qubits: with probability `p_P` the Pauli
+/// string `P` follows the gate, otherwise nothing does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PauliChannel {
     num_qubits: usize,
@@ -113,7 +135,8 @@ impl PauliChannel {
     /// A channel from `(label, probability)` pairs. Labels follow Qiskit: one character
     /// per qubit from `IXYZ`, the rightmost character acting on the gate's first qubit
     /// (`"ZX"` on `cx(c, t)` is X on `c`, Z on `t`). The identity takes the remaining
-    /// probability, so it is not listed.
+    /// probability, so it is not listed. Labels longer than [`MAX_PAULI_QUBITS`] are
+    /// [`NoiseError::InvalidPauliLabel`].
     pub fn new(terms: &[(&str, f64)]) -> Result<Self, NoiseError> {
         let num_qubits = terms.first().map_or(1, |(label, _)| label.len());
         let mut parsed = Vec::with_capacity(terms.len());
@@ -122,7 +145,7 @@ impl PauliChannel {
             let bad = || NoiseError::InvalidPauliLabel {
                 label: label.to_owned(),
             };
-            if label.len() != num_qubits || !(1..=2).contains(&num_qubits) {
+            if label.len() != num_qubits || !(1..=MAX_PAULI_QUBITS).contains(&num_qubits) {
                 return Err(bad());
             }
             let paulis = label
@@ -151,13 +174,14 @@ impl PauliChannel {
         })
     }
 
-    /// Depolarizing channel `ρ → (1 − p) ρ + p · I / 2^n` on `num_qubits` (1 or 2),
-    /// Qiskit's convention: each of the 4^n − 1 non-identity Paulis has probability
-    /// `p / 4^n`, so `p` may go up to `4^n / (4^n − 1)`.
+    /// Depolarizing channel `ρ → (1 − p) ρ + p · I / 2^n` on `num_qubits` (1 to
+    /// [`MAX_PAULI_QUBITS`]; more is [`NoiseError::WrongChannelSize`]), Qiskit's
+    /// convention: each of the 4^n − 1 non-identity Paulis has probability `p / 4^n`, so
+    /// `p` may go up to `4^n / (4^n − 1)`.
     pub fn depolarizing(num_qubits: usize, p: f64) -> Result<Self, NoiseError> {
-        if !(1..=2).contains(&num_qubits) {
+        if !(1..=MAX_PAULI_QUBITS).contains(&num_qubits) {
             return Err(NoiseError::WrongChannelSize {
-                expected: 2,
+                expected: MAX_PAULI_QUBITS,
                 found: num_qubits,
             });
         }
@@ -190,6 +214,72 @@ impl PauliChannel {
 
     pub fn num_qubits(&self) -> usize {
         self.num_qubits
+    }
+
+    /// True when no term has a nonzero probability (Aer's `ideal()`).
+    fn is_ideal(&self) -> bool {
+        self.terms.iter().all(|(_, p)| *p == 0.0)
+    }
+
+    /// The terms with the identity first, carrying the remaining probability.
+    fn terms_with_identity(&self) -> impl Iterator<Item = (Vec<Option<Pauli>>, f64)> + '_ {
+        let rest = 1.0 - self.terms.iter().map(|(_, p)| p).sum::<f64>();
+        std::iter::once((vec![None; self.num_qubits], rest.max(0.0)))
+            .chain(self.terms.iter().cloned())
+    }
+
+    /// `self` followed by `next` as one channel (Aer's `compose`): probabilities multiply
+    /// and the Pauli strings multiply, the phase dropped. Terms keep the order in which
+    /// they first appear, `self`'s terms outermost.
+    fn then(&self, next: &PauliChannel) -> PauliChannel {
+        let mut terms: Vec<(Vec<Option<Pauli>>, f64)> = Vec::new();
+        let mut index: HashMap<Vec<Option<Pauli>>, usize> = HashMap::new();
+        for (a, pa) in self.terms_with_identity() {
+            for (b, pb) in next.terms_with_identity() {
+                let product: Vec<Option<Pauli>> = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&x, &y)| pauli_product(x, y))
+                    .collect();
+                if product.iter().all(Option::is_none) {
+                    continue;
+                }
+                match index.get(&product) {
+                    Some(&i) => terms[i].1 += pa * pb,
+                    None => {
+                        index.insert(product.clone(), terms.len());
+                        terms.push((product, pa * pb));
+                    }
+                }
+            }
+        }
+        PauliChannel {
+            num_qubits: self.num_qubits,
+            terms,
+        }
+    }
+
+    /// Every term on `qubits` (the gate's qubits, in order), identity first, as
+    /// `(x, z, p)`: bit masks over the register of the qubits where the Pauli has an X
+    /// part (X, Y) and a Z part (Z, Y).
+    pub(crate) fn masks(&self, qubits: &[Qubit]) -> Vec<(usize, usize, f64)> {
+        self.terms_with_identity()
+            .map(|(ps, p)| {
+                let (mut x, mut z) = (0usize, 0usize);
+                for (&q, pauli) in qubits.iter().zip(&ps) {
+                    match pauli {
+                        Some(Pauli::X) => x |= 1 << q,
+                        Some(Pauli::Z) => z |= 1 << q,
+                        Some(Pauli::Y) => {
+                            x |= 1 << q;
+                            z |= 1 << q;
+                        }
+                        None => {}
+                    }
+                }
+                (x, z, p)
+            })
+            .collect()
     }
 
     /// One draw: the Pauli string to apply, or `None` for no error.
@@ -498,6 +588,23 @@ impl QuantumError {
             QuantumError::TwoQubitKraus(_) => 2,
         }
     }
+
+    /// True when the error is the identity up to a global phase: a Pauli channel whose
+    /// probabilities are all 0, or a single Kraus operator equal to a phase times the
+    /// identity within 1e-12 (Aer's `ideal()`).
+    pub fn is_ideal(&self) -> bool {
+        match self {
+            QuantumError::Pauli(p) => p.is_ideal(),
+            QuantumError::Kraus(k) => k.ops.len() == 1 && phase_identity(&k.ops[0]),
+            QuantumError::TwoQubitKraus(k) => k.ops.len() == 1 && phase_identity(&k.ops[0]),
+        }
+    }
+}
+
+/// True when `k` is `e^{iφ} · I` within 1e-12 per entry.
+fn phase_identity<const N: usize>(k: &[[Complex64; N]; N]) -> bool {
+    let d = k[0][0];
+    (0..N).all(|r| (0..N).all(|c| (k[r][c] - if r == c { d } else { ZERO }).norm() <= 1e-12))
 }
 
 impl From<PauliChannel> for QuantumError {
@@ -518,8 +625,11 @@ impl From<TwoQubitKrausChannel> for QuantumError {
     }
 }
 
-/// Gate names a rule can name, with the number of qubits of each gate.
-const GATE_NAMES: [(&str, usize); 17] = [
+/// Number of qubits of `mcphase` in [`GATE_NAMES`]: any number from 3 on.
+const ANY_FROM_3: usize = 0;
+
+/// Names a rule can name, with the number of qubits of each (Aer's names).
+const GATE_NAMES: [(&str, usize); 20] = [
     ("id", 1),
     ("x", 1),
     ("y", 1),
@@ -537,10 +647,32 @@ const GATE_NAMES: [(&str, usize); 17] = [
     ("cz", 2),
     ("swap", 2),
     ("cp", 2),
+    ("mcphase", ANY_FROM_3),
+    ("measure", 1),
+    ("reset", 1),
 ];
 
-/// The name of `op` as a noise rule names it, if a rule can name it (Aer's names; a
-/// one-qubit `mcp` is `p`, a two-qubit one `cp`).
+/// True for the names of unitary gates (not `measure` or `reset`).
+fn is_gate(name: &str) -> bool {
+    !matches!(name, "measure" | "reset")
+}
+
+/// The gates a rule or slot without names covers for an error on `size` qubits:
+/// every unitary gate on that many qubits (`mcphase` from 3 qubits on), never
+/// `measure` or `reset`.
+fn gates_of_size(size: usize) -> Vec<&'static str> {
+    if size >= 3 {
+        return vec!["mcphase"];
+    }
+    GATE_NAMES
+        .iter()
+        .filter(|&&(name, arity)| arity == size && is_gate(name))
+        .map(|&(name, _)| name)
+        .collect()
+}
+
+/// The name of `op` as a noise rule names it (Aer's names; a one-qubit `mcp` is `p`, a
+/// two-qubit one `cp`, a larger one `mcphase`).
 fn gate_name(op: &Op) -> Option<&'static str> {
     Some(match op {
         Op::Gate { gate, .. } => match gate {
@@ -564,9 +696,11 @@ fn gate_name(op: &Op) -> Option<&'static str> {
         Op::Mcp { qubits, .. } => match qubits.len() {
             1 => "p",
             2 => "cp",
-            _ => return None,
+            _ => "mcphase",
         },
-        Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => return None,
+        Op::Measure { .. } => "measure",
+        Op::Reset { .. } => "reset",
+        Op::Barrier => return None,
     })
 }
 
@@ -574,27 +708,47 @@ fn gate_name(op: &Op) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq)]
 struct Rule {
     /// Gate names; empty for every gate with as many qubits as the error.
-    gates: Vec<String>,
+    gates: Vec<&'static str>,
     /// The op's qubits, in order; `None` for any qubits.
     qubits: Option<Vec<Qubit>>,
     error: QuantumError,
 }
 
-impl Rule {
-    fn matches(&self, name: &str, qubits: &[Qubit]) -> bool {
-        qubits.len() == self.error.num_qubits()
-            && (self.gates.is_empty() || self.gates.iter().any(|g| g == name))
-            && self.qubits.as_deref().is_none_or(|q| q == qubits)
+/// The errors that follow one op, in the order they act. Adjacent Pauli channels are
+/// folded into one, so a chain of Pauli channels is a single channel (one draw).
+type Chain = Vec<QuantumError>;
+
+fn push_error(chain: &mut Chain, error: &QuantumError) {
+    if let (Some(QuantumError::Pauli(last)), QuantumError::Pauli(next)) = (chain.last_mut(), error)
+    {
+        *last = last.then(next);
+    } else {
+        chain.push(error.clone());
     }
+}
+
+/// Every op's error chain, resolved once when the model changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ErrorTable {
+    /// `(name, number of qubits)` → the slot, then the rules without qubits, in the
+    /// order they were added.
+    defaults: BTreeMap<(&'static str, usize), Chain>,
+    /// `name` → `(qubits, rules with exactly those qubits in the order added)`.
+    locals: BTreeMap<&'static str, Vec<(Vec<Qubit>, Chain)>>,
 }
 
 /// A gate error as Kraus operators on the op's qubits, for exact (density-matrix)
 /// simulation: Pauli channels become `√p_P · P` plus `√(1 − Σ p) · I`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum KrausOps {
-    One(Vec<Mat2>, Qubit),
-    /// Operators in Qiskit's order (`x_0 + 2·x_1`) on `(q0, q1)`, the op's qubit order.
-    Two(Vec<Mat4>, Qubit, Qubit),
+    /// The chain's channels in the order they act, each as its Kraus operators.
+    One(Vec<Vec<Mat2>>, Qubit),
+    /// As `One`, with operators in Qiskit's order (`x_0 + 2·x_1`) on `(q0, q1)`, the
+    /// op's qubit order.
+    Two(Vec<Vec<Mat4>>, Qubit, Qubit),
+    /// A Pauli channel on three or more qubits, in the op's qubit order (its 4^k × 4^k
+    /// superoperator is never built).
+    Pauli(PauliChannel, Vec<Qubit>),
 }
 
 fn pauli_matrix(p: Option<Pauli>) -> Mat2 {
@@ -618,21 +772,35 @@ fn mul2(a: &Mat2, b: &Mat2) -> Mat2 {
     out
 }
 
-/// The error that follows one op of a trajectory, from [`NoiseModel::after`].
-pub(crate) enum After<'a> {
-    /// Pauli gates to apply now (empty for no error).
-    Paulis(Vec<Op>),
-    /// A Kraus channel on this qubit, to be sampled from the state.
-    Kraus(&'a KrausChannel, Qubit),
-    /// A two-qubit Kraus channel on the op's qubits `(q0, q1)`, in their order.
-    TwoQubitKraus(&'a TwoQubitKrausChannel, Qubit, Qubit),
+/// The one-qubit Pauli channel's Kraus operators `√p_P · P`, identity first.
+fn pauli_kraus1(channel: &PauliChannel) -> Vec<Mat2> {
+    channel
+        .terms_with_identity()
+        .map(|(ps, p)| {
+            let m = pauli_matrix(ps[0]);
+            let s = real(p.sqrt());
+            [[m[0][0] * s, m[0][1] * s], [m[1][0] * s, m[1][1] * s]]
+        })
+        .collect()
 }
 
-/// The error a noise model attaches to one op.
-enum Attached<'a> {
-    Pauli(&'a PauliChannel),
-    Kraus(&'a KrausChannel, Qubit),
-    TwoQubitKraus(&'a TwoQubitKrausChannel, Qubit, Qubit),
+/// The two-qubit Pauli channel's Kraus operators `√p_P · P`, identity first, in
+/// Qiskit's order (`x_0 + 2·x_1`).
+fn pauli_kraus2(channel: &PauliChannel) -> Vec<Mat4> {
+    channel
+        .terms_with_identity()
+        .map(|(ps, p)| {
+            let (a, b) = (pauli_matrix(ps[0]), pauli_matrix(ps[1]));
+            let s = real(p.sqrt());
+            let mut k = [[ZERO; 4]; 4];
+            for (r, row) in k.iter_mut().enumerate() {
+                for (c, cell) in row.iter_mut().enumerate() {
+                    *cell = a[r & 1][c & 1] * b[r >> 1][c >> 1] * s;
+                }
+            }
+            k
+        })
+        .collect()
 }
 
 /// Misreading a measured bit: it is recorded flipped with these probabilities. The
@@ -653,6 +821,11 @@ impl ReadoutError {
         })
     }
 
+    /// True when no bit is ever flipped (Aer's `ideal()`).
+    pub fn is_ideal(&self) -> bool {
+        self.p1_given_0 == 0.0 && self.p0_given_1 == 0.0
+    }
+
     /// One draw: the recorded bit for a true `bit`.
     fn read(&self, bit: bool, rng: &mut dyn RandomSource) -> bool {
         let flip = if bit {
@@ -668,21 +841,30 @@ impl ReadoutError {
     }
 }
 
-/// Which errors a backend adds: one channel (Pauli or Kraus) after every one-qubit gate,
-/// one Pauli channel after every two-qubit gate (`cx`, `cz`, `swap` and two-qubit
-/// `cp`/`mcp`; multi-controlled phases on more qubits get none), and a readout error on
-/// every measured clbit.
+/// Which errors a backend adds, resolved per op as in Qiskit Aer:
 ///
-/// Rules from [`NoiseModel::with_gate_error`] refine this per gate name and qubits. Each
-/// gate gets exactly one error: the last added rule naming its qubits that matches,
-/// else the last added rule without qubits that matches, else the all-gate slot.
+/// - The all-gate slots put one channel after every one-qubit gate (Pauli or Kraus)
+///   and one Pauli channel after every two-qubit gate (`cx`, `cz`, `swap` and
+///   two-qubit `cp`/`mcp`); multi-controlled phases on more qubits, `measure` and
+///   `reset` get no slot error.
+/// - Rules from [`NoiseModel::with_gate_error`] add errors per gate name and qubits.
+/// - An op's errors are a chain. If any rule names the op's exact qubits, the chain is
+///   those rules in the order they were added (they replace the rest). Otherwise it is
+///   the slot, then the matching rules without qubits in the order they were added.
+///   The chain acts in that order; adjacent Pauli channels fold into one.
+/// - An error on `measure` acts before the measurement; every other error after its op.
+/// - A readout error on every measured clbit, or per qubit
+///   ([`NoiseModel::with_readout_error_on`]), which replaces it on that qubit.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoiseModel {
     one_qubit: Option<PauliChannel>,
     one_qubit_kraus: Option<KrausChannel>,
     two_qubit: Option<PauliChannel>,
     readout: Option<ReadoutError>,
+    /// Per-qubit readout errors, in the order first set.
+    qubit_readout: Vec<(Qubit, ReadoutError)>,
     rules: Vec<Rule>,
+    table: ErrorTable,
 }
 
 impl NoiseModel {
@@ -692,37 +874,46 @@ impl NoiseModel {
     }
 
     /// Adds `channel` (on one qubit) after every one-qubit gate, replacing any
-    /// one-qubit channel set before.
+    /// one-qubit channel set before. It acts before the rules without qubits.
     pub fn with_one_qubit_error(mut self, channel: PauliChannel) -> Result<Self, NoiseError> {
         expect_size(&channel, 1)?;
         self.one_qubit = Some(channel);
         self.one_qubit_kraus = None;
+        self.rebuild();
         Ok(self)
     }
 
     /// Adds the Kraus `channel` after every one-qubit gate, replacing any one-qubit
-    /// channel set before.
+    /// channel set before. It acts before the rules without qubits.
     pub fn with_one_qubit_kraus(mut self, channel: KrausChannel) -> Self {
         self.one_qubit_kraus = Some(channel);
         self.one_qubit = None;
+        self.rebuild();
         self
     }
 
-    /// Adds `channel` (on two qubits) after every two-qubit gate.
+    /// Adds `channel` (on two qubits) after every two-qubit gate, replacing any
+    /// two-qubit channel set before. It acts before the rules without qubits.
     pub fn with_two_qubit_error(mut self, channel: PauliChannel) -> Result<Self, NoiseError> {
         expect_size(&channel, 2)?;
         self.two_qubit = Some(channel);
+        self.rebuild();
         Ok(self)
     }
 
-    /// Attaches `error` to the gates named in `gates` (Aer's names: `id`, `x`, `y`, `z`,
-    /// `h`, `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `p`, `cx`, `cz`, `swap`, `cp`;
-    /// empty for every gate with as many qubits as the error) when they act on exactly
+    /// Adds `error` to the ops named in `gates` (Aer's names: `id`, `x`, `y`, `z`, `h`,
+    /// `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `p`, `cx`, `cz`, `swap`, `cp`, `mcphase`
+    /// for a multi-controlled phase on three or more qubits, `measure`, `reset`; empty
+    /// for every unitary gate with as many qubits as the error) when they act on exactly
     /// `qubits`, in that order (`None` for any qubits), as Aer's `add_quantum_error` /
-    /// `add_all_qubit_quantum_error`. The error replaces, for those gates, the all-gate
-    /// slot and any earlier rule of the same kind (with or without qubits); errors are
-    /// not composed. For a two-qubit error, its first qubit is the gate's first qubit
-    /// (the control of `cx`).
+    /// `add_all_qubit_quantum_error`.
+    ///
+    /// Errors added for the same op compose in the order they were added; an error with
+    /// qubits replaces, on those qubits, the slot and the errors without qubits (see
+    /// [`NoiseModel`]). An ideal error ([`QuantumError::is_ideal`]) is checked and then
+    /// ignored, as in Aer. For a two-qubit error, its first qubit is the gate's first
+    /// qubit (the control of `cx`). `measure` and `reset` take one-qubit errors; the
+    /// error on `measure` acts before the measurement.
     pub fn with_gate_error(
         mut self,
         error: impl Into<QuantumError>,
@@ -731,6 +922,7 @@ impl NoiseModel {
     ) -> Result<Self, NoiseError> {
         let error = error.into();
         let size = error.num_qubits();
+        let mut names = Vec::with_capacity(gates.len());
         for &name in gates {
             match GATE_NAMES.iter().find(|(n, _)| *n == name) {
                 None => {
@@ -738,13 +930,19 @@ impl NoiseModel {
                         name: name.to_owned(),
                     })
                 }
-                Some(&(_, arity)) if arity != size => {
+                Some(&(_, ANY_FROM_3)) if size < 3 => {
+                    return Err(NoiseError::WrongChannelSize {
+                        expected: 3,
+                        found: size,
+                    })
+                }
+                Some(&(_, arity)) if arity != ANY_FROM_3 && arity != size => {
                     return Err(NoiseError::WrongChannelSize {
                         expected: arity,
                         found: size,
                     })
                 }
-                Some(_) => {}
+                Some(&(n, _)) => names.push(n),
             }
         }
         if let Some(qs) = qubits {
@@ -756,135 +954,212 @@ impl NoiseModel {
                 });
             }
         }
+        if error.is_ideal() {
+            return Ok(self);
+        }
         self.rules.push(Rule {
-            gates: gates.iter().map(|g| (*g).to_owned()).collect(),
+            gates: names,
             qubits: qubits.map(<[Qubit]>::to_vec),
             error,
         });
+        self.rebuild();
         Ok(self)
     }
 
-    /// Adds `error` to every measured clbit.
+    /// Adds `error` to every measured clbit, replacing any all-qubit readout error set
+    /// before. A per-qubit error replaces it on its qubit.
     pub fn with_readout_error(mut self, error: ReadoutError) -> Self {
         self.readout = Some(error);
         self
     }
 
-    /// True when any gate has an error channel (each shot then needs its own run).
+    /// Sets the readout error of measurements of `qubit`, replacing the all-qubit error
+    /// and any earlier error set for that qubit, as Aer's `add_readout_error(e, [q])`. An
+    /// ideal error is ignored, as in Aer. A clbit takes the error of the qubit whose
+    /// measurement wrote it last.
+    pub fn with_readout_error_on(mut self, qubit: Qubit, error: ReadoutError) -> Self {
+        if error.is_ideal() {
+            return self;
+        }
+        match self.qubit_readout.iter_mut().find(|(q, _)| *q == qubit) {
+            Some(entry) => entry.1 = error,
+            None => self.qubit_readout.push((qubit, error)),
+        }
+        self
+    }
+
+    /// True when any op has an error channel (each shot then needs its own run).
     pub fn has_gate_errors(&self) -> bool {
-        self.one_qubit.is_some()
-            || self.one_qubit_kraus.is_some()
-            || self.two_qubit.is_some()
-            || !self.rules.is_empty()
+        !self.table.defaults.is_empty() || !self.table.locals.is_empty()
     }
 
     /// True when errors depend on the state, so they are sampled during the run.
     pub(crate) fn has_kraus(&self) -> bool {
-        self.one_qubit_kraus.is_some()
+        let kraus = |chain: &Chain| chain.iter().any(|e| !matches!(e, QuantumError::Pauli(_)));
+        self.table.defaults.values().any(kraus)
             || self
-                .rules
-                .iter()
-                .any(|r| !matches!(r.error, QuantumError::Pauli(_)))
+                .table
+                .locals
+                .values()
+                .flatten()
+                .any(|(_, chain)| kraus(chain))
     }
 
-    fn attached(&self, op: &Op) -> Option<Attached<'_>> {
-        let qubits = op.qubits();
-        let name = gate_name(op)?;
-        let rule = |with_qubits: bool| {
-            self.rules
-                .iter()
-                .rev()
-                .find(|r| r.qubits.is_some() == with_qubits && r.matches(name, &qubits))
-        };
-        if let Some(rule) = rule(true).or_else(|| rule(false)) {
-            return Some(match &rule.error {
-                QuantumError::Pauli(p) => Attached::Pauli(p),
-                QuantumError::Kraus(k) => Attached::Kraus(k, qubits[0]),
-                QuantumError::TwoQubitKraus(k) => Attached::TwoQubitKraus(k, qubits[0], qubits[1]),
-            });
-        }
-        match qubits.len() {
-            1 => match &self.one_qubit_kraus {
-                Some(k) => Some(Attached::Kraus(k, qubits[0])),
-                None => self.one_qubit.as_ref().map(Attached::Pauli),
-            },
-            2 => self.two_qubit.as_ref().map(Attached::Pauli),
-            _ => None,
-        }
-    }
-
-    /// The error after `op` as Kraus operators on its qubits, or `None` for no error.
-    /// For backends that apply channels exactly (the density matrix, M8).
-    pub(crate) fn kraus_for(&self, op: &Op) -> Option<KrausOps> {
-        let qubits = op.qubits();
-        Some(match self.attached(op)? {
-            Attached::Kraus(k, q) => KrausOps::One(k.ops().to_vec(), q),
-            Attached::TwoQubitKraus(k, q0, q1) => KrausOps::Two(k.ops().to_vec(), q0, q1),
-            Attached::Pauli(channel) => {
-                let rest = 1.0 - channel.terms.iter().map(|(_, p)| p).sum::<f64>();
-                let terms = std::iter::once((vec![None; channel.num_qubits], rest.max(0.0)))
-                    .chain(channel.terms.iter().cloned());
-                match qubits[..] {
-                    [q] => KrausOps::One(
-                        terms
-                            .map(|(ps, p)| {
-                                let m = pauli_matrix(ps[0]);
-                                let s = real(p.sqrt());
-                                [[m[0][0] * s, m[0][1] * s], [m[1][0] * s, m[1][1] * s]]
-                            })
-                            .collect(),
-                        q,
-                    ),
-                    [q0, q1] => KrausOps::Two(
-                        terms
-                            .map(|(ps, p)| {
-                                let (a, b) = (pauli_matrix(ps[0]), pauli_matrix(ps[1]));
-                                let s = real(p.sqrt());
-                                let mut k = [[ZERO; 4]; 4];
-                                for (r, row) in k.iter_mut().enumerate() {
-                                    for (c, cell) in row.iter_mut().enumerate() {
-                                        *cell = a[r & 1][c & 1] * b[r >> 1][c >> 1] * s;
-                                    }
-                                }
-                                k
-                            })
-                            .collect(),
-                        q0,
-                        q1,
-                    ),
-                    _ => return None,
+    /// Resolves every op's chain from the slots and rules.
+    fn rebuild(&mut self) {
+        let mut table = ErrorTable::default();
+        let slots = [
+            (
+                1,
+                self.one_qubit_kraus
+                    .clone()
+                    .map(QuantumError::Kraus)
+                    .or_else(|| self.one_qubit.clone().map(QuantumError::Pauli)),
+            ),
+            (2, self.two_qubit.clone().map(QuantumError::Pauli)),
+        ];
+        for (size, slot) in &slots {
+            if let Some(error) = slot {
+                for name in gates_of_size(*size) {
+                    push_error(table.defaults.entry((name, *size)).or_default(), error);
                 }
             }
+        }
+        for rule in &self.rules {
+            let size = rule.error.num_qubits();
+            let names = if rule.gates.is_empty() {
+                gates_of_size(size)
+            } else {
+                rule.gates.clone()
+            };
+            for name in names {
+                match &rule.qubits {
+                    None => {
+                        push_error(table.defaults.entry((name, size)).or_default(), &rule.error)
+                    }
+                    Some(qs) => {
+                        let list = table.locals.entry(name).or_default();
+                        let i = match list.iter().position(|(q, _)| q == qs) {
+                            Some(i) => i,
+                            None => {
+                                list.push((qs.clone(), Chain::new()));
+                                list.len() - 1
+                            }
+                        };
+                        push_error(&mut list[i].1, &rule.error);
+                    }
+                }
+            }
+        }
+        self.table = table;
+    }
+
+    /// The errors after `op` (before it for a measurement), in the order they act.
+    fn chain(&self, op: &Op) -> &[QuantumError] {
+        let Some(name) = gate_name(op) else {
+            return &[];
+        };
+        let qubits = op.qubits();
+        if let Some((_, chain)) = self
+            .table
+            .locals
+            .get(name)
+            .and_then(|list| list.iter().find(|(q, _)| *q == qubits))
+        {
+            return chain;
+        }
+        self.table
+            .defaults
+            .get(&(name, qubits.len()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The errors of `op` as Kraus operators on its qubits, in the order they act, or
+    /// `None` for no error. For backends that apply channels exactly (the density
+    /// matrix, M8). The error of a measurement acts before it.
+    pub(crate) fn kraus_for(&self, op: &Op) -> Option<KrausOps> {
+        let chain = self.chain(op);
+        if chain.is_empty() {
+            return None;
+        }
+        let qubits = op.qubits();
+        Some(match qubits[..] {
+            [q] => KrausOps::One(
+                chain
+                    .iter()
+                    .map(|e| match e {
+                        QuantumError::Pauli(p) => pauli_kraus1(p),
+                        QuantumError::Kraus(k) => k.ops.clone(),
+                        QuantumError::TwoQubitKraus(_) => {
+                            unreachable!("rules match only errors of the op's size")
+                        }
+                    })
+                    .collect(),
+                q,
+            ),
+            [q0, q1] => KrausOps::Two(
+                chain
+                    .iter()
+                    .map(|e| match e {
+                        QuantumError::Pauli(p) => pauli_kraus2(p),
+                        QuantumError::TwoQubitKraus(k) => k.ops.clone(),
+                        QuantumError::Kraus(_) => {
+                            unreachable!("rules match only errors of the op's size")
+                        }
+                    })
+                    .collect(),
+                q0,
+                q1,
+            ),
+            _ => match chain {
+                // Errors on three or more qubits are Pauli channels, which fold into one.
+                [QuantumError::Pauli(p)] => KrausOps::Pauli(p.clone(), qubits),
+                _ => unreachable!("chains on 3+ qubits hold one folded Pauli channel"),
+            },
         })
     }
 
-    /// The error after `op` in a trajectory: Pauli gates sampled now (one draw from
-    /// `rng` when the op has a Pauli channel), or a Kraus channel the backend samples
-    /// from its own state. Backends other than the state vector use this.
-    pub(crate) fn after(&self, op: &Op, rng: &mut dyn RandomSource) -> After<'_> {
-        match self.attached(op) {
-            Some(Attached::Pauli(channel)) => {
-                let ops = channel
-                    .sample(rng)
-                    .map(|paulis| {
-                        op.qubits()
-                            .iter()
-                            .zip(paulis)
-                            .filter_map(|(&q, p)| p.map(|p| pauli_op(p, q)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                After::Paulis(ops)
-            }
-            Some(Attached::Kraus(channel, q)) => After::Kraus(channel, q),
-            Some(Attached::TwoQubitKraus(channel, q0, q1)) => After::TwoQubitKraus(channel, q0, q1),
-            None => After::Paulis(Vec::new()),
+    /// The Pauli gates of one draw from `channel` on `qubits` (none for no error).
+    fn sample_paulis(
+        channel: &PauliChannel,
+        qubits: &[Qubit],
+        rng: &mut dyn RandomSource,
+    ) -> Vec<Op> {
+        channel
+            .sample(rng)
+            .map(|paulis| {
+                qubits
+                    .iter()
+                    .zip(paulis)
+                    .filter_map(|(&q, p)| p.map(|p| pauli_op(p, q)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The errors of `op` for a trajectory backend, each as a [`Step`]: Pauli channels
+    /// are sampled now (one draw each), Kraus channels are left to the backend to
+    /// sample from its state. Steps run after `op`, or before it for a measurement
+    /// ([`is_before`]).
+    pub(crate) fn steps<'a>(&'a self, op: &Op, rng: &mut dyn RandomSource) -> Vec<Step<'a>> {
+        let chain = self.chain(op);
+        if chain.is_empty() {
+            return Vec::new();
         }
+        let qubits = op.qubits();
+        chain
+            .iter()
+            .map(|e| match e {
+                QuantumError::Pauli(c) => Step::Paulis(Self::sample_paulis(c, &qubits, rng)),
+                QuantumError::Kraus(k) => Step::Kraus(k, qubits[0]),
+                QuantumError::TwoQubitKraus(k) => Step::TwoQubitKraus(k, qubits[0], qubits[1]),
+            })
+            .collect()
     }
 
     /// Runs `circuit` on `state` with this model's errors, writing measurements into
     /// `clbits`: Kraus models sample during the run ([`Self::run_trajectory`]), Pauli-only
-    /// models pre-sample their errors (one draw per noisy gate, in op order), then the
+    /// models pre-sample their errors (one draw per noisy op, in op order), then the
     /// readout error takes one draw per measured clbit, in clbit order. This is the draw
     /// order of one shot of the state-vector backend.
     pub(crate) fn run(
@@ -906,9 +1181,9 @@ impl NoiseModel {
     }
 
     /// Runs `circuit` on `state` with Kraus errors sampled during the run: gates between
-    /// noisy points run fused; after each noisy one-qubit gate the queued gates run and a
-    /// Kraus operator is sampled (one draw); Pauli errors are sampled when their gate is
-    /// reached (one draw) and queued as gates. Measurements write into `clbits`.
+    /// noisy points run fused; at each Kraus channel the queued ops run and a Kraus
+    /// operator is sampled (one draw); Pauli errors are sampled when their op is reached
+    /// (one draw per channel) and queued as gates. Measurements write into `clbits`.
     pub(crate) fn run_trajectory(
         &self,
         state: &mut StateVector,
@@ -921,72 +1196,101 @@ impl NoiseModel {
             "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers";
         let mut queued = Circuit::new(n, m);
         for op in circuit.ops() {
-            queued.push(op.clone()).expect(valid);
-            match self.attached(op) {
-                Some(Attached::Pauli(channel)) => {
-                    if let Some(paulis) = channel.sample(rng) {
-                        for (&q, pauli) in op.qubits().iter().zip(paulis) {
-                            if let Some(p) = pauli {
-                                queued.push(pauli_op(*p, q)).expect(valid);
-                            }
+            let before = is_before(op);
+            if !before {
+                queued.push(op.clone()).expect(valid);
+            }
+            for step in self.steps(op, rng) {
+                match step {
+                    Step::Paulis(paulis) => {
+                        for p in paulis {
+                            queued.push(p).expect(valid);
                         }
                     }
+                    Step::Kraus(channel, q) => {
+                        state.run_ops(&queued, rng, clbits)?;
+                        queued = Circuit::new(n, m);
+                        channel.apply(state, q, rng);
+                    }
+                    Step::TwoQubitKraus(channel, q0, q1) => {
+                        state.run_ops(&queued, rng, clbits)?;
+                        queued = Circuit::new(n, m);
+                        channel.apply(state, q0, q1, rng);
+                    }
                 }
-                Some(Attached::Kraus(channel, q)) => {
-                    state.run_ops(&queued, rng, clbits)?;
-                    queued = Circuit::new(n, m);
-                    channel.apply(state, q, rng);
-                }
-                Some(Attached::TwoQubitKraus(channel, q0, q1)) => {
-                    state.run_ops(&queued, rng, clbits)?;
-                    queued = Circuit::new(n, m);
-                    channel.apply(state, q0, q1, rng);
-                }
-                None => {}
+            }
+            if before {
+                queued.push(op.clone()).expect(valid);
             }
         }
         state.run_ops(&queued, rng, clbits)
     }
 
-    /// The circuit with one sampled error after each noisy gate, as X/Y/Z gates; one
-    /// draw from `rng` per noisy gate, in op order.
+    /// The circuit with one sampled error at each noisy op, as X/Y/Z gates (before a
+    /// measurement, after any other op); one draw from `rng` per noisy op, in op order.
     pub(crate) fn sample_errors(&self, circuit: &Circuit, rng: &mut dyn RandomSource) -> Circuit {
         let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
         let valid =
             "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers";
         debug_assert!(!self.has_kraus(), "Kraus errors are sampled during the run");
         for op in circuit.ops() {
-            out.push(op.clone()).expect(valid);
-            let qubits = op.qubits();
-            let channel = match self.attached(op) {
-                Some(Attached::Pauli(c)) => Some(c),
-                _ => None,
-            };
-            if let Some(paulis) = channel.and_then(|c| c.sample(rng)) {
-                for (&q, pauli) in qubits.iter().zip(paulis) {
-                    if let Some(p) = pauli {
-                        out.push(pauli_op(*p, q)).expect(valid);
+            let before = is_before(op);
+            if !before {
+                out.push(op.clone()).expect(valid);
+            }
+            for step in self.steps(op, rng) {
+                if let Step::Paulis(paulis) = step {
+                    for p in paulis {
+                        out.push(p).expect(valid);
                     }
                 }
+            }
+            if before {
+                out.push(op.clone()).expect(valid);
             }
         }
         out
     }
 
-    /// Applies the readout error to every clbit a measurement writes, one draw each in
-    /// clbit order.
+    /// The readout error of a measurement of `qubit`, if any.
+    fn readout_for(&self, qubit: Qubit) -> Option<&ReadoutError> {
+        self.qubit_readout
+            .iter()
+            .find(|(q, _)| *q == qubit)
+            .map(|(_, e)| e)
+            .or(self.readout.as_ref())
+    }
+
+    /// Applies the readout errors to every clbit a measurement writes (`measured[c]` is
+    /// the qubit measured into clbit `c` last), one draw per clbit that has an error,
+    /// in clbit order.
     pub(crate) fn misread(
         &self,
         clbits: &mut [bool],
-        measured: &[bool],
+        measured: &[Option<Qubit>],
         rng: &mut dyn RandomSource,
     ) {
-        if let Some(r) = &self.readout {
-            for (bit, _) in clbits.iter_mut().zip(measured).filter(|(_, &m)| m) {
+        for (bit, q) in clbits.iter_mut().zip(measured) {
+            if let Some(r) = q.and_then(|q| self.readout_for(q)) {
                 *bit = r.read(*bit, rng);
             }
         }
     }
+}
+
+/// One error of an op's chain in a trajectory, from [`NoiseModel::steps`].
+pub(crate) enum Step<'a> {
+    /// Pauli gates sampled for this channel (empty for no error).
+    Paulis(Vec<Op>),
+    /// A Kraus channel on this qubit, to be sampled from the state.
+    Kraus(&'a KrausChannel, Qubit),
+    /// A two-qubit Kraus channel on the op's qubits `(q0, q1)`, in their order.
+    TwoQubitKraus(&'a TwoQubitKrausChannel, Qubit, Qubit),
+}
+
+/// True when an op's errors act before it (a measurement), not after.
+pub(crate) fn is_before(op: &Op) -> bool {
+    matches!(op, Op::Measure { .. })
 }
 
 fn expect_size(channel: &PauliChannel, expected: usize) -> Result<(), NoiseError> {
@@ -1009,12 +1313,13 @@ fn pauli_op(p: Pauli, target: Qubit) -> Op {
     Op::Gate { gate, target }
 }
 
-/// Clbits written by some measurement of `circuit`.
-pub(crate) fn measured_clbits(circuit: &Circuit) -> Vec<bool> {
-    let mut measured = vec![false; circuit.num_clbits()];
+/// For each clbit, the qubit whose measurement writes it last (`None` if never
+/// measured).
+pub(crate) fn measured_clbits(circuit: &Circuit) -> Vec<Option<Qubit>> {
+    let mut measured = vec![None; circuit.num_clbits()];
     for op in circuit.ops() {
-        if let Op::Measure { clbit, .. } = *op {
-            measured[clbit] = true;
+        if let Op::Measure { qubit, clbit } = *op {
+            measured[clbit] = Some(qubit);
         }
     }
     measured
@@ -1071,8 +1376,11 @@ mod tests {
             gate: Gate::X,
             target: 3,
         };
-        let Some(KrausOps::One(ops, 3)) = model.kraus_for(&x) else {
+        let Some(KrausOps::One(chain, 3)) = model.kraus_for(&x) else {
             panic!("one-qubit Pauli as Kraus")
+        };
+        let [ops] = &chain[..] else {
+            panic!("one channel")
         };
         assert_eq!(ops.len(), 3);
         // √0.7·I, √0.1·X, √0.2·Z.
@@ -1083,25 +1391,70 @@ mod tests {
             control: 2,
             target: 0,
         };
-        let Some(KrausOps::Two(ops, 2, 0)) = model.kraus_for(&cx) else {
+        let Some(KrausOps::Two(chain, 2, 0)) = model.kraus_for(&cx) else {
             panic!("two-qubit Pauli as Kraus")
         };
-        assert!(deviation4(&ops) < 1e-15);
+        let [ops] = &chain[..] else {
+            panic!("one channel")
+        };
+        assert!(deviation4(ops) < 1e-15);
         // "ZX": X on the first qubit (bit 0), Z on the second: K|00⟩ = √0.3 |01⟩ (index 1).
         assert!((ops[1][1][0].re - 0.3f64.sqrt()).abs() < 1e-15);
         let h = Op::Gate {
             gate: Gate::H,
             target: 1,
         };
-        assert_eq!(
-            model.kraus_for(&h),
-            Some(KrausOps::One(
-                KrausChannel::amplitude_damping(0.2).unwrap().ops,
-                1
-            ))
-        );
+        // The slot acts first, then the rule (D1): two channels in that order.
+        let Some(KrausOps::One(chain, 1)) = model.kraus_for(&h) else {
+            panic!("slot and rule on h")
+        };
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0], pauli_kraus1(model.one_qubit.as_ref().unwrap()));
+        assert_eq!(chain[1], KrausChannel::amplitude_damping(0.2).unwrap().ops);
         assert_eq!(model.kraus_for(&Op::Measure { qubit: 0, clbit: 0 }), None);
         assert_eq!(NoiseModel::new().kraus_for(&x), None);
+    }
+
+    #[test]
+    fn pauli_chains_fold_into_one_channel() {
+        let a = PauliChannel::new(&[("X", 0.1), ("Z", 0.2)]).unwrap();
+        let b = PauliChannel::new(&[("X", 0.3)]).unwrap();
+        let ab = a.then(&b);
+        let p = |label: &str| {
+            let want = PauliChannel::new(&[(label, 0.5)]).unwrap().terms[0]
+                .0
+                .clone();
+            ab.terms
+                .iter()
+                .find(|(t, _)| *t == want)
+                .map_or(0.0, |t| t.1)
+        };
+        // I: 0.7·0.7 + 0.1·0.3; X: 0.7·0.3 + 0.1·0.7; Z: 0.2·0.7; Y = ZX: 0.2·0.3.
+        assert!((p("X") - 0.28).abs() < 1e-15);
+        assert!((p("Z") - 0.14).abs() < 1e-15);
+        assert!((p("Y") - 0.06).abs() < 1e-15);
+        assert_eq!(ab.terms.len(), 3, "the identity is implicit");
+        // In a model: the slot and a rule on `x` fold into one channel (one draw); a
+        // Kraus channel between Pauli channels keeps three steps.
+        let x = Op::Gate {
+            gate: Gate::X,
+            target: 0,
+        };
+        let folded = NoiseModel::new()
+            .with_one_qubit_error(a.clone())
+            .unwrap()
+            .with_gate_error(b.clone(), &["x"], None)
+            .unwrap();
+        assert_eq!(folded.chain(&x), [QuantumError::Pauli(ab)]);
+        let mixed = NoiseModel::new()
+            .with_one_qubit_error(a)
+            .unwrap()
+            .with_gate_error(KrausChannel::amplitude_damping(0.1).unwrap(), &["x"], None)
+            .unwrap()
+            .with_gate_error(b, &["x"], None)
+            .unwrap();
+        assert_eq!(mixed.chain(&x).len(), 3);
+        assert!(mixed.has_kraus() && !folded.has_kraus());
     }
 
     #[test]
@@ -1142,7 +1495,18 @@ mod tests {
             assert!((total - 1.0).abs() < 1e-15);
             assert!(PauliChannel::depolarizing(n, dim / (dim - 1.0) + 1e-9).is_err());
         }
-        assert!(PauliChannel::depolarizing(3, 0.1).is_err());
+        assert_eq!(
+            PauliChannel::depolarizing(8, 0.1).unwrap().terms.len(),
+            65_535
+        );
+        assert_eq!(
+            PauliChannel::depolarizing(9, 0.1),
+            Err(NoiseError::WrongChannelSize {
+                expected: MAX_PAULI_QUBITS,
+                found: 9
+            })
+        );
+        assert!(PauliChannel::depolarizing(0, 0.1).is_err());
     }
 
     #[test]
@@ -1162,7 +1526,12 @@ mod tests {
             PauliChannel::new(&[("X", 0.1), ("ZZ", 0.1)]),
             Err(label("ZZ"))
         );
-        assert_eq!(PauliChannel::new(&[("XYZ", 0.1)]), Err(label("XYZ")));
+        assert!(PauliChannel::new(&[("XYZ", 0.1)]).is_ok());
+        assert!(PauliChannel::new(&[("XYZIIIIX", 0.1)]).is_ok());
+        assert_eq!(
+            PauliChannel::new(&[("XYZIIIIIX", 0.1)]),
+            Err(label("XYZIIIIIX"))
+        );
         assert_eq!(
             PauliChannel::new(&[("X", 0.6), ("Z", 0.6)]),
             Err(NoiseError::ProbabilitiesExceedOne { total: 1.2 })

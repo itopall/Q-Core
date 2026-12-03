@@ -14,6 +14,13 @@
 //! outcome probabilities and Pauli expectations, which the density-matrix backend
 //! (M8) must reproduce within 1e-10.
 //!
+//! `fixtures/aer/m9_noise_parity.json` (M9) replays each noise spec on Aer call by
+//! call: errors on the same gate compose in the order added, qubit-specific chains
+//! replace the default chain, errors on `measure` (before) and `reset` (after),
+//! per-qubit readout errors, three-qubit Pauli errors on `mcphase`, ideal errors
+//! ignored. Every backend must match within 5σ, the density matrix within 1e-10 where
+//! the reference is Aer's density matrix itself.
+//!
 //! `fixtures/aer/estimator.json` gives, for the shot-based estimator
 //! (`qcore_rt::estimate_with_noise`), the exact mean and per-shot variance of each
 //! measured group under the same noise, from Aer's density matrix.
@@ -23,7 +30,8 @@ use qcore_ir::Observable;
 use qcore_qasm::parse;
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, NoiseModel,
-    PauliChannel, QuantumError, ReadoutError, SimOptions, StateVectorBackend, TwoQubitKrausChannel,
+    PauliChannel, QuantumError, ReadoutError, SimError, SimOptions, StabilizerBackend,
+    StateVectorBackend, TwoQubitKrausChannel,
 };
 use serde_json::Value;
 
@@ -134,6 +142,11 @@ fn noise_model(spec: &Value) -> NoiseModel {
     if let Some(r) = spec["readout"].as_array() {
         let (p10, p01) = (r[0].as_f64().unwrap(), r[1].as_f64().unwrap());
         model = model.with_readout_error(ReadoutError::new(p10, p01).unwrap());
+    }
+    for r in spec["qubit_readout"].as_array().into_iter().flatten() {
+        let q = r[0].as_u64().unwrap() as usize;
+        let (p10, p01) = (r[1].as_f64().unwrap(), r[2].as_f64().unwrap());
+        model = model.with_readout_error_on(q, ReadoutError::new(p10, p01).unwrap());
     }
     model
 }
@@ -277,17 +290,25 @@ fn shot_estimates_match_aer_density_matrix_moments() {
 
 /// Q-Core's outcome probabilities after the fixture's readout confusion (each bit
 /// misread independently), keyed like Aer's (highest qubit first).
+/// The diagonal after each qubit's readout confusion: its per-qubit error (the last
+/// one set, ideal ones ignored), else the all-qubit error, else none.
 fn read_probabilities(diag: &[f64], n: usize, spec: &Value) -> Vec<f64> {
-    let Some(r) = spec["readout"].as_array() else {
-        return diag.to_vec();
-    };
-    let (p10, p01) = (r[0].as_f64().unwrap(), r[1].as_f64().unwrap());
-    let confusion = [[1.0 - p10, p10], [p01, 1.0 - p01]];
+    let matrix = |p10: f64, p01: f64| [[1.0 - p10, p10], [p01, 1.0 - p01]];
+    let mut confusion = vec![[[1.0, 0.0], [0.0, 1.0]]; n];
+    if let Some(r) = spec["readout"].as_array() {
+        confusion.fill(matrix(r[0].as_f64().unwrap(), r[1].as_f64().unwrap()));
+    }
+    for r in spec["qubit_readout"].as_array().into_iter().flatten() {
+        let (p10, p01) = (r[1].as_f64().unwrap(), r[2].as_f64().unwrap());
+        if p10 != 0.0 || p01 != 0.0 {
+            confusion[r[0].as_u64().unwrap() as usize] = matrix(p10, p01);
+        }
+    }
     let mut out = vec![0.0; diag.len()];
     for (t, &p) in diag.iter().enumerate() {
         for (read, slot) in out.iter_mut().enumerate() {
             let w: f64 = (0..n)
-                .map(|q| confusion[t >> q & 1][read >> q & 1])
+                .map(|q| confusion[q][t >> q & 1][read >> q & 1])
                 .product();
             *slot += p * w;
         }
@@ -363,4 +384,99 @@ fn density_matrices_match_aer_exactly() {
             );
         }
     }
+}
+
+/// Counts within 5σ of `expected`, and no outcome Aer gives probability 0.
+fn assert_counts_match(
+    counts: &qcore_rt::Counts,
+    expected: &serde_json::Map<String, Value>,
+    what: &str,
+) {
+    for (bits, seen) in counts.iter() {
+        assert!(
+            expected.contains_key(bits),
+            "{what}: outcome {bits} has probability 0 in Aer but was seen {seen} times"
+        );
+    }
+    for (bits, p) in expected {
+        let p = p.as_f64().unwrap();
+        let f = counts.get(bits) as f64 / SHOTS as f64;
+        let sigma = (p * (1.0 - p) / SHOTS as f64).sqrt();
+        assert!(
+            (f - p).abs() <= 5.0 * sigma + 1e-12,
+            "{what}: outcome {bits} frequency {f} vs Aer {p} (5σ = {})",
+            5.0 * sigma
+        );
+    }
+}
+
+#[test]
+fn noise_parity_matches_aer() {
+    let fixtures = load_file("m9_noise_parity.json");
+    let cases = fixtures["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 10, "fixture cases");
+    let mut stabilizer_cases = 0;
+    for (i, case) in cases.iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let n = case["num_qubits"].as_u64().unwrap() as usize;
+        let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();
+        let model = noise_model(&case["noise"]);
+        let expected = case["probabilities"].as_object().unwrap();
+        let seed = 9000 + i as u64;
+        let backends: [(&str, Box<dyn Backend>); 3] = [
+            (
+                "statevector",
+                Box::new(StateVectorBackend::default().with_noise(model.clone())),
+            ),
+            (
+                "mps",
+                Box::new(MpsBackend::default().with_noise(model.clone())),
+            ),
+            (
+                "density_matrix",
+                Box::new(DensityMatrixBackend::default().with_noise(model.clone())),
+            ),
+        ];
+        for (label, backend) in backends {
+            let counts = qcore_rt::run_on(backend.as_ref(), &circuit, SHOTS, seed).unwrap();
+            assert_counts_match(&counts, expected, &format!("{name} ({label})"));
+        }
+        // The stabilizer takes the Clifford circuits with Pauli-only noise.
+        let stabilizer = StabilizerBackend::default().with_noise(model.clone());
+        match qcore_rt::run_on(&stabilizer, &circuit, SHOTS, seed) {
+            Ok(counts) => {
+                stabilizer_cases += 1;
+                assert_counts_match(&counts, expected, &format!("{name} (stabilizer)"));
+            }
+            Err(SimError::NotClifford { .. } | SimError::UnsupportedNoise) => {}
+            Err(e) => panic!("{name} (stabilizer): {e}"),
+        }
+        // Where the reference is Aer's density matrix itself (no errors on
+        // measurements), ρ before the measurements matches it within 1e-10.
+        if !case["measure_errors"].as_bool().unwrap() {
+            let mut unitary = qcore_ir::Circuit::new(n, 0);
+            for op in circuit.ops() {
+                if !matches!(op, qcore_ir::Op::Measure { .. }) {
+                    unitary.push(op.clone()).unwrap();
+                }
+            }
+            let mut dm =
+                DensityMatrix::from_circuit_with(&unitary, Some(&model), SimOptions::default())
+                    .unwrap();
+            let probs = read_probabilities(&dm.probabilities(), n, &case["noise"]);
+            for (k, p) in probs.iter().enumerate() {
+                let key = format!("{k:0n$b}");
+                let aer = expected.get(&key).map_or(0.0, |v| v.as_f64().unwrap());
+                assert!((p - aer).abs() < 1e-10, "{name}: P({key}) {p} vs Aer {aer}");
+            }
+        }
+    }
+    assert!(
+        stabilizer_cases >= 1,
+        "a Clifford case runs on the stabilizer"
+    );
+    // Aer never applied a correlated readout error to one-qubit measurements, which is
+    // why Q-Core leaves them out (D3).
+    let probes = fixtures["aer_probes"].as_array().expect("probes");
+    assert_eq!(probes[0]["applied"], Value::Bool(false));
 }

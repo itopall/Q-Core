@@ -19,11 +19,12 @@ use qcore_sim::{
 /// A session made with [`Session::with_noise`] is one quantum trajectory of a noisy
 /// device, sampled like one shot of `qcore_rt::run_with_noise`:
 /// - every gate it runs, queued or inside a circuit with measurements, gets the
-///   model's error channel, drawn from the session's generator when the gate runs
+///   model's error chain, drawn from the session's generator when the gate runs
 ///   (Pauli errors one draw per noisy gate in op order, Kraus errors during the run);
-/// - the readout error flips the bits that [`Session::measure`] and [`Session::apply`]
-///   report (one draw per measured bit), never the state;
-/// - resets get no error, as in the backends;
+/// - [`Session::measure`] applies the model's error on `measure` before measuring and
+///   [`Session::reset`] its error on `reset` after resetting, as the backends do;
+/// - the readout error of the measured qubit flips the bits that [`Session::measure`]
+///   and [`Session::apply`] report (one draw per measured bit), never the state;
 /// - peeks show the current trajectory's pure state, not the average over
 ///   trajectories, and `sample` draws from it without readout error.
 ///
@@ -212,10 +213,19 @@ impl Session {
     }
 
     /// Resets `qubit` to |0⟩ (measure, then flip on 1; a channel without a draw on a
-    /// density matrix).
+    /// density matrix), followed by the noise model's error on `reset`, if any.
     pub fn reset(&mut self, qubit: usize) -> Result<(), SimError> {
         self.check(qubit)?;
         self.flush()?;
+        if self.noise.is_some() {
+            // Through the noisy run, which applies the error on `reset`; without one it
+            // takes the same draws as the plain reset below.
+            let mut reset = Circuit::new(self.num_qubits(), 0);
+            reset
+                .reset(qubit)
+                .expect("the qubit was checked against the session's register");
+            return self.run(&reset).map(|_| ());
+        }
         match &mut self.state {
             Engine::StateVector(sv) => sv.reset(qubit, &mut self.rng),
             Engine::Mps(mps) => mps.reset(qubit, &mut self.rng),
@@ -662,6 +672,34 @@ mod tests {
         cx.cx(0, 1).unwrap();
         s.apply(&cx).unwrap();
         assert_eq!(s.probabilities().unwrap(), vec![0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn errors_on_measure_and_reset_and_per_qubit_readout_apply_in_sessions() {
+        let flip = PauliChannel::bit_flip(1.0).unwrap();
+        let noise = NoiseModel::new()
+            .with_gate_error(flip.clone(), &["measure"], None)
+            .unwrap()
+            .with_gate_error(flip, &["reset"], None)
+            .unwrap()
+            .with_readout_error_on(1, ReadoutError::new(1.0, 1.0).unwrap());
+        let sessions = [
+            Session::with_noise(2, 3, SimOptions::default(), noise.clone()).unwrap(),
+            Session::with_mps(2, 3, MpsOptions::default(), Some(noise.clone())).unwrap(),
+            Session::with_density_matrix(2, 3, SimOptions::default(), Some(noise.clone())).unwrap(),
+        ];
+        for mut s in sessions {
+            // The flip before each measurement: |0⟩ reads 1, the state stays |1⟩, and
+            // the next measurement flips it back and reads 0.
+            assert!(s.measure(0).unwrap());
+            assert!(!s.measure(0).unwrap());
+            // Qubit 1 reads its bit flipped (per-qubit readout), the state is |1⟩
+            // after the flip on `measure`: reported 0.
+            assert!(!s.measure(1).unwrap());
+            // A reset leaves |1⟩ after its flip.
+            s.reset(0).unwrap();
+            assert!((s.probability(0).unwrap() - 1.0).abs() < 1e-12);
+        }
     }
 
     #[test]

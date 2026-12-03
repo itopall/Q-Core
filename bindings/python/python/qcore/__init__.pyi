@@ -80,9 +80,13 @@ class Circuit:
 class NoiseModel:
     """Gate and readout errors for `run(..., noise=model)` and `Session(..., noise=model)`.
 
-    With `gates` (Aer's names) and/or `qubits` (the gate's qubits, in order), an `add_*`
-    call adds a rule instead of the all-gate error: each gate gets the last matching
-    rule with qubits, else the last matching rule without, else the all-gate error.
+    Every `add_*` call adds an error, as Aer's `add_all_qubit_quantum_error` /
+    `add_quantum_error`: without `gates` to every unitary gate of the error's size
+    (`mcphase` for three or more qubits), with `gates` (Aer's names, plus `"measure"`
+    and `"reset"`) to those, with `qubits` only on exactly those qubits, in order.
+    Errors on the same op compose in call order; errors with `qubits` replace, there,
+    the errors without. An error on `measure` acts before the measurement; ideal errors
+    are ignored, as in Aer.
     """
 
     def __new__(cls) -> NoiseModel: ...
@@ -122,7 +126,11 @@ class NoiseModel:
     ) -> None:
         """2x2 operators for a one-qubit error, 4x4 (index `x0 + 2*x1`, `x0` the gate's
         first qubit, as Qiskit's `kraus_error`) for a two-qubit one."""
-    def add_readout(self, p1_given_0: float, p0_given_1: float) -> None: ...
+    def add_readout(
+        self, p1_given_0: float, p0_given_1: float, qubits: Optional[list[int]] = None
+    ) -> None:
+        """On every qubit, or with `qubits=[q]` on qubit `q` only (replacing the
+        all-qubit error there); correlated readout errors are not supported."""
 
 @final
 class Session:

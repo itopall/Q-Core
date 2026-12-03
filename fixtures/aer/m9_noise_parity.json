@@ -1,0 +1,583 @@
+{
+ "generator": {
+  "script": "tools/gen_aer_fixtures.py",
+  "qiskit": "2.6.2",
+  "qiskit_aer": "0.17.2",
+  "method": "AerSimulator(method='density_matrix') with the spec's calls replayed on qiskit_aer.noise.NoiseModel in order; errors on measure composed with QuantumError.compose and applied before the diagonal; readout confusion per qubit; every case also checked against Aer's sampled counts (200000 shots, 5\u03c3)"
+ },
+ "cases": [
+  {
+   "name": "compose_damping_then_flip",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] c;\nqubit[2] q;\nx q[0];\nh q[0];\nx q[0];\nry(0.8) q[1];\nx q[1];\ncx q[0], q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\n",
+   "noise": {
+    "rules": [
+     {
+      "gates": [
+       "x"
+      ],
+      "qubits": null,
+      "error": {
+       "amplitude_damping": 0.4
+      }
+     },
+     {
+      "gates": [
+       "x"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 0.3
+       }
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "00": 0.2879092130294369,
+    "01": 0.21151401815109683,
+    "10": 0.29209078697056223,
+    "11": 0.2084859818489026
+   }
+  },
+  {
+   "name": "compose_flip_then_damping",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] c;\nqubit[2] q;\nx q[0];\nh q[0];\nx q[0];\nry(0.8) q[1];\nx q[1];\ncx q[0], q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\n",
+   "noise": {
+    "rules": [
+     {
+      "gates": [
+       "x"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 0.3
+       }
+      }
+     },
+     {
+      "gates": [
+       "x"
+      ],
+      "qubits": null,
+      "error": {
+       "amplitude_damping": 0.4
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "00": 0.4314766364148377,
+    "01": 0.11508144153649776,
+    "10": 0.26852336358516155,
+    "11": 0.1849185584635018
+   }
+  },
+  {
+   "name": "slot_then_rules_without_qubits",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[4] c;\nqubit[4] q;\nh q[0];\nx q[1];\ncx q[0], q[1];\ns q[1];\nry(0.7) q[2];\nrz(0.4) q[2];\ncp(0.9) q[2], q[0];\nt q[2];\nrx(1.1) q[3];\ncz q[1], q[3];\ncx q[2], q[1];\nsdg q[3];\nswap q[3], q[0];\np(0.3) q[0];\nh q[3];\ncx q[3], q[0];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\nc[3] = measure q[3];\n",
+   "noise": {
+    "one_qubit": {
+     "thermal_relaxation": [
+      40.0,
+      30.0,
+      3.0
+     ]
+    },
+    "two_qubit": {
+     "depolarizing": 0.03
+    },
+    "rules": [
+     {
+      "gates": [
+       "rz",
+       "ry"
+      ],
+      "qubits": null,
+      "error": {
+       "depolarizing": 0.05
+      }
+     },
+     {
+      "gates": [
+       "cx"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "XI": 0.1,
+        "ZZ": 0.05
+       }
+      }
+     },
+     {
+      "gates": [],
+      "qubits": null,
+      "error": {
+       "phase_damping": 0.1
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "0000": 0.16470736261883812,
+    "0001": 0.06769381005791611,
+    "0010": 0.15783682611237126,
+    "0011": 0.06493395044242568,
+    "0100": 0.027747658757660096,
+    "0101": 0.011414872393328272,
+    "0110": 0.028851606253318784,
+    "0111": 0.011858322494790135,
+    "1000": 0.059009452660108055,
+    "1001": 0.1429480348243815,
+    "1010": 0.05660335841829683,
+    "1011": 0.13698527884969197,
+    "1100": 0.009950422792518562,
+    "1101": 0.02408196311883606,
+    "1110": 0.010337030404612048,
+    "1111": 0.025040049800900344
+   }
+  },
+  {
+   "name": "qubit_chains_replace_the_default_chain",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[4] c;\nqubit[4] q;\nh q[0];\nx q[1];\ncx q[0], q[1];\ns q[1];\nry(0.7) q[2];\nrz(0.4) q[2];\ncp(0.9) q[2], q[0];\nt q[2];\nrx(1.1) q[3];\ncz q[1], q[3];\ncx q[2], q[1];\nsdg q[3];\nswap q[3], q[0];\np(0.3) q[0];\nh q[3];\ncx q[3], q[0];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\nc[3] = measure q[3];\n",
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.02
+    },
+    "two_qubit": {
+     "depolarizing": 0.04
+    },
+    "rules": [
+     {
+      "gates": [
+       "h"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "Z": 0.2
+       }
+      }
+     },
+     {
+      "gates": [
+       "h"
+      ],
+      "qubits": [
+       0
+      ],
+      "error": {
+       "amplitude_damping": 0.3
+      }
+     },
+     {
+      "gates": [
+       "h"
+      ],
+      "qubits": [
+       0
+      ],
+      "error": {
+       "pauli": {
+        "X": 0.1
+       }
+      }
+     },
+     {
+      "gates": [
+       "cx"
+      ],
+      "qubits": [
+       2,
+       1
+      ],
+      "error": {
+       "product": [
+        {
+         "thermal_relaxation": [
+          50.0,
+          40.0,
+          6.0,
+          0.05
+         ]
+        },
+        {
+         "amplitude_damping": 0.2
+        }
+       ]
+      }
+     },
+     {
+      "gates": [
+       "cx"
+      ],
+      "qubits": [
+       2,
+       1
+      ],
+      "error": {
+       "pauli": {
+        "XZ": 0.1
+       }
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "0000": 0.15175444991406986,
+    "0001": 0.06886470352913143,
+    "0010": 0.14354006519400067,
+    "0011": 0.06451444668389184,
+    "0100": 0.031649126841726404,
+    "0101": 0.01424366030338741,
+    "0110": 0.017484461520105087,
+    "0111": 0.007949086013689256,
+    "1000": 0.06886470352913145,
+    "1001": 0.15175444991406992,
+    "1010": 0.06451444668389184,
+    "1011": 0.14354006519400062,
+    "1100": 0.01424366030338741,
+    "1101": 0.03164912684172639,
+    "1110": 0.007949086013689256,
+    "1111": 0.01748446152010509
+   }
+  },
+  {
+   "name": "errors_before_measurements",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nqubit[3] q;\nh q[0];\ncx q[0], q[1];\ncx q[1], q[2];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\n",
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.01
+    },
+    "rules": [
+     {
+      "gates": [
+       "measure"
+      ],
+      "qubits": null,
+      "error": {
+       "thermal_relaxation": [
+        40.0,
+        30.0,
+        8.0,
+        0.05
+       ]
+      }
+     },
+     {
+      "gates": [
+       "measure"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 0.03
+       }
+      }
+     }
+    ],
+    "readout": [
+     0.01,
+     0.02
+    ]
+   },
+   "measure_errors": true,
+   "probabilities": {
+    "000": 0.4366441820115223,
+    "001": 0.03835558749988216,
+    "010": 0.03835558749988216,
+    "011": 0.06602122769328686,
+    "100": 0.03835558749988217,
+    "101": 0.06602122769328687,
+    "110": 0.06602122769328687,
+    "111": 0.25022537240897097
+   }
+  },
+  {
+   "name": "errors_after_resets",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nqubit[3] q;\nh q[0];\ncx q[0], q[1];\nrx(0.4) q[0];\nreset q[0];\nh q[0];\nreset q[1];\nry(0.7) q[2];\ncx q[2], q[1];\ncz q[0], q[2];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\n",
+   "noise": {
+    "one_qubit": {
+     "amplitude_damping": 0.05
+    },
+    "rules": [
+     {
+      "gates": [
+       "reset"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 0.15
+       }
+      }
+     },
+     {
+      "gates": [
+       "reset"
+      ],
+      "qubits": null,
+      "error": {
+       "thermal_relaxation": [
+        30.0,
+        20.0,
+        2.0,
+        0.3
+       ]
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "000": 0.3918923720038686,
+    "001": 0.354569288955881,
+    "010": 0.07446514845019947,
+    "011": 0.06737322955018048,
+    "100": 0.009363676478560392,
+    "101": 0.008471897766316542,
+    "110": 0.04927880306737014,
+    "111": 0.044585583727620594
+   }
+  },
+  {
+   "name": "per_qubit_readout",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[4] c;\nqubit[4] q;\nrx(6.278008685461637) q[0];\nsdg q[1];\nrx(-pi/2) q[1];\nrx(pi/2) q[1];\np(0.11634710999531439) q[1];\nh q[1];\nrz(1.0046331207370798) q[1];\nrz(0.30635373165265484) q[2];\nrx(pi/2) q[2];\nrz(5.708105496261277) q[2];\nrx(pi/2) q[2];\nrz(9.70925039387693) q[2];\ncx q[0], q[2];\nt q[2];\ncx q[0], q[2];\ntdg q[0];\nrx(0.40347120902876316) q[0];\ntdg q[2];\ny q[2];\ntdg q[2];\nz q[2];\nrx(pi/2) q[3];\np(5.527011327741266) q[3];\ncz q[0], q[3];\nt q[0];\nt q[0];\nry(5.065600322332046) q[3];\ncx q[3], q[1];\nrz(-1.0046331207370798) q[1];\ncx q[3], q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\nc[3] = measure q[3];\n",
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.01
+    },
+    "readout": [
+     0.02,
+     0.05
+    ],
+    "qubit_readout": [
+     [
+      1,
+      0.1,
+      0.2
+     ],
+     [
+      2,
+      0.3,
+      0.0
+     ],
+     [
+      1,
+      0.15,
+      0.05
+     ]
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "0000": 0.05784422422400338,
+    "0001": 0.013017283182936542,
+    "0010": 0.07069849627378189,
+    "0011": 0.015910012779144656,
+    "0100": 0.036124246617461574,
+    "0101": 0.00809517421958734,
+    "0110": 0.04415185697689747,
+    "0111": 0.009894101823940082,
+    "1000": 0.1974927045602326,
+    "1001": 0.008674305122890422,
+    "1010": 0.24137997224028432,
+    "1011": 0.010601928483532735,
+    "1100": 0.12334293904822827,
+    "1101": 0.005409123024660632,
+    "1110": 0.15075248105894565,
+    "1111": 0.006611150363474102
+   }
+  },
+  {
+   "name": "mcphase_three_qubit_pauli",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nqubit[3] q;\nh q[0];\nh q[1];\nx q[2];\nry(0.7) q[0];\nctrl(2) @ p(0.9) q[0], q[1], q[2];\nh q[2];\nctrl(2) @ p(-1.3) q[2], q[1], q[0];\nh q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\n",
+   "noise": {
+    "one_qubit": {
+     "depolarizing": 0.02
+    },
+    "two_qubit": {
+     "depolarizing": 0.03
+    },
+    "rules": [
+     {
+      "gates": [
+       "mcphase"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "XYZ": 0.1,
+        "ZZI": 0.05
+       }
+      }
+     },
+     {
+      "gates": [],
+      "qubits": null,
+      "error": {
+       "depolarizing": 0.08,
+       "num_qubits": 3
+      }
+     },
+     {
+      "gates": [
+       "mcphase"
+      ],
+      "qubits": [
+       0,
+       1,
+       2
+      ],
+      "error": {
+       "pauli": {
+        "IXI": 0.2
+       }
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "000": 0.09058807408050246,
+    "001": 0.2671559518210872,
+    "010": 0.04556989922405143,
+    "011": 0.09668607487435989,
+    "100": 0.09076259512265486,
+    "101": 0.2657597834838683,
+    "110": 0.045395378181899086,
+    "111": 0.09808224321157893
+   }
+  },
+  {
+   "name": "ideal_rules_are_ignored",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] c;\nqubit[2] q;\nx q[0];\nh q[0];\nx q[0];\nry(0.8) q[1];\nx q[1];\ncx q[0], q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\n",
+   "noise": {
+    "rules": [
+     {
+      "gates": [
+       "h"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "Z": 0.2
+       }
+      }
+     },
+     {
+      "gates": [
+       "h"
+      ],
+      "qubits": [
+       0
+      ],
+      "error": {
+       "depolarizing": 0.0
+      }
+     },
+     {
+      "gates": [
+       "x"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "Y": 0.1
+       }
+      }
+     },
+     {
+      "gates": [
+       "x"
+      ],
+      "qubits": [
+       1
+      ],
+      "error": {
+       "amplitude_damping": 0.0
+      }
+     }
+    ],
+    "readout": [
+     0.02,
+     0.03
+    ],
+    "qubit_readout": [
+     [
+      0,
+      0.0,
+      0.0
+     ]
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "00": 0.12926943896283666,
+    "01": 0.3757305610371633,
+    "10": 0.37573056103716346,
+    "11": 0.11926943896283664
+   }
+  },
+  {
+   "name": "measure_twice_and_reset_deterministic",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nqubit[2] q;\nx q[0];\nc[0] = measure q[0];\nc[1] = measure q[0];\nreset q[1];\nc[2] = measure q[1];\n",
+   "noise": {
+    "rules": [
+     {
+      "gates": [
+       "measure"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 1.0
+       }
+      }
+     },
+     {
+      "gates": [
+       "reset"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 1.0
+       }
+      }
+     }
+    ]
+   },
+   "measure_errors": true,
+   "probabilities": {
+    "010": 1.0
+   }
+  }
+ ],
+ "aer_probes": [
+  {
+   "name": "correlated_readout_on_one_qubit_measurements",
+   "description": "ReadoutError 00->11 on qubits [0, 1], measure([0, 1], [0, 1])",
+   "counts": {
+    "00": 64
+   },
+   "applied": false
+  }
+ ]
+}

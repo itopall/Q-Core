@@ -13,9 +13,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
 use qcore_sim::{
-    Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseError,
-    NoiseModel, PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend,
-    StateVector, StateVectorBackend, TruncationReport, TwoQubitKrausChannel,
+    Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
+    PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector,
+    StateVectorBackend, TruncationReport, TwoQubitKrausChannel,
 };
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -517,17 +517,16 @@ fn run_mps<'py>(
 
 /// Gate and readout errors for `run(..., noise=model)`.
 ///
-/// One channel follows every one-qubit gate (Pauli, or amplitude damping / phase damping
-/// / thermal relaxation) and one channel every two-qubit gate (`cx`, `cz`, `swap`,
-/// `cp`); a readout error flips measured bits. Labels follow Qiskit: the rightmost
-/// character acts on the gate's first qubit. Setting an all-gate error replaces the
-/// previous one of the same size.
-///
-/// With `gates` (Aer's names, e.g. `["h", "rz"]`) and/or `qubits` (the gate's qubits in
-/// order), an `add_*` call adds a rule instead, as Aer's `add_quantum_error` /
-/// `add_all_qubit_quantum_error`. Each gate gets one error: the last matching rule with
-/// qubits, else the last matching rule without, else the all-gate error. Errors are not
-/// composed.
+/// Every `add_*` call adds an error, as Aer's `add_all_qubit_quantum_error` /
+/// `add_quantum_error`: without `gates` to every unitary gate with as many qubits as the
+/// error (`cx`, `cz`, `swap`, `cp` for two; `mcphase`, a multi-controlled phase, for
+/// three or more), with `gates` (Aer's names, e.g. `["h", "rz"]`, plus `"measure"`
+/// and `"reset"`) to those, and with `qubits` only where the op acts on exactly those
+/// qubits, in order. Errors on the same op compose in call order; errors with `qubits`
+/// replace, on those qubits, the errors without. An error on `measure` acts before the
+/// measurement. Ideal errors are ignored, as in Aer. Labels follow Qiskit: the rightmost
+/// character acts on the gate's first qubit. A readout error flips measured bits, on
+/// every qubit or on the qubits given.
 #[pyclass(name = "NoiseModel", module = "qcore")]
 #[derive(Clone, Default)]
 struct PyNoiseModel {
@@ -535,40 +534,21 @@ struct PyNoiseModel {
 }
 
 impl PyNoiseModel {
-    /// Adds `error` as a rule when `gates` or `qubits` is given, else with `slot`.
+    /// Adds `error` as a rule (no `gates`: every gate of its size; no `qubits`: any
+    /// qubits), so calls compose in call order as in Aer.
     fn add(
         &mut self,
         error: QuantumError,
         gates: Option<Vec<String>>,
         qubits: Option<Vec<usize>>,
-        slot: impl FnOnce(NoiseModel, QuantumError) -> Result<NoiseModel, NoiseError>,
     ) -> PyResult<()> {
-        let model = self.inner.clone();
-        self.inner = if gates.is_none() && qubits.is_none() {
-            slot(model, error)
-        } else {
-            let names: Vec<&str> = gates.iter().flatten().map(String::as_str).collect();
-            model.with_gate_error(error, &names, qubits.as_deref())
-        }
-        .map_err(value_error)?;
+        let names: Vec<&str> = gates.iter().flatten().map(String::as_str).collect();
+        self.inner = self
+            .inner
+            .clone()
+            .with_gate_error(error, &names, qubits.as_deref())
+            .map_err(value_error)?;
         Ok(())
-    }
-
-    /// The all-gate slot for a Pauli channel of its size.
-    fn pauli_slot(model: NoiseModel, error: QuantumError) -> Result<NoiseModel, NoiseError> {
-        match error {
-            QuantumError::Pauli(c) if c.num_qubits() == 1 => model.with_one_qubit_error(c),
-            QuantumError::Pauli(c) => model.with_two_qubit_error(c),
-            other => model.with_gate_error(other, &[], None),
-        }
-    }
-
-    /// The all-gate slot for a one-qubit Kraus channel.
-    fn kraus_slot(model: NoiseModel, error: QuantumError) -> Result<NoiseModel, NoiseError> {
-        match error {
-            QuantumError::Kraus(k) => Ok(model.with_one_qubit_kraus(k)),
-            other => model.with_gate_error(other, &[], None),
-        }
     }
 }
 
@@ -593,8 +573,8 @@ impl PyNoiseModel {
         Self::default()
     }
 
-    /// Depolarizing error with probability `p` (Qiskit's convention) after every gate on
-    /// `num_qubits` (1 or 2) qubits, or after the `gates` / `qubits` a rule names.
+    /// Depolarizing error with probability `p` (Qiskit's convention) on `num_qubits`
+    /// (1 to 8) qubits, after every gate of that size or the `gates` / `qubits` named.
     #[pyo3(signature = (p, num_qubits = 1, gates = None, qubits = None))]
     fn add_depolarizing(
         &mut self,
@@ -604,7 +584,7 @@ impl PyNoiseModel {
         qubits: Option<Vec<usize>>,
     ) -> PyResult<()> {
         let c = PauliChannel::depolarizing(num_qubits, p).map_err(value_error)?;
-        self.add(c.into(), gates, qubits, Self::pauli_slot)
+        self.add(c.into(), gates, qubits)
     }
 
     /// Pauli error from `[(label, probability), ...]` (e.g. `[("X", 0.01), ("Z", 0.02)]`)
@@ -619,7 +599,7 @@ impl PyNoiseModel {
     ) -> PyResult<()> {
         let refs: Vec<(&str, f64)> = terms.iter().map(|(l, p)| (l.as_str(), *p)).collect();
         let c = PauliChannel::new(&refs).map_err(value_error)?;
-        self.add(c.into(), gates, qubits, Self::pauli_slot)
+        self.add(c.into(), gates, qubits)
     }
 
     /// Amplitude damping (T1 decay) with probability `gamma` after every one-qubit gate,
@@ -632,7 +612,7 @@ impl PyNoiseModel {
         qubits: Option<Vec<usize>>,
     ) -> PyResult<()> {
         let k = KrausChannel::amplitude_damping(gamma).map_err(value_error)?;
-        self.add(k.into(), gates, qubits, Self::kraus_slot)
+        self.add(k.into(), gates, qubits)
     }
 
     /// Phase damping (pure dephasing) with parameter `lam` after every one-qubit gate, or
@@ -645,7 +625,7 @@ impl PyNoiseModel {
         qubits: Option<Vec<usize>>,
     ) -> PyResult<()> {
         let k = KrausChannel::phase_damping(lam).map_err(value_error)?;
-        self.add(k.into(), gates, qubits, Self::kraus_slot)
+        self.add(k.into(), gates, qubits)
     }
 
     /// Thermal relaxation over `time` with times `t1`, `t2` (same unit, `t2 <= 2*t1`)
@@ -669,7 +649,7 @@ impl PyNoiseModel {
             excited_state_population,
         )
         .map_err(value_error)?;
-        self.add(k.into(), gates, qubits, Self::kraus_slot)
+        self.add(k.into(), gates, qubits)
     }
 
     /// A Kraus channel from its operators: 2×2 for a one-qubit error, 4×4 for a
@@ -704,14 +684,31 @@ impl PyNoiseModel {
                 ))
             }
         };
-        self.add(error, gates, qubits, Self::kraus_slot)
+        self.add(error, gates, qubits)
     }
 
     /// Readout error: a true 0 is recorded as 1 with `p1_given_0`, a true 1 as 0 with
-    /// `p0_given_1`.
-    fn add_readout(&mut self, p1_given_0: f64, p0_given_1: f64) -> PyResult<()> {
+    /// `p0_given_1`. Without `qubits` on every qubit (replacing an earlier all-qubit
+    /// error); with `qubits=[q]` on qubit `q` only, replacing the all-qubit error there,
+    /// as Aer's `add_readout_error(e, [q])`. Correlated (multi-qubit) readout errors are
+    /// not supported.
+    #[pyo3(signature = (p1_given_0, p0_given_1, qubits = None))]
+    fn add_readout(
+        &mut self,
+        p1_given_0: f64,
+        p0_given_1: f64,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
         let error = ReadoutError::new(p1_given_0, p0_given_1).map_err(value_error)?;
-        self.inner = self.inner.clone().with_readout_error(error);
+        self.inner = match qubits.as_deref() {
+            None => self.inner.clone().with_readout_error(error),
+            Some(&[q]) => self.inner.clone().with_readout_error_on(q, error),
+            Some(qs) => {
+                return Err(PyValueError::new_err(format!(
+                    "readout error qubits {qs:?}: give one qubit (correlated readout errors are not supported)"
+                )))
+            }
+        };
         Ok(())
     }
 }

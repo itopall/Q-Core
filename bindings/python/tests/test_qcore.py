@@ -261,11 +261,11 @@ class BasicTests(unittest.TestCase):
         noise = qcore.NoiseModel()
         noise.add_pauli([("X", 1.0)])                          # every gate: flips back
         self.assertEqual(qcore.run(c, 20, noise=noise), {"00": 20})
-        noise.add_pauli([("Z", 1.0)], gates=["x"])             # x: no visible error
+        noise.add_pauli([("X", 1.0)], gates=["x"])             # composes: X·X, no error
         self.assertEqual(qcore.run(c, 20, noise=noise), {"11": 20})
-        noise.add_pauli([("X", 1.0)], gates=["x"], qubits=[1])  # but x on qubit 1 flips
+        noise.add_pauli([("X", 1.0)], gates=["x"], qubits=[1])  # replaces both on qubit 1
         self.assertEqual(qcore.run(c, 20, noise=noise), {"01": 20})
-        for method in ("stabilizer", "mps"):
+        for method in ("stabilizer", "mps", "density_matrix"):
             self.assertEqual(qcore.run(c, 20, noise=noise, method=method), {"01": 20}, method)
         with self.assertRaises(ValueError):
             noise.add_pauli([("X", 0.1)], gates=["ccx"])
@@ -277,6 +277,94 @@ class BasicTests(unittest.TestCase):
             noise.add_kraus([np.eye(3)])
         with self.assertRaises(ValueError):
             noise.add_kraus([np.ones((4, 4))])
+
+    def test_add_calls_compose_and_name_measure_reset_and_mcphase(self):
+        # Two calls without `gates` compose (Aer's add_all_qubit_quantum_error); before
+        # M9 the second replaced the first.
+        c = qcore.Circuit(1, 1)
+        c.x(0)
+        c.measure(0, 0)
+        twice = qcore.NoiseModel()
+        twice.add_pauli([("X", 1.0)])
+        twice.add_pauli([("X", 1.0)])
+        self.assertEqual(qcore.run(c, 20, noise=twice), {"1": 20})
+        # Damping then a flip differs from a flip then damping.
+        decay_flip = qcore.NoiseModel()
+        decay_flip.add_amplitude_damping(1.0)
+        decay_flip.add_pauli([("X", 1.0)])
+        self.assertEqual(qcore.run(c, 20, noise=decay_flip), {"1": 20})
+        flip_decay = qcore.NoiseModel()
+        flip_decay.add_pauli([("X", 1.0)])
+        flip_decay.add_amplitude_damping(1.0)
+        self.assertEqual(qcore.run(c, 20, noise=flip_decay), {"0": 20})
+        # `measure` (before it) and `reset` (after it).
+        m = qcore.NoiseModel()
+        m.add_pauli([("X", 1.0)], gates=["measure"])
+        self.assertEqual(qcore.run(c, 20, noise=m), {"0": 20})
+        r = qcore.Circuit(1, 1)
+        r.h(0)
+        r.reset(0)
+        r.measure(0, 0)
+        m.add_pauli([("X", 1.0)], gates=["reset"])
+        for method in ("statevector", "mps", "stabilizer", "density_matrix"):
+            self.assertEqual(qcore.run(r, 20, noise=m, method=method), {"0": 20}, method)
+        s = qcore.Session(1, noise=m)
+        self.assertTrue(s.measure(0))                           # |0>, flipped before
+        # Three-qubit errors on `mcphase`, up to 8 qubits.
+        mcz = qcore.Circuit(3, 3)
+        mcz.mcz([0, 1, 2])
+        mcz.measure_all()
+        p = qcore.NoiseModel()
+        p.add_pauli([("XIX", 1.0)], gates=["mcphase"])
+        self.assertEqual(qcore.run(mcz, 20, noise=p), {"101": 20})
+        p.add_depolarizing(0.1, num_qubits=8, gates=["mcphase"])
+        with self.assertRaises(ValueError):
+            p.add_depolarizing(0.1, num_qubits=9)
+        with self.assertRaises(ValueError):
+            p.add_pauli([("X", 0.1)], gates=["mcphase"])
+        with self.assertRaises(ValueError):
+            p.add_depolarizing(0.1, num_qubits=2, gates=["measure"])
+
+    def test_readout_per_qubit(self):
+        c = qcore.Circuit(3, 3)
+        c.x(0)
+        c.measure_all()
+        noise = qcore.NoiseModel()
+        noise.add_readout(1.0, 1.0)                             # every qubit flipped
+        noise.add_readout(0.0, 1.0, qubits=[2])                 # qubit 2 keeps its 0
+        noise.add_readout(0.0, 0.0, qubits=[1])                 # ideal: ignored, as Aer
+        for method in ("statevector", "mps", "stabilizer", "density_matrix"):
+            self.assertEqual(qcore.run(c, 20, noise=noise, method=method), {"010": 20}, method)
+        with self.assertRaises(ValueError):
+            noise.add_readout(0.1, 0.1, qubits=[0, 1])          # correlated: not supported
+
+    def test_composed_errors_match_aer(self):
+        """Thermal relaxation and depolarizing on the same gates, composed in call order
+        by both, plus a qubit-specific chain and a per-qubit readout error."""
+        from qiskit_aer.noise import (NoiseModel, ReadoutError, depolarizing_error,
+                                      pauli_error, thermal_relaxation_error)
+
+        one = ["h", "rx", "ry", "rz", "p"]
+        qc = transpile(random_circuit(3, 4, max_operands=2, seed=21),
+                       basis_gates=one + ["cx", "cz", "swap", "cp"], optimization_level=0)
+        qc.measure_all()
+        aer_noise = NoiseModel()
+        aer_noise.add_all_qubit_quantum_error(thermal_relaxation_error(40.0, 25.0, 6.0), one)
+        aer_noise.add_all_qubit_quantum_error(depolarizing_error(0.04, 1), one)
+        aer_noise.add_quantum_error(pauli_error([("X", 0.2), ("I", 0.8)]), one, [1])
+        aer_noise.add_readout_error(ReadoutError([[0.9, 0.1], [0.2, 0.8]]), [2])
+        shots = 20_000
+        aer = AerSimulator(noise_model=aer_noise).run(qc, shots=shots, seed_simulator=6).result().get_counts()
+        noise = qcore.NoiseModel()
+        noise.add_thermal_relaxation(40.0, 25.0, 6.0, gates=one)
+        noise.add_depolarizing(0.04, gates=one)
+        noise.add_pauli([("X", 0.2)], gates=one, qubits=[1])
+        noise.add_readout(0.1, 0.2, qubits=[2])
+        ours = qcore.run(qcore.from_qasm3(qasm3.dumps(qc)), shots, seed=6, noise=noise)
+        for key in set(aer) | set(ours):
+            a, b = aer.get(key, 0) / shots, ours.get(key, 0) / shots
+            p = (a + b) / 2
+            self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9, key)
 
     def test_two_qubit_kraus_and_excited_population(self):
         g, shots = 0.3, 20_000
@@ -575,7 +663,8 @@ class DensityMatrixTests(unittest.TestCase):
         aer_noise = NoiseModel()
         aer_noise.add_all_qubit_quantum_error(thermal_relaxation_error(40.0, 25.0, 6.0),
                                               ["h", "rx", "ry", "rz", "p"])
-        aer_noise.add_all_qubit_quantum_error(depolarizing_error(0.08, 2), ["cz", "swap", "cp"])
+        # Both errors on cx, composed in this order (M9).
+        aer_noise.add_all_qubit_quantum_error(depolarizing_error(0.08, 2), ["cx", "cz", "swap", "cp"])
         aer_noise.add_all_qubit_quantum_error(kraus_error([k0, k1]), ["cx"])
         dm = qc.copy()
         dm.save_density_matrix()

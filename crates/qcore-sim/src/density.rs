@@ -22,7 +22,7 @@ use crate::blocking::Kernel;
 use crate::fusion::mul4;
 use crate::gates::Mat2;
 use crate::kernels::{Mat16, Mat4};
-use crate::noise::{self, KrausOps, NoiseModel};
+use crate::noise::{self, KrausOps, NoiseModel, PauliChannel};
 use crate::rng::RandomSource;
 use crate::statevector::{self, Fuser, KernelSink, SimOptions, StateVector};
 use crate::{Backend, Capabilities, SimError};
@@ -165,8 +165,19 @@ impl DensityMatrix {
                 }
             }
             match *op {
-                Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
-                Op::Reset { qubit } => self.reset(qubit),
+                Op::Measure { qubit, clbit } => {
+                    // An error on a measurement acts before it.
+                    if let Some(e) = error {
+                        self.apply_error(e);
+                    }
+                    clbits[clbit] = self.measure(qubit, rng);
+                }
+                Op::Reset { qubit } => {
+                    self.reset(qubit);
+                    if let Some(e) = error {
+                        self.apply_error(e);
+                    }
+                }
                 _ => self.apply_noisy(op, error)?,
             }
         }
@@ -177,50 +188,94 @@ impl DensityMatrix {
         Ok(())
     }
 
-    /// Applies a unitary op followed by its error (if any).
+    /// Applies a unitary op followed by its error chain (if any).
     fn apply_noisy(&mut self, op: &Op, error: Option<KrausOps>) -> Result<(), SimError> {
         let n = self.num_qubits;
         let kernel = Kernel::from_op(op)?;
         match error {
-            // A one-qubit gate and its error become one pass.
-            Some(KrausOps::One(ks, q)) if op.qubits() == [q] => {
+            // A one-qubit gate and its errors become one pass.
+            Some(KrausOps::One(chain, q)) if op.qubits() == [q] => {
                 let u = kernel
                     .as_ref()
                     .and_then(one_qubit_matrix)
                     .unwrap_or([[ONE, ZERO], [ZERO, ONE]]);
-                let m = mul4(&superop1(&ks), &superop1(&[u]));
+                let m = mul4(&chain_superop1(&chain), &superop1(&[u]));
                 self.rho.emit(Kernel::Mat4 {
                     q0: q,
                     q1: q + n,
                     m,
                 });
             }
-            Some(KrausOps::One(ks, q)) => {
+            error => {
                 if let Some(k) = kernel {
                     self.emit_circuit_kernel(k);
                 }
-                self.rho.emit(Kernel::Mat4 {
-                    q0: q,
-                    q1: q + n,
-                    m: superop1(&ks),
-                });
-            }
-            Some(KrausOps::Two(ks, q0, q1)) => {
-                if let Some(k) = kernel {
-                    self.emit_circuit_kernel(k);
-                }
-                self.rho.emit(Kernel::Mat16 {
-                    qs: [q0, q1, q0 + n, q1 + n],
-                    m: Box::new(superop2(&ks)),
-                });
-            }
-            None => {
-                if let Some(k) = kernel {
-                    self.emit_circuit_kernel(k);
+                if let Some(e) = error {
+                    self.apply_error(e);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Applies an error chain as one superoperator pass (a Pauli channel on three or
+    /// more qubits as [`DensityMatrix::apply_pauli_channel`]).
+    fn apply_error(&mut self, error: KrausOps) {
+        let n = self.num_qubits;
+        match error {
+            KrausOps::One(chain, q) => self.rho.emit(Kernel::Mat4 {
+                q0: q,
+                q1: q + n,
+                m: chain_superop1(&chain),
+            }),
+            KrausOps::Two(chain, q0, q1) => self.rho.emit(Kernel::Mat16 {
+                qs: [q0, q1, q0 + n, q1 + n],
+                m: Box::new(chain_superop2(&chain)),
+            }),
+            KrausOps::Pauli(channel, qubits) => self.apply_pauli_channel(&channel, &qubits),
+        }
+    }
+
+    /// `ρ → Σ_P p_P · P ρ P` for a Pauli channel on `qubits` (any number), without its
+    /// 4^k × 4^k superoperator. For `P` with X-part `x` and Z-part `z`,
+    /// `(P ρ P)[r][c] = (−1)^{|(r ⊕ c) ∧ z|} · ρ[r ⊕ x][c ⊕ x]` (the phases of `Y` cancel),
+    /// so terms with the same `x` share one read of `ρ[r ⊕ x][c ⊕ x]` with a weight
+    /// that depends only on the bits of `r ⊕ c` on `qubits`. One sequential pass.
+    fn apply_pauli_channel(&mut self, channel: &PauliChannel, qubits: &[Qubit]) {
+        let n = self.num_qubits;
+        let dim = 1usize << n;
+        let k = qubits.len();
+        // Groups of terms by X-part, each with its weight for every pattern of r ⊕ c on
+        // `qubits` (bit j of the pattern is qubit `qubits[j]`).
+        let mut groups: Vec<(usize, Vec<f64>)> = Vec::new();
+        for (x, z, p) in channel.masks(qubits) {
+            let i = match groups.iter().position(|(gx, _)| *gx == x) {
+                Some(i) => i,
+                None => {
+                    groups.push((x, vec![0.0; 1 << k]));
+                    groups.len() - 1
+                }
+            };
+            for (t, w) in groups[i].1.iter_mut().enumerate() {
+                let d: usize = (0..k)
+                    .filter(|j| t >> j & 1 == 1)
+                    .map(|j| 1 << qubits[j])
+                    .sum();
+                *w += if (d & z).count_ones() % 2 == 1 { -p } else { p };
+            }
+        }
+        let src = self.rho.amplitudes_mut().to_vec();
+        let amps = self.rho.amplitudes_mut();
+        for (idx, out) in amps.iter_mut().enumerate() {
+            let (r, c) = (idx >> n, idx & (dim - 1));
+            let d = r ^ c;
+            let t: usize = (0..k).map(|j| (d >> qubits[j] & 1) << j).sum();
+            let mut acc = ZERO;
+            for (x, weights) in &groups {
+                acc += src[((r ^ x) << n) | (c ^ x)] * weights[t];
+            }
+            *out = acc;
+        }
     }
 
     /// A kernel on circuit qubits as passes on ρ: `U` on the rows, `U*` on the
@@ -460,6 +515,35 @@ fn superop1(kraus: &[Mat2]) -> Mat4 {
     s
 }
 
+/// The superoperator of channels applied in order: `S_k ⋯ S_1`.
+fn chain_superop1(chain: &[Vec<Mat2>]) -> Mat4 {
+    let mut s = superop1(&chain[0]);
+    for ks in &chain[1..] {
+        s = mul4(&superop1(ks), &s);
+    }
+    s
+}
+
+/// `a · b` for 16×16 matrices.
+fn mul16(a: &Mat16, b: &Mat16) -> Mat16 {
+    let mut out = [[ZERO; 16]; 16];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            *cell = (0..16).map(|i| a[r][i] * b[i][c]).sum();
+        }
+    }
+    out
+}
+
+/// The two-qubit superoperator of channels applied in order: `S_k ⋯ S_1`.
+fn chain_superop2(chain: &[Vec<Mat4>]) -> Mat16 {
+    let mut s = superop2(&chain[0]);
+    for ks in &chain[1..] {
+        s = mul16(&superop2(ks), &s);
+    }
+    s
+}
+
 /// `Σ K ⊗ K*` on `(q0, q1, q0+n, q1+n)`, basis `k = kc + 4·kr` with `kc`, `kr` the
 /// column and row indices `x0 + 2·x1` (Qiskit's order, as the Kraus operators).
 fn superop2(kraus: &[Mat4]) -> Mat16 {
@@ -619,8 +703,9 @@ impl Backend for DensityMatrixBackend {
         self.finish_shot(&mut dm, circuit, circuit, rng)
     }
 
-    /// With terminal measurements, ρ is computed once and its diagonal sampled (one
-    /// draw per shot, then each shot's readout errors). Otherwise the ops before the
+    /// With terminal measurements, ρ is computed once (with the errors on the
+    /// measurements, unless a qubit with such an error is measured twice) and its
+    /// diagonal sampled (one draw per shot, then each shot's readout errors). Otherwise the ops before the
     /// first measurement run once, and each shot continues from a copy, drawing its
     /// measurement outcomes in op order, then its readout errors.
     fn run_shots(
@@ -648,7 +733,22 @@ impl Backend for DensityMatrixBackend {
         let mut base = DensityMatrix::zero_with(circuit.num_qubits(), self.options)?;
         base.run_ops(&prefix, self.noise.as_ref(), rng, &mut [])?;
         let rest = ops_from(circuit, first_measure);
-        let Some(measurements) = terminal_measurements(&rest) else {
+        // Errors on measurements act before them; a qubit measured twice then needs the
+        // per-shot path, since its first outcome is recorded before the second error.
+        let measure_errors: Vec<Option<KrausOps>> = rest
+            .ops()
+            .iter()
+            .filter(|op| matches!(op, Op::Measure { .. }))
+            .map(|op| self.noise.as_ref().and_then(|m| m.kraus_for(op)))
+            .collect();
+        let terminal = terminal_measurements(&rest).filter(|ms| {
+            measure_errors.iter().all(Option::is_none)
+                || ms
+                    .iter()
+                    .enumerate()
+                    .all(|(i, (q, _))| ms[..i].iter().all(|(r, _)| r != q))
+        });
+        let Some(measurements) = terminal else {
             for _ in 0..shots {
                 let mut dm = base.clone();
                 record(&self.finish_shot(&mut dm, &rest, circuit, rng)?);
@@ -666,6 +766,9 @@ impl Backend for DensityMatrixBackend {
             }
         }
         base.run_ops(&unitary, self.noise.as_ref(), rng, &mut [])?;
+        for error in measure_errors.into_iter().flatten() {
+            base.apply_error(error);
+        }
         let measured = noise::measured_clbits(circuit);
         let mut clbits = vec![false; circuit.num_clbits()];
         for state in base.sample(shots, rng) {
@@ -678,5 +781,55 @@ impl Backend for DensityMatrixBackend {
             record(&clbits);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::noise::{KrausChannel, PauliChannel};
+    use crate::SeededRng;
+
+    #[test]
+    fn errors_on_measurements_act_before_the_terminal_sample() {
+        // x|0⟩ = |1⟩, then damping γ = 0.3 and a flip with p = 0.1 before the
+        // measurement (in that order): P(1) = 0.7·0.9 + 0.3·0.1 = 0.66 exactly.
+        let model = NoiseModel::new()
+            .with_gate_error(
+                KrausChannel::amplitude_damping(0.3).unwrap(),
+                &["measure"],
+                None,
+            )
+            .unwrap()
+            .with_gate_error(PauliChannel::bit_flip(0.1).unwrap(), &["measure"], None)
+            .unwrap();
+        let measure = Op::Measure { qubit: 0, clbit: 0 };
+        let mut dm = DensityMatrix::zero(1).unwrap();
+        dm.run_ops(
+            &{
+                let mut c = Circuit::new(1, 0);
+                c.x(0).unwrap();
+                c
+            },
+            Some(&model),
+            &mut SeededRng::new(0),
+            &mut [],
+        )
+        .unwrap();
+        dm.apply_error(model.kraus_for(&measure).unwrap());
+        assert!((dm.probabilities()[1] - 0.66).abs() < 1e-15);
+        // The backend's terminal path samples that distribution.
+        let mut c = Circuit::new(1, 1);
+        c.x(0).unwrap().measure(0, 0).unwrap();
+        let backend = DensityMatrixBackend::default().with_noise(model);
+        let (mut ones, shots) = (0usize, 40_000);
+        backend
+            .run_shots(&c, shots, &mut SeededRng::new(4), &mut |bits| {
+                ones += usize::from(bits[0])
+            })
+            .unwrap();
+        let f = ones as f64 / shots as f64;
+        let five_sigma = 5.0 * (0.66f64 * 0.34 / shots as f64).sqrt();
+        assert!((f - 0.66).abs() < five_sigma, "P(1) sampled {f}");
     }
 }
