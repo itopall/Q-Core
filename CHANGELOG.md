@@ -8,19 +8,27 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 ## [Unreleased]
 
 **Reproducibility.** Counts per seed are unchanged from 0.3.0 on every backend:
-the change below gives the same bits, shot by shot.
+the shot-sharing change below gives the same bits, shot by shot.
+
+### Added
+
+- **OpenQASM `u1`, `u2` and `u3`.** The parser takes them with Qiskit's definitions
+  (`u3 = U`, `u2(φ, λ) = U(π/2, φ, λ)`, `u1 = p`, no extra global phase), also under
+  `ctrl @`, `negctrl @`, `inv @`, `pow(k) @` and inside `gate` definitions; their
+  controlled forms match Qiskit's `cu1`/`cu2`/`ccu3` against Aer. No IR change.
+  ([#97](https://github.com/itopall/Q-Core/issues/97))
 
 ### Changed
 
-- **Faster many-shot runs of circuits with mid-circuit measurement or reset**
-  (#100). `run_shots` keeps an outcome tree across shots: the work up to each
+- **Faster many-shot runs of circuits with mid-circuit measurement or reset.**
+  `run_shots` keeps an outcome tree across shots: the work up to each
   measurement is simulated once per outcome path instead of once per shot, within
   a 1 GiB budget per call. It covers the state-vector and stabilizer backends
   without gate errors (readout errors are fine) and the density-matrix backend with
   any noise model. Measured 4.8–1250× on the state vector, 45–155× on the stabilizer
   and 2.6–23× on the density matrix (`docs/benchmarks/branch-sharing.md`).
   Gate-error trajectories on the state vector and stabilizer, and MPS, still run
-  shot by shot.
+  shot by shot. ([#100](https://github.com/itopall/Q-Core/issues/100))
 
 ## [0.3.0] — 2026-12-03
 
