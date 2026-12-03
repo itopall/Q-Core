@@ -844,7 +844,7 @@ class QasmTests(unittest.TestCase):
         self.assertIn("cp(0.25) q[0], q[1];", text)
         self.assertEqual(qcore.from_qasm3(text).to_qasm3(), text)
         with self.assertRaisesRegex(ValueError, "line 2, column 1: unknown gate"):
-            qcore.from_qasm3("qubit[1] q;\nsx q[0];")
+            qcore.from_qasm3("qubit[1] q;\nu2(0, pi) q[0];")
 
 
 if __name__ == "__main__":

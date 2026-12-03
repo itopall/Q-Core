@@ -3,9 +3,11 @@
 //! The subset is what `qiskit.qasm3.dumps` emits for Q-Core's gate set:
 //! `OPENQASM 3[.x];`, `include "stdgates.inc";`, `qubit`/`bit` and `qreg`/`creg`
 //! declarations (laid out in declaration order) or physical qubits `$k`, the gates
-//! `id x y z h s sdg t tdg rx ry rz p cx cz swap cp`, both `measure` forms,
-//! `reset`, `barrier`, and register broadcast. Angles are expressions over numbers,
-//! `pi`, `tau`, `euler`, `+ - * /` and parentheses.
+//! of `stdgates.inc` except `u1`/`u2`/`u3` (`id x y z h s sdg t tdg sx rx ry rz p cx
+//! cy cz ch cp crx cry crz cu ccx swap cswap`, plus `phase`, `cphase`, `CX`) and the
+//! built-in `U`, both `measure` forms, `reset`, `barrier`, and register broadcast.
+//! Angles are expressions over numbers, `pi`, `tau`, `euler`, `+ - * /` and
+//! parentheses.
 //!
 //! On top of that:
 //! - `input float[64] name;` declares parameter `k` (declaration order); an angle may
@@ -13,15 +15,16 @@
 //!   one gate per term because rotations and phases add;
 //! - `gate name(params) qubits { ... }` definitions are inlined at each call; a body
 //!   may call standard gates and gates defined before it;
-//! - `ctrl @` and `ctrl(n) @` apply to `p`/`phase`/`cp`/`cphase` and `z`/`cz`
-//!   (multi-controlled phase), and to `x` with one control (`cx`).
-//!
+//! - `ctrl @` / `ctrl(n) @` apply to every standard gate and to defined gates; a
+//!   controlled one-qubit gate lowers exactly to one-qubit gates around
+//!   multi-controlled phases (one control keeps `cx`/`cz`), so Qiskit's `mcphase`
+//!   and `mcx` definitions parse as written;
 //! - `negctrl @`, `inv @` and `pow(k) @` (constant integer `k`; negative is an inverse)
 //!   lower to existing ops: X gates around the control, the reversed body with
 //!   angles negated, the body repeated.
 //!
-//! Everything else (control flow, classical types, other controlled gates, non-integer
-//! powers) is rejected with a line and column.
+//! Everything else (control flow, classical types, `u1`/`u2`/`u3`, non-integer powers)
+//! is rejected with a line and column.
 
 mod export;
 mod lexer;
@@ -182,7 +185,7 @@ c[2] = measure b[0];
                 2,
                 "only stdgates.inc",
             ),
-            ("qubit[1] q;\nsx q[0];", 2, "unknown gate"),
+            ("qubit[1] q;\nu2(0, pi) q[0];", 2, "unknown gate"),
             (
                 "qubit[1] q;\nrz(theta) q[0];",
                 2,
@@ -591,34 +594,16 @@ c[2] = measure b[0];
 
         let cases = [
             (
-                "qubit[2] q;\nctrl @ h q[0], q[1];",
+                "qubit[2] q;\nctrl @ u3(0, 0, 0) q[0], q[1];",
                 2,
                 8,
-                "supported only on",
+                "unknown gate `u3`",
             ),
             (
-                "qubit[3] q;\nctrl(2) @ x q[0], q[1], q[2];",
+                "qubit[3] q;\nctrl @ id q[0], q[0];",
                 2,
-                11,
-                "supported only on",
-            ),
-            (
-                "qubit[3] q;\nctrl @ cx q[0], q[1], q[2];",
-                2,
-                8,
-                "supported only on",
-            ),
-            (
-                "qubit[2] q;\ngate g a { x a; }\nctrl @ g q[0], q[1];",
-                3,
-                8,
-                "supported only on",
-            ),
-            (
-                "qubit[2] q;\nnegctrl @ h q[0], q[1];",
-                2,
-                11,
-                "supported only on",
+                1,
+                "used twice in one gate call",
             ),
             (
                 "qubit[2] q;\nnegctrl(0) @ z q[0], q[1];",
