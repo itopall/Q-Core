@@ -1,7 +1,9 @@
 # Noise-model parity with Qiskit Aer (M9): design record
 
-**Status:** proposed (#84). Nothing here is implemented; the implementation gets
-its own issue once the owner has answered the open points at the end.
+**Status:** approved by the owner (#84, PR #85, at 3f5cc90) as written, with the
+answers to the open points recorded at the end and one added condition (open point
+3: exceeding the Pauli size cap is an error). Nothing here is implemented yet; the
+implementation has its own issue.
 
 **Goal.** A `NoiseModel` built with the same calls as a Qiskit Aer `NoiseModel`
 gives the same channel on every op, so Q-Core's density matrix matches Aer's
@@ -149,7 +151,9 @@ ideal and ignored when given per qubit (D5).
   and two-qubit `Op::Mcp` keep `p` and `cp`. A rule naming `mcphase` matches an
   `mcp` on as many qubits as its error, in the rule's qubit order when it has one.
 - `PauliChannel::new` and `PauliChannel::depolarizing` accept any number of
-  qubits up to a cap (open point 3); today they stop at two.
+  qubits up to 8 (open point 3); today they stop at two. A label or `num_qubits`
+  above 8 returns a `NoiseError` (`InvalidPauliLabel` / `WrongChannelSize`); the
+  channel is never truncated or approximated.
 - Kraus channels on three or more qubits stay out: they need a k-qubit kernel on
   every backend and Aer's device models do not produce them. Such a rule is
   `NoiseError::WrongChannelSize`.
@@ -237,6 +241,15 @@ unchanged.
   new pinned-counts test for a model with slots, non-overlapping rules and an
   all-qubit readout error shows those counts did not change; Python tests for
   D1a and D3.
+- **Aer probes become fixtures.** The probe scripts behind the "Aer's semantics,
+  as measured" table ran against qiskit-aer 0.17.2 outside the repository. The
+  implementation turns each probed behaviour (composition order, local replacing
+  default, ideal errors not added, `measure`/`reset` error placement, per-qubit
+  readout override, correlated readout not applied, `mcphase` through a labelled
+  `UnitaryGate`) into a case in `tools/gen_aer_fixtures.py`, so the table is
+  reproducible from the pinned environment.
+- **Size cap.** A Pauli label of 9 qubits and `depolarizing(9, p)` return a
+  `NoiseError`, in Rust and Python.
 - **Mutation checks.** Swapping the order of a chain, composing a local with a
   default chain, and applying a `measure` error after the measurement each fail a
   test before the tests are trusted.
@@ -248,20 +261,21 @@ unchanged.
   passes).
 - Converting an Aer `NoiseModel` in Python (D6), `delay` and idle noise.
 
-## Open points for the owner
+## Open points: the owner's answers
 
-1. **Slot position in the default chain.** Proposed: the Rust slot acts first,
-   then rules without qubits in added order (a slot has no added order today).
-   Alternative: record when the slot was set and order by that. Python is not
-   affected after D1a.
-2. **Python `add_*` without `gates`/`qubits` (D1a).** Proposed: always a rule, so
-   repeated calls compose as in Aer and counts change for models that call an
-   `add_*` twice without `gates`. Alternative: keep the slot meaning in Python and
-   accept that ported Aer code differs there.
-3. **Cap on Pauli channel size.** Proposed: 8 qubits (`depolarizing(8)` has
-   65 535 terms); Aer has no cap.
-4. **Ideal rules (D5).** Proposed: drop ideal errors added as rules, keep them in
-   slots. Alternative: drop them everywhere, as Aer, which also changes the draws
-   of slot models with p = 0.
-5. **Reproducibility.** Approve that counts per seed change for the models listed
-   under D1, D1a and D5 (and no others), recorded in the CHANGELOG.
+The owner approved D1–D6 as written and each proposal below (relayed on PR #85).
+
+1. **Slot position in the default chain.** The Rust slot acts first, then rules
+   without qubits in added order. Approved.
+2. **Python `add_*` without `gates`/`qubits` (D1a).** Always a rule, so repeated
+   calls compose as in Aer. Approved.
+3. **Cap on Pauli channel size.** 8 qubits. Approved on condition that exceeding it
+   returns a `NoiseError`, never a silent truncation (D4).
+4. **Ideal rules (D5).** Dropped only when added as rules; slots keep them.
+   Approved.
+5. **Reproducibility.** Counts per seed may change only for the models listed
+   under D1, D1a and D5, recorded in the CHANGELOG, with the new pinned-counts test
+   showing that the other models keep theirs. Approved.
+
+Added by the owner: the Aer probe scripts become reproducible generator cases in
+`tools/gen_aer_fixtures.py` during implementation (testing plan).
