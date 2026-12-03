@@ -168,3 +168,74 @@ Mutation checks:
 |---|---|
 | Kraus noise no longer rules out the stabilizer | 2 |
 | the capped MPS run truncates instead of stopping | 1 (`qft_falls_back_to_the_state_vector`) |
+
+## Re-measurement after #71 (#83)
+
+#79 (issue #71) made the MPS SVD 1.2–2.7× faster for χ ≥ 9 and GHZ about 10 %
+slower. The three sweeps above were re-run with the same families, sizes and
+method (`auto_bench cutover`, `chi`, `probe`; same machine). `probe` and `chi` were
+run twice; the two runs agree within about 5 % except for a few state-vector cells at
+n = 20 (0.08× against 0.14× at χ = 16). Load average read 1.3 during the cut-over
+sweep and 11–16 during the others, from other sessions building in parallel. The
+state vector uses all cores and the MPS is sequential, so load inflates the state
+vector's time more; the second run, taken at the same load, and the unchanged
+ratios at small n (GHZ, n ≤ 14) say the shift below is larger than that bias.
+Ratios are MPS time / state-vector time as before.
+
+**Result: the rule is unchanged.** MPS is faster everywhere it was, by 1.5–3× for
+χ ≥ 32, and the break-even χ moved up by about 1.4–1.8×, so `χ_auto(n)` now sits at
+about 0.55–0.7 of the break-even instead of 0.5–1.0. Every capped run that finishes
+still beats the state vector, and a stopped run costs less than before.
+
+### Cut-over (section 1)
+
+| circuit | n = 10 | 12 | 14 | 16 | 18 | 20 | 22 |
+|---|---|---|---|---|---|---|---|
+| ghz | 0.45× | 0.12× | 0.03× | 0.03× | 0.005× | 0.003× | < 0.001× |
+| qaoa-ring-p1 | 2.4× | 0.88× | 0.24× | 0.18× | 0.06× | 0.03× | 0.004× |
+| ising-10 | 4.3× | 1.5× | 0.42× | 0.38× | 0.10× | 0.03× | 0.01× |
+| brickwork-d8 | 6.9× | 3.3× | 1.07× | 0.93× | 0.29× | 0.10× | 0.02× |
+| qft | 206× | 183× | 153× | 206× | — | — | — |
+
+The ratios move by under 2× in either direction (brickwork-d8 gains most:
+n = 18 0.62× to 0.29×). The n ≤ 20 state-vector rule stays: the state vector still
+takes at most 0.14 s on these circuits (Ising, n = 20: 137 ms), and QFT at
+n = 16 still costs 424 ms in MPS against 2 ms.
+
+### Break-even χ (section 2)
+
+Brickwork, depths 2–20 (measured max χ in parentheses where it differs from the row):
+
+| max χ | n = 16 | 20 | 22 | 24 | 26 |
+|---|---|---|---|---|---|
+| 8 | 0.30× | 0.03× | 0.007× | 0.002× | < 0.001× |
+| 16 | 0.84× | 0.08–0.14× | 0.02× | 0.006× | 0.001× |
+| 32 | 2.1× | 0.54–0.65× | 0.10× | 0.02× | 0.005× |
+| 64 | 7.5× | 1.4–1.9× | 0.35× | 0.09× | 0.016× |
+| ≈ 120 | 20× (107) | 6.0–6.5× | 1.03–1.12× (112) | 0.33× (128) | 0.06× (119) |
+| ≈ 200 | 39× (168) | 13–15× (173) | 2.7–2.8× (164) | 1.0× (237) | 0.16× (204) |
+| ≈ 330 | — | 30–32× (250) | 6.4–6.7× (271) | 3.1–3.2× (357) | 0.46–0.48× (329) |
+
+Break-even χ is now about 18 at n = 16, 45 at 20, 110 at 22, 240 at 24 and 410 at 26
+(before: 16, 32, 64–90, 128–140, 250–300). The cap `2^(⌊n/2⌋ − 5)` (32, 64, 128, 256 at
+n = 20, 22, 24, 26) stays below it at every size.
+
+### Capped run at `χ_auto(n)` (section 4)
+
+| circuit | n = 18 (16) | 20 (32) | 22 (64) | 24 (128) | 26 (256) |
+|---|---|---|---|---|---|
+| ising-10 | 0.09×, ran | 0.03×, ran | 0.011×, ran | 0.003×, ran | 0.001×, ran |
+| brickwork-d12 | 0.38×, stop | 0.38–0.64×, stop | 0.36×, ran | 0.085×, ran | 0.016×, ran |
+| brickwork-d16 | 0.33×, stop | 0.46–0.50×, stop | 0.36×, stop | 0.39×, stop | 0.16×, ran |
+| qft | 7.4×, stop | 4.9–5.4×, stop | 0.98–1.03×, stop | 0.47×, stop | — |
+
+(before: brickwork-d12 at n = 20 1.0× stop; brickwork-d16 0.82×, 0.65×, 0.93× at
+n = 20, 22, 24; QFT 1.4× at n = 22 and 0.83× at n = 24.)
+
+- Every capped run that finished beat the state vector, as before.
+- A stopped run now costs at most 1.03× the state-vector time at n ≥ 22 (was 1.4×)
+  and 0.5× at n = 24. At n = 18–20 a stopped QFT trial still costs 5–7× the state
+  vector (61–122 ms against 8–18 ms), so the trial still starts above n = 20.
+- A higher cap would not pay: brickwork-d16 at n = 24 with cap 256 runs to the end
+  at 1.0× (no gain) and QFT then runs on to χ = 198 in 8.6 s against 0.75 s
+  (11×). A lower cap would stop brickwork-d12 at n = 20–22 that MPS now wins.

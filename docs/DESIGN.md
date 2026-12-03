@@ -405,7 +405,10 @@ Known follow-ups:
   candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
   for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the
   diagonal case suggests would gain little. The automatic backend choice's MPS
-  thresholds were measured before #71 and may need re-measuring.
+  thresholds were re-measured after #71 (#83, last section of
+  `docs/benchmarks/auto-backend.md`): MPS is faster by up to 3× and the break-even χ
+  rose 1.4–1.8×, but the rule is unchanged (a higher cap would let QFT run to the end
+  at 11× the state-vector time).
 
 On the stabilizer backend, a `run_shots` with terminal measurements still costs one
 O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
