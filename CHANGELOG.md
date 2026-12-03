@@ -7,6 +7,21 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-03
+
+Adds the DensityMatrix backend (M8), an opt-in automatic backend choice, a
+shot-based estimator, a richer noise model and faster stabilizer and MPS
+backends. The Python distribution is now `qcore-sim` and ships as prebuilt wheels
+attached to the GitHub release; nothing is published to crates.io or PyPI.
+
+**Reproducibility.** The same seed gives the same counts as in 0.1.0 on the
+state-vector and stabilizer backends and under every noise model that 0.1.0 could
+build. MPS results for a seed differ from 0.1.0 by rounding, because the SVD was
+rewritten twice ([#64](https://github.com/itopall/Q-Core/pull/64),
+[#79](https://github.com/itopall/Q-Core/pull/79)); within 0.2.0 they do not
+depend on the thread count. `method="auto"` is opt-in, so default runs keep their
+backend.
+
 ### Changed
 
 - Noise models match Qiskit Aer's (M9): errors on the same op compose in the order
@@ -24,13 +39,14 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 - The stabilizer backend samples terminal measurements from a measurement plan
   built once per run: each shot costs O(m·r/64) word operations instead of
   O(m·n²/64) (measured in `docs/benchmarks/stabilizer-measure-all.md`). Counts per
-  seed are unchanged. ([#72](https://github.com/itopall/Q-Core/issues/72))
-
+  seed are unchanged. ([#72](https://github.com/itopall/Q-Core/issues/72),
+  [#76](https://github.com/itopall/Q-Core/pull/76))
 - The Python distribution is renamed `qcore-sim` (the import name stays `qcore`)
   and carries PyPI metadata; the package uses maturin's mixed layout so wheels
-  built from the sdist ship the type stubs and `py.typed` (#60). An environment
-  that has the old `qcore` distribution from a source build needs
-  `pip uninstall qcore` once.
+  built from the sdist ship the type stubs and `py.typed`. An environment that has
+  the old `qcore` distribution from a source build needs `pip uninstall qcore`
+  once. ([#60](https://github.com/itopall/Q-Core/issues/60),
+  [#61](https://github.com/itopall/Q-Core/pull/61))
 
 ### Added
 
@@ -49,52 +65,91 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   (`fixtures/aer/m8_density_matrix.json`); `method="auto"` never picks it. Design
   in `docs/benchmarks/density-matrix-model.md`.
   ([#74](https://github.com/itopall/Q-Core/issues/74),
-  [#78](https://github.com/itopall/Q-Core/issues/78))
+  [#77](https://github.com/itopall/Q-Core/pull/77),
+  [#78](https://github.com/itopall/Q-Core/issues/78),
+  [#80](https://github.com/itopall/Q-Core/pull/80))
 - OpenQASM 3: affine angle expressions over `input` parameters (`2*theta - pi/4`,
   `a + b`) and the `negctrl @`, `inv @` and `pow(k) @` modifiers, all lowered to
-  existing ops (#73).
+  existing ops. ([#73](https://github.com/itopall/Q-Core/issues/73),
+  [#75](https://github.com/itopall/Q-Core/pull/75))
 - Opt-in automatic backend choice: `qcore_rt::run_auto` (Python `run_auto` and
   `run(..., method="auto")`) picks the stabilizer, state-vector or MPS backend from
   the circuit and the noise model and reports which one produced the counts.
-  Thresholds measured in `docs/benchmarks/auto-backend.md`; defaults are unchanged.
-  ([#69](https://github.com/itopall/Q-Core/issues/69))
-- License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`) (#60).
+  Thresholds measured in `docs/benchmarks/auto-backend.md` and re-measured after
+  the MPS speed-up of #79 (rule unchanged); defaults are unchanged.
+  ([#69](https://github.com/itopall/Q-Core/issues/69),
+  [#70](https://github.com/itopall/Q-Core/pull/70);
+  [#83](https://github.com/itopall/Q-Core/issues/83),
+  [#87](https://github.com/itopall/Q-Core/pull/87))
+- License: `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`).
+  ([#60](https://github.com/itopall/Q-Core/issues/60),
+  [#61](https://github.com/itopall/Q-Core/pull/61))
 - Noise per gate name and qubits (`NoiseModel::with_gate_error`, Python `gates=` /
   `qubits=` on every `add_*` method), two-qubit Kraus channels
   (`TwoQubitKrausChannel`, Python `add_kraus`) and thermal relaxation with an
   excited-state population (`thermal_relaxation_with_excited_population`, Python
   `excited_state_population=`). Existing models keep their counts per seed. Checked
   against Aer's density matrix (`fixtures/aer/noise_rules.json`).
-  ([#66](https://github.com/itopall/Q-Core/issues/66))
+  ([#66](https://github.com/itopall/Q-Core/issues/66),
+  [#68](https://github.com/itopall/Q-Core/pull/68))
 - Shot-based expectation values: `qcore_rt::estimate`, `estimate_with_noise` and
   `estimate_on` (Python `qcore.estimate`) measure a Pauli observable in qubit-wise
   commuting groups and return the estimate with its standard error, on any backend
   and under any noise model, reproducible per seed. Checked against exact means and
   variances from Aer's density matrix (`fixtures/aer/estimator.json`).
-  ([#59](https://github.com/itopall/Q-Core/issues/59))
+  ([#59](https://github.com/itopall/Q-Core/issues/59),
+  [#62](https://github.com/itopall/Q-Core/pull/62))
 - Release workflow: `manylinux_2_28` x86_64 wheels for CPython 3.9–3.14 and the
   sdist on every `v*` tag, attached to the GitHub release; PyPI publishing by
-  manual dispatch through trusted publishing (#65).
+  manual dispatch through trusted publishing.
+  ([#65](https://github.com/itopall/Q-Core/issues/65),
+  [#67](https://github.com/itopall/Q-Core/pull/67))
 
 ### Performance
 
 - MPS backend: the QR and Jacobi SVD run on split real/imaginary columns with
   fixed-order sums and an AVX2 build, and Jacobi sweeps on matrices with 128 or more
   columns run in blocks on all cores: 1.2–2.7× faster on every benchmark circuit with
-  χ ≥ 9; GHZ chains are about 10 % slower (`docs/benchmarks/mps-jacobi.md`)
-  ([#71](https://github.com/itopall/Q-Core/issues/71)). MPS results for a seed differ
-  from the previous version by rounding and do not depend on the thread count.
+  χ ≥ 9; GHZ chains are about 10 % slower (`docs/benchmarks/mps-jacobi.md`).
+  MPS results for a seed differ from the previous version by rounding and do not
+  depend on the thread count.
+  ([#71](https://github.com/itopall/Q-Core/issues/71),
+  [#79](https://github.com/itopall/Q-Core/pull/79))
 - MPS backend: QR-preconditioned Jacobi SVD, gate fusion (`MpsOptions::fuse`,
   default on) and the operator path for distant diagonal gates: 1.7–4.0× faster on
-  every benchmark circuit with χ ≥ 4 (`docs/benchmarks/mps-speedup.md`)
-  ([#63](https://github.com/itopall/Q-Core/issues/63)). MPS results for a seed differ
-  from 0.1.0 by rounding.
+  every benchmark circuit with χ ≥ 4 (`docs/benchmarks/mps-speedup.md`). MPS
+  results for a seed differ from 0.1.0 by rounding.
+  ([#63](https://github.com/itopall/Q-Core/issues/63),
+  [#64](https://github.com/itopall/Q-Core/pull/64))
 
 ### Fixed
 
 - `TruncationReport::fidelity_lower_bound` is now `cos²(Σ arcsin √ε)`, a true lower
-  bound; `Π (1 − ε)` could exceed the fidelity after several cuts
-  ([#63](https://github.com/itopall/Q-Core/issues/63)).
+  bound; `Π (1 − ε)` could exceed the fidelity after several cuts.
+  ([#63](https://github.com/itopall/Q-Core/issues/63),
+  [#64](https://github.com/itopall/Q-Core/pull/64))
+
+### Documentation
+
+- M8 milestone defined in `docs/DESIGN.md`.
+  ([#57](https://github.com/itopall/Q-Core/issues/57),
+  [#58](https://github.com/itopall/Q-Core/pull/58))
+- M9 design record, noise-model parity with Qiskit Aer (`docs/noise-parity.md`);
+  the implementation is not part of this release.
+  ([#84](https://github.com/itopall/Q-Core/issues/84),
+  [#85](https://github.com/itopall/Q-Core/pull/85))
+- The OpenQASM limits in the `docs/DESIGN.md` follow-ups match the parser after
+  #75. ([#81](https://github.com/itopall/Q-Core/issues/81),
+  [#82](https://github.com/itopall/Q-Core/pull/82))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them, the noise
+model differs from Aer's in four cases, all planned for M9
+([#86](https://github.com/itopall/Q-Core/issues/86)): two errors on the same gate
+are not composed (Q-Core keeps the most specific, last added one), `measure` and
+`reset` take no errors, readout errors are the same on every qubit, and
+multi-controlled phases on three or more qubits take no gate error.
 
 ## [0.1.0] — 2026-12-02
 
@@ -209,8 +264,9 @@ or qubit map; `tests/kernel_equivalence.rs` checks them bitwise.
 
 See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: no
 DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
-exact expectation values only (no shot-based estimator; added since, see
-Unreleased), and an OpenQASM subset
+exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/itopall/Q-Core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/itopall/Q-Core/releases/tag/v0.1.0

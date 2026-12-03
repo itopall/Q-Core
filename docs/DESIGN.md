@@ -329,8 +329,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Done — design #74, implementation #78 (milestone defined in #57) |
 | M9 | Noise-model parity with Qiskit Aer: errors on the same gate compose in the order added, errors on `measure` and `reset`, per-qubit readout errors, gate errors on multi-controlled phases on three or more qubits | A `NoiseModel` built with the same calls as an Aer `NoiseModel` matches Aer's `density_matrix` method within 1e-10 on the density-matrix backend and within 5σ on the trajectory backends, with no precedence emulation in the fixture generator; counts per seed change only for the models the design names | Done — design #84, implementation #86 (`docs/noise-parity.md`) |
 
-M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
-lists them.
+M0–M7 and the additions after them are released as v0.1.0 (#55); M8 and the
+additions after v0.1.0 as v0.2.0 (#88). `CHANGELOG.md` lists them.
 
 M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
 
