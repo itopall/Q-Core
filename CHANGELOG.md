@@ -7,31 +7,34 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
-### Added
+## [0.3.0] — 2026-12-03
 
-- OpenQASM 3: `ctrl(n) @` and `negctrl(n) @` on every standard gate (`x`, `y`, `z`,
-  `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `rx`, `ry`, `rz`, `p`, `U`, `swap`, and the
-  controlled names below) and on defined gates; the standard gates `sx`, `U`, `cy`,
-  `ch`, `crx`, `cry`, `crz`, `cu`, `ccx` and `cswap`. Qiskit's own `qasm3.dumps`
-  output for multi-controlled phases (`gate mcphase…` definitions), `mcx` and other
-  controlled gates now parses without rewriting. Controlled gates lower exactly to
-  existing ops (no IR change), so every backend runs them; `to_qasm3` writes the
-  lowered ops. ([#91](https://github.com/itopall/Q-Core/issues/91))
+Brings the noise model to parity with Qiskit Aer (M9), parses controlled forms of
+every OpenQASM gate and Qiskit's own multi-controlled exports, and speeds up noisy
+density-matrix runs. Like 0.2.0, it ships as prebuilt wheels and the sdist attached
+to the GitHub release; nothing is published to crates.io or PyPI.
+
+**Reproducibility.** Counts per seed change from 0.2.0 for some noise models (see
+Changed below): models in which an op matched more than one error, Python models
+that call an `add_*` twice without `gates`/`qubits`, and models with an ideal rule.
+For the same circuit, noiseless runs and every other noise model keep 0.2.0's
+counts on every backend; the density-matrix speed-up leaves ρ bitwise unchanged.
 
 ### Changed
 
-- Noise models match Qiskit Aer's (M9): errors on the same op compose in the order
-  they were added; errors for an op's exact qubits replace, there, the all-gate slot
-  and the errors without qubits; ideal errors added as rules are ignored. Python's
-  `add_*` without `gates`/`qubits` now adds a rule, so repeated calls compose
-  instead of replacing. **Counts per seed change** for models in which an op matched
-  more than one error (a slot and a rule without qubits on the same gate, two rules
-  without qubits, or two rules with the same qubits), Python models that call an
-  `add_*` twice without `gates`/`qubits`, and models with an ideal rule; all other
-  models keep their counts. Design in `docs/noise-parity.md`.
-  This resolves the four noise differences listed under 0.2.0's known limitations;
-  correlated (multi-qubit) readout errors stay out, as Aer 0.17.2 never applies
-  them to one-qubit measurements.
+- **Counts per seed change for some noise models.** Noise models match Qiskit
+  Aer's (M9): errors on the same op compose in the order they were added; errors
+  for an op's exact qubits replace, there, the all-gate slot and the errors without
+  qubits; ideal errors added as rules are ignored. Python's `add_*` without
+  `gates`/`qubits` now adds a rule, so repeated calls compose instead of replacing.
+  Counts per seed change for models in which an op matched more than one error (a
+  slot and a rule without qubits on the same gate, two rules without qubits, or two
+  rules with the same qubits), Python models that call an `add_*` twice without
+  `gates`/`qubits`, and models with an ideal rule; all other models keep their
+  counts. Design in `docs/noise-parity.md`. This resolves the four noise
+  differences listed under 0.2.0's known limitations; correlated (multi-qubit)
+  readout errors stay out, as Aer 0.17.2 never applies them to one-qubit
+  measurements.
   ([#84](https://github.com/itopall/Q-Core/issues/84),
   [#86](https://github.com/itopall/Q-Core/issues/86),
   [#90](https://github.com/itopall/Q-Core/pull/90))
@@ -45,6 +48,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `fixtures/aer/m9_noise_parity.json` checks all of them against Aer.
   ([#86](https://github.com/itopall/Q-Core/issues/86),
   [#90](https://github.com/itopall/Q-Core/pull/90))
+- OpenQASM 3: `ctrl(n) @` and `negctrl(n) @` on every standard gate (`x`, `y`, `z`,
+  `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `rx`, `ry`, `rz`, `p`, `U`, `swap`, and the
+  controlled names below) and on defined gates; the standard gates `sx`, `U`, `cy`,
+  `ch`, `crx`, `cry`, `crz`, `cu`, `ccx` and `cswap`. Qiskit's own `qasm3.dumps`
+  output for multi-controlled phases (`gate mcphase…` definitions), `mcx` and other
+  controlled gates now parses without rewriting. Controlled gates lower exactly to
+  existing ops (no IR change), so every backend runs them; `to_qasm3` writes the
+  lowered ops. ([#91](https://github.com/itopall/Q-Core/issues/91),
+  [#92](https://github.com/itopall/Q-Core/pull/92))
 
 ### Performance
 
@@ -53,7 +65,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   on its own, noisy runs 5–43 % faster (most on circuits dominated by noisy
   two-qubit gates). ρ, and so counts per seed, are bitwise unchanged
   (`docs/benchmarks/density-matrix-noise.md`).
-  ([#93](https://github.com/itopall/Q-Core/issues/93))
+  ([#93](https://github.com/itopall/Q-Core/issues/93),
+  [#94](https://github.com/itopall/Q-Core/pull/94))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: noise has
+no `delay` or idle errors, no Kraus channels on three or more qubits and no
+correlated readout errors; the OpenQASM subset has no `u1`/`u2`/`u3`, takes
+`pow(k) @` only for a constant integer k, and lowers controlled gates to phases
+and one-qubit gates, so `to_qasm3` and noise models see the lowered ops; Qiskit
+2.6 mis-exports an `mcphase` whose angle is a parameter expression.
 
 ## [0.2.0] — 2026-12-03
 
@@ -297,6 +319,7 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/itopall/Q-Core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/itopall/Q-Core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/itopall/Q-Core/releases/tag/v0.1.0
