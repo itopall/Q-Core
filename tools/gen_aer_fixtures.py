@@ -47,6 +47,12 @@ simulated with AerSimulator(method="statevector"), and written to:
   reset, per-qubit readout, three-qubit errors on mcphase, ideal errors), with exact
   outcome probabilities checked against Aer's own sampled counts, one deterministic
   case from Aer's counts, and Aer probes Q-Core cannot run (correlated readout).
+- fixtures/aer/delay_noise.json     — measured circuits with `delay` ops (Qiskit's own
+  `qasm3.dumps` text) under errors named `delay` and thermal relaxation over each
+  delay's duration (qiskit_aer.noise.passes.RelaxationNoisePass on Delay, applied to
+  the circuit), with exact outcome probabilities from AerSimulator(method="density_matrix"),
+  each checked against Aer's sampled counts with the pass installed as
+  `NoiseModel.from_backend` does; plus a probe that Aer adds no idle error by itself.
 - fixtures/aer/estimator.json       — circuits, Pauli observables and noise models with
   the exact mean and per-shot variance of Q-Core's shot-based estimator (qubit-wise
   commuting groups, basis change, measurement), each group's outcome distribution
@@ -87,6 +93,7 @@ OUT_NOISE_RULES = FIXTURES / "noise_rules.json"
 OUT_M8 = FIXTURES / "m8_density_matrix.json"
 OUT_M9 = FIXTURES / "m9_noise_parity.json"
 OUT_ESTIMATOR = FIXTURES / "estimator.json"
+OUT_DELAY = FIXTURES / "delay_noise.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -212,6 +219,7 @@ def main():
     write_noise_rules()
     write_m8()
     write_m9()
+    write_delay()
     write_estimator()
 
 
@@ -1548,6 +1556,146 @@ def write_m9():
     OUT_M9.write_text(json.dumps({"generator": generator, "cases": cases, "aer_probes": [probe]},
                                  indent=1) + "\n")
     print(f"wrote {len(cases)} noise-parity cases to {OUT_M9}")
+
+
+# ---------------------------------------------------------------- delay and idle noise
+
+
+def delay_mix_n2():
+    """Superpositions and populations that relaxation and dephasing both change, with
+    delays in four units and one of length zero."""
+    qc = QuantumCircuit(2)
+    qc.x(0)
+    qc.h(1)
+    qc.delay(1, 0, unit="us")
+    qc.delay(400, 1, unit="ns")
+    qc.ry(0.7, 0)
+    qc.cx(1, 0)
+    qc.delay(0.0003, 1, unit="ms")
+    qc.delay(0, 0, unit="ns")
+    qc.h(1)
+    qc.delay(2e-7, 0, unit="s")
+    return qc
+
+
+def delay_dt_n3():
+    """Delays measured in samples (`dt`), on three qubits with different relaxation."""
+    qc = QuantumCircuit(3)
+    qc.x(0)
+    qc.h(1)
+    qc.ry(1.1, 2)
+    qc.delay(500, 0)
+    qc.delay(250, 1)
+    qc.delay(800, 2)
+    qc.cx(1, 2)
+    qc.delay(300, 2)
+    qc.h(1)
+    return qc
+
+
+def delay_clifford_n3():
+    """A Clifford circuit (stabilizer-ready) with delays carrying Pauli errors."""
+    qc = QuantumCircuit(3)
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.delay(100, 0, unit="ns")
+    qc.delay(100, 1, unit="ns")
+    qc.s(2)
+    qc.delay(50, 2, unit="ns")
+    qc.cx(1, 2)
+    qc.delay(0, 1, unit="ns")
+    return qc
+
+
+def relaxation_lists(spec, n):
+    """Per-qubit (T1, T2, p1) for RelaxationNoisePass: Q-Core's calls replayed in order,
+    the last call covering a qubit winning; uncovered qubits get T1 = T2 = ∞, which the
+    pass skips."""
+    t1s, t2s, p1s = [math.inf] * n, [math.inf] * n, [0.0] * n
+    for call in spec.get("delay_relaxation", []):
+        for q in call["qubits"] if call["qubits"] is not None else range(n):
+            t1s[q], t2s[q], p1s[q] = call["t1"], call["t2"], call["excited_state_population"]
+    return t1s, t2s, p1s
+
+
+def relaxation_pass(spec, n):
+    from qiskit.circuit import Delay
+    from qiskit_aer.noise.passes import RelaxationNoisePass
+
+    t1s, t2s, p1s = relaxation_lists(spec, n)
+    return RelaxationNoisePass(t1s, t2s, dt=spec.get("dt"), op_types=[Delay],
+                               excited_state_populations=p1s)
+
+
+def delay_cases():
+    """(name, circuit, spec): `rules` as in M9 (errors named `delay` included),
+    `delay_relaxation` as NoiseModel::with_delay_relaxation calls in order, `dt` in
+    seconds. Built when called, not at import: Qiskit numbers custom gates by a global
+    counter, and circuits made earlier would rename the gates in other fixtures."""
+    return [
+        ("relaxation_on_every_qubit", delay_mix_n2(),
+         {"delay_relaxation": [{"t1": 2e-6, "t2": 1.5e-6, "excited_state_population": 0.0,
+                                "qubits": None}]}),
+        ("relaxation_per_qubit_in_dt", delay_dt_n3(),
+         {"dt": 2e-9,
+          "delay_relaxation": [{"t1": 4e-6, "t2": 3e-6, "excited_state_population": 0.0, "qubits": None},
+                               {"t1": 1e-6, "t2": 1.8e-6, "excited_state_population": 0.1, "qubits": [1]},
+                               {"t1": 3e-6, "t2": 0.9e-6, "excited_state_population": 0.0, "qubits": [0, 2]}],
+          "readout": [0.02, 0.03]}),
+        ("named_errors_then_relaxation", delay_mix_n2(),
+         {"rules": [{"gates": ["delay"], "qubits": None, "error": {"pauli": {"X": 0.2}}},
+                    {"gates": ["delay"], "qubits": None, "error": {"amplitude_damping": 0.1}},
+                    {"gates": ["delay"], "qubits": [1], "error": {"pauli": {"Z": 0.3, "Y": 0.05}}},
+                    {"gates": ["x", "h"], "qubits": None, "error": {"depolarizing": 0.02}}],
+          "delay_relaxation": [{"t1": 2e-6, "t2": 3e-6, "excited_state_population": 0.05,
+                                "qubits": [0]}]}),
+        ("pauli_errors_on_delay_clifford", delay_clifford_n3(),
+         {"rules": [{"gates": ["delay"], "qubits": None, "error": {"pauli": {"X": 0.1, "Z": 0.15}}},
+                    {"gates": ["delay"], "qubits": [2], "error": {"depolarizing": 0.3}}]}),
+        ("gate_errors_add_no_idle_noise", delay_mix_n2(),
+         {"one_qubit": {"pauli": {"X": 0.05, "Z": 0.03}},
+          "rules": [{"gates": [], "qubits": None, "error": {"amplitude_damping": 0.07}}]}),
+    ]
+
+
+def without_delays(qc):
+    out = qc.copy_empty_like()
+    for inst in qc.data:
+        if inst.operation.name != "delay":
+            out.append(inst)
+    return out
+
+
+def write_delay():
+    cases = []
+    for name, qc, spec in delay_cases():
+        n = qc.num_qubits
+        nm = rules_noise_model(spec)
+        with_pass = relaxation_pass(spec, n)(qc) if "delay_relaxation" in spec else qc
+        probabilities = m9_probabilities(with_pass, spec, nm)
+        # Aer's own route: the pass installed on the model, as NoiseModel.from_backend
+        # does, and applied by AerSimulator.run.
+        installed = rules_noise_model(spec)
+        if "delay_relaxation" in spec:
+            installed._custom_noise_passes.append(relaxation_pass(spec, n))
+        check_against_aer_counts(name, measured(qc), installed, probabilities)
+        if not any("delay" in r["gates"] for r in spec.get("rules", [])) and "delay_relaxation" not in spec:
+            # Aer inserts no idle error: the delays change nothing.
+            plain = m9_probabilities(without_delays(qc), spec, nm)
+            assert plain.keys() == probabilities.keys(), name
+            assert all(abs(plain[k] - probabilities[k]) < 1e-12 for k in plain), name
+        cases.append({"name": name, "num_qubits": n, "qasm": qasm3.dumps(measured(qc)),
+                      "noise": spec, "measure_errors": False, "probabilities": probabilities})
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix'): the spec's `rules` "
+                                        "replayed on qiskit_aer.noise.NoiseModel in order; "
+                                        "`delay_relaxation` as RelaxationNoisePass(t1s, t2s, dt, "
+                                        "op_types=[Delay], excited_state_populations) applied to the "
+                                        "circuit, per-qubit values from the calls in order (last wins); "
+                                        "readout confusion per qubit; every case also checked against "
+                                        f"Aer's sampled counts with the pass in _custom_noise_passes "
+                                        f"({M9_SHOTS} shots, 5σ)")
+    OUT_DELAY.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} delay-noise cases to {OUT_DELAY}")
 
 
 # ---------------------------------------------------------------- shot-based estimator

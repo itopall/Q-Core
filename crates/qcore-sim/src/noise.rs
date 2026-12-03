@@ -16,7 +16,8 @@
 //! `with_one_qubit_kraus`, `with_two_qubit_error`) or through rules
 //! ([`NoiseModel::with_gate_error`]) that name gates and/or qubits. Several errors on
 //! the same gate compose in the order they were added, as in Qiskit Aer (M9,
-//! `docs/noise-parity.md`).
+//! `docs/noise-parity.md`). A `delay` takes errors by name, and thermal relaxation over
+//! its duration ([`NoiseModel::with_delay_relaxation`], Aer's `RelaxationNoisePass`).
 
 use crate::gates::{Mat2, Mat4};
 use crate::rng::RandomSource;
@@ -24,6 +25,7 @@ use crate::statevector::StateVector;
 use crate::SimError;
 use num_complex::Complex64;
 use qcore_ir::{Circuit, Gate, Op, Qubit};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
@@ -46,6 +48,8 @@ pub enum NoiseError {
     UnknownGate { name: String },
     /// A rule's qubits are not distinct or not as many as its error acts on.
     InvalidQubits { qubits: Vec<usize>, expected: usize },
+    /// The sample time `dt` is not a positive finite number of seconds.
+    InvalidDt { value: f64 },
 }
 
 impl fmt::Display for NoiseError {
@@ -75,12 +79,15 @@ impl fmt::Display for NoiseError {
             ),
             NoiseError::UnknownGate { name } => write!(
                 f,
-                "no noise rule for gate {name:?}: use id, x, y, z, h, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap, cp, mcphase, measure or reset"
+                "no noise rule for gate {name:?}: use id, x, y, z, h, s, sdg, t, tdg, rx, ry, rz, p, cx, cz, swap, cp, mcphase, measure, reset or delay"
             ),
             NoiseError::InvalidQubits { qubits, expected } => write!(
                 f,
                 "noise rule qubits {qubits:?}: need {expected} distinct qubits"
             ),
+            NoiseError::InvalidDt { value } => {
+                write!(f, "dt = {value} s: need a positive finite number of seconds")
+            }
         }
     }
 }
@@ -629,7 +636,7 @@ impl From<TwoQubitKrausChannel> for QuantumError {
 const ANY_FROM_3: usize = 0;
 
 /// Names a rule can name, with the number of qubits of each (Aer's names).
-const GATE_NAMES: [(&str, usize); 20] = [
+const GATE_NAMES: [(&str, usize); 21] = [
     ("id", 1),
     ("x", 1),
     ("y", 1),
@@ -650,16 +657,17 @@ const GATE_NAMES: [(&str, usize); 20] = [
     ("mcphase", ANY_FROM_3),
     ("measure", 1),
     ("reset", 1),
+    ("delay", 1),
 ];
 
-/// True for the names of unitary gates (not `measure` or `reset`).
+/// True for the names of unitary gates (not `measure`, `reset` or `delay`).
 fn is_gate(name: &str) -> bool {
-    !matches!(name, "measure" | "reset")
+    !matches!(name, "measure" | "reset" | "delay")
 }
 
 /// The gates a rule or slot without names covers for an error on `size` qubits:
 /// every unitary gate on that many qubits (`mcphase` from 3 qubits on), never
-/// `measure` or `reset`.
+/// `measure`, `reset` or `delay`.
 fn gates_of_size(size: usize) -> Vec<&'static str> {
     if size >= 3 {
         return vec!["mcphase"];
@@ -700,6 +708,7 @@ fn gate_name(op: &Op) -> Option<&'static str> {
         },
         Op::Measure { .. } => "measure",
         Op::Reset { .. } => "reset",
+        Op::Delay { .. } => "delay",
         Op::Barrier => return None,
     })
 }
@@ -853,6 +862,9 @@ impl ReadoutError {
 ///   the slot, then the matching rules without qubits in the order they were added.
 ///   The chain acts in that order; adjacent Pauli channels fold into one.
 /// - An error on `measure` acts before the measurement; every other error after its op.
+/// - A `delay` takes errors only from rules that name it; after them comes thermal
+///   relaxation over its duration ([`NoiseModel::with_delay_relaxation`]). A delay
+///   with neither is the identity and costs nothing.
 /// - A readout error on every measured clbit, or per qubit
 ///   ([`NoiseModel::with_readout_error_on`]), which replaces it on that qubit.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -865,6 +877,19 @@ pub struct NoiseModel {
     qubit_readout: Vec<(Qubit, ReadoutError)>,
     rules: Vec<Rule>,
     table: ErrorTable,
+    /// `with_delay_relaxation` calls in the order added (the last matching one wins).
+    delay_relaxation: Vec<(Option<Vec<Qubit>>, DelayRelaxation)>,
+    /// Seconds per `dt`, for delays measured in samples.
+    dt: Option<f64>,
+}
+
+/// Thermal relaxation over a delay's duration: relaxation times `t1`, `t2` in seconds
+/// (`t2 ≤ 2·t1`) and the excited-state population at equilibrium.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DelayRelaxation {
+    t1: f64,
+    t2: f64,
+    excited_state_population: f64,
 }
 
 impl NoiseModel {
@@ -903,8 +928,9 @@ impl NoiseModel {
 
     /// Adds `error` to the ops named in `gates` (Aer's names: `id`, `x`, `y`, `z`, `h`,
     /// `s`, `sdg`, `t`, `tdg`, `rx`, `ry`, `rz`, `p`, `cx`, `cz`, `swap`, `cp`, `mcphase`
-    /// for a multi-controlled phase on three or more qubits, `measure`, `reset`; empty
-    /// for every unitary gate with as many qubits as the error) when they act on exactly
+    /// for a multi-controlled phase on three or more qubits, `measure`, `reset`, `delay`;
+    /// empty for every unitary gate with as many qubits as the error, which never
+    /// includes `measure`, `reset` or `delay`) when they act on exactly
     /// `qubits`, in that order (`None` for any qubits), as Aer's `add_quantum_error` /
     /// `add_all_qubit_quantum_error`.
     ///
@@ -912,8 +938,8 @@ impl NoiseModel {
     /// qubits replaces, on those qubits, the slot and the errors without qubits (see
     /// [`NoiseModel`]). An ideal error ([`QuantumError::is_ideal`]) is checked and then
     /// ignored, as in Aer. For a two-qubit error, its first qubit is the gate's first
-    /// qubit (the control of `cx`). `measure` and `reset` take one-qubit errors; the
-    /// error on `measure` acts before the measurement.
+    /// qubit (the control of `cx`). `measure`, `reset` and `delay` take one-qubit errors;
+    /// the error on `measure` acts before the measurement.
     pub fn with_gate_error(
         mut self,
         error: impl Into<QuantumError>,
@@ -988,15 +1014,69 @@ impl NoiseModel {
         self
     }
 
+    /// Adds thermal relaxation after every `delay` on `qubits` (`None` for every qubit),
+    /// over the delay's duration, as Aer's `RelaxationNoisePass(t1s, t2s, dt,
+    /// op_types=[Delay])` (which `NoiseModel.from_backend` installs): the channel is
+    /// [`KrausChannel::thermal_relaxation_with_excited_population`]`(t1, t2, duration in
+    /// seconds, excited_state_population)`, acting after the errors the delay takes by
+    /// name. `t1` and `t2` are in seconds. A later call replaces an earlier one on the
+    /// qubits they share. A delay in `dt` needs [`NoiseModel::with_dt`]; without it the
+    /// run returns [`SimError::MissingDt`].
+    pub fn with_delay_relaxation(
+        mut self,
+        t1: f64,
+        t2: f64,
+        excited_state_population: f64,
+        qubits: Option<&[Qubit]>,
+    ) -> Result<Self, NoiseError> {
+        KrausChannel::thermal_relaxation_with_excited_population(
+            t1,
+            t2,
+            0.0,
+            excited_state_population,
+        )?;
+        if let Some(qs) = qubits {
+            let distinct = qs.iter().enumerate().all(|(i, q)| !qs[..i].contains(q));
+            if qs.is_empty() || !distinct {
+                return Err(NoiseError::InvalidQubits {
+                    qubits: qs.to_vec(),
+                    expected: qs.len().max(1),
+                });
+            }
+        }
+        self.delay_relaxation.push((
+            qubits.map(<[Qubit]>::to_vec),
+            DelayRelaxation {
+                t1,
+                t2,
+                excited_state_population,
+            },
+        ));
+        Ok(self)
+    }
+
+    /// Sets the duration of one `dt` sample, in seconds (Aer's `dt` argument of
+    /// `RelaxationNoisePass`), for delays measured in `dt`.
+    pub fn with_dt(mut self, dt: f64) -> Result<Self, NoiseError> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(NoiseError::InvalidDt { value: dt });
+        }
+        self.dt = Some(dt);
+        Ok(self)
+    }
+
     /// True when any op has an error channel (each shot then needs its own run).
     pub fn has_gate_errors(&self) -> bool {
-        !self.table.defaults.is_empty() || !self.table.locals.is_empty()
+        !self.table.defaults.is_empty()
+            || !self.table.locals.is_empty()
+            || !self.delay_relaxation.is_empty()
     }
 
     /// True when errors depend on the state, so they are sampled during the run.
     pub(crate) fn has_kraus(&self) -> bool {
         let kraus = |chain: &Chain| chain.iter().any(|e| !matches!(e, QuantumError::Pauli(_)));
-        self.table.defaults.values().any(kraus)
+        !self.delay_relaxation.is_empty()
+            || self.table.defaults.values().any(kraus)
             || self
                 .table
                 .locals
@@ -1074,16 +1154,46 @@ impl NoiseModel {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The thermal relaxation after a `delay` over its duration, if a
+    /// [`NoiseModel::with_delay_relaxation`] call covers its qubit and the duration is
+    /// not 0 (`None` for any other op).
+    fn delay_relaxation(&self, op: &Op) -> Result<Option<KrausChannel>, SimError> {
+        let Op::Delay { qubit, duration } = *op else {
+            return Ok(None);
+        };
+        let Some((_, r)) = self
+            .delay_relaxation
+            .iter()
+            .rev()
+            .find(|(qs, _)| qs.as_ref().is_none_or(|qs| qs.contains(&qubit)))
+        else {
+            return Ok(None);
+        };
+        let time = duration.seconds(self.dt).ok_or(SimError::MissingDt)?;
+        if time == 0.0 {
+            return Ok(None);
+        }
+        KrausChannel::thermal_relaxation_with_excited_population(
+            r.t1,
+            r.t2,
+            time,
+            r.excited_state_population,
+        )
+        .map(Some)
+        .map_err(|_| SimError::InvalidDelayTime)
+    }
+
     /// The errors of `op` as Kraus operators on its qubits, in the order they act, or
     /// `None` for no error. For backends that apply channels exactly (the density
     /// matrix, M8). The error of a measurement acts before it.
-    pub(crate) fn kraus_for(&self, op: &Op) -> Option<KrausOps> {
+    pub(crate) fn kraus_for(&self, op: &Op) -> Result<Option<KrausOps>, SimError> {
         let chain = self.chain(op);
-        if chain.is_empty() {
-            return None;
+        let relaxation = self.delay_relaxation(op)?;
+        if chain.is_empty() && relaxation.is_none() {
+            return Ok(None);
         }
         let qubits = op.qubits();
-        Some(match qubits[..] {
+        Ok(Some(match qubits[..] {
             [q] => KrausOps::One(
                 chain
                     .iter()
@@ -1094,6 +1204,7 @@ impl NoiseModel {
                             unreachable!("rules match only errors of the op's size")
                         }
                     })
+                    .chain(relaxation.map(|k| k.ops))
                     .collect(),
                 q,
             ),
@@ -1116,7 +1227,7 @@ impl NoiseModel {
                 [QuantumError::Pauli(p)] => KrausOps::Pauli(p.clone(), qubits),
                 _ => unreachable!("chains on 3+ qubits hold one folded Pauli channel"),
             },
-        })
+        }))
     }
 
     /// The Pauli gates of one draw from `channel` on `qubits` (none for no error).
@@ -1141,20 +1252,30 @@ impl NoiseModel {
     /// are sampled now (one draw each), Kraus channels are left to the backend to
     /// sample from its state. Steps run after `op`, or before it for a measurement
     /// ([`is_before`]).
-    pub(crate) fn steps<'a>(&'a self, op: &Op, rng: &mut dyn RandomSource) -> Vec<Step<'a>> {
+    /// A delay's relaxation comes last, as a Kraus step.
+    pub(crate) fn steps<'a>(
+        &'a self,
+        op: &Op,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<Step<'a>>, SimError> {
         let chain = self.chain(op);
-        if chain.is_empty() {
-            return Vec::new();
+        let relaxation = self.delay_relaxation(op)?;
+        if chain.is_empty() && relaxation.is_none() {
+            return Ok(Vec::new());
         }
         let qubits = op.qubits();
-        chain
+        let mut steps: Vec<Step<'a>> = chain
             .iter()
             .map(|e| match e {
                 QuantumError::Pauli(c) => Step::Paulis(Self::sample_paulis(c, &qubits, rng)),
-                QuantumError::Kraus(k) => Step::Kraus(k, qubits[0]),
+                QuantumError::Kraus(k) => Step::Kraus(Cow::Borrowed(k), qubits[0]),
                 QuantumError::TwoQubitKraus(k) => Step::TwoQubitKraus(k, qubits[0], qubits[1]),
             })
-            .collect()
+            .collect();
+        if let Some(k) = relaxation {
+            steps.push(Step::Kraus(Cow::Owned(k), qubits[0]));
+        }
+        Ok(steps)
     }
 
     /// Runs `circuit` on `state` with this model's errors, writing measurements into
@@ -1172,7 +1293,7 @@ impl NoiseModel {
         if self.has_kraus() {
             self.run_trajectory(state, circuit, rng, clbits)?;
         } else if self.has_gate_errors() {
-            state.run_ops(&self.sample_errors(circuit, rng), rng, clbits)?;
+            state.run_ops(&self.sample_errors(circuit, rng)?, rng, clbits)?;
         } else {
             state.run_ops(circuit, rng, clbits)?;
         }
@@ -1200,7 +1321,7 @@ impl NoiseModel {
             if !before {
                 queued.push(op.clone()).expect(valid);
             }
-            for step in self.steps(op, rng) {
+            for step in self.steps(op, rng)? {
                 match step {
                     Step::Paulis(paulis) => {
                         for p in paulis {
@@ -1228,7 +1349,11 @@ impl NoiseModel {
 
     /// The circuit with one sampled error at each noisy op, as X/Y/Z gates (before a
     /// measurement, after any other op); one draw from `rng` per noisy op, in op order.
-    pub(crate) fn sample_errors(&self, circuit: &Circuit, rng: &mut dyn RandomSource) -> Circuit {
+    pub(crate) fn sample_errors(
+        &self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Circuit, SimError> {
         let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
         let valid =
             "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers";
@@ -1238,7 +1363,7 @@ impl NoiseModel {
             if !before {
                 out.push(op.clone()).expect(valid);
             }
-            for step in self.steps(op, rng) {
+            for step in self.steps(op, rng)? {
                 if let Step::Paulis(paulis) = step {
                     for p in paulis {
                         out.push(p).expect(valid);
@@ -1249,7 +1374,7 @@ impl NoiseModel {
                 out.push(op.clone()).expect(valid);
             }
         }
-        out
+        Ok(out)
     }
 
     /// The readout error of a measurement of `qubit`, if any.
@@ -1282,8 +1407,9 @@ impl NoiseModel {
 pub(crate) enum Step<'a> {
     /// Pauli gates sampled for this channel (empty for no error).
     Paulis(Vec<Op>),
-    /// A Kraus channel on this qubit, to be sampled from the state.
-    Kraus(&'a KrausChannel, Qubit),
+    /// A Kraus channel on this qubit, to be sampled from the state (owned for a
+    /// delay's relaxation, which depends on its duration).
+    Kraus(Cow<'a, KrausChannel>, Qubit),
     /// A two-qubit Kraus channel on the op's qubits `(q0, q1)`, in their order.
     TwoQubitKraus(&'a TwoQubitKrausChannel, Qubit, Qubit),
 }
@@ -1376,7 +1502,7 @@ mod tests {
             gate: Gate::X,
             target: 3,
         };
-        let Some(KrausOps::One(chain, 3)) = model.kraus_for(&x) else {
+        let Some(KrausOps::One(chain, 3)) = model.kraus_for(&x).unwrap() else {
             panic!("one-qubit Pauli as Kraus")
         };
         let [ops] = &chain[..] else {
@@ -1391,7 +1517,7 @@ mod tests {
             control: 2,
             target: 0,
         };
-        let Some(KrausOps::Two(chain, 2, 0)) = model.kraus_for(&cx) else {
+        let Some(KrausOps::Two(chain, 2, 0)) = model.kraus_for(&cx).unwrap() else {
             panic!("two-qubit Pauli as Kraus")
         };
         let [ops] = &chain[..] else {
@@ -1405,14 +1531,19 @@ mod tests {
             target: 1,
         };
         // The slot acts first, then the rule (D1): two channels in that order.
-        let Some(KrausOps::One(chain, 1)) = model.kraus_for(&h) else {
+        let Some(KrausOps::One(chain, 1)) = model.kraus_for(&h).unwrap() else {
             panic!("slot and rule on h")
         };
         assert_eq!(chain.len(), 2);
         assert_eq!(chain[0], pauli_kraus1(model.one_qubit.as_ref().unwrap()));
         assert_eq!(chain[1], KrausChannel::amplitude_damping(0.2).unwrap().ops);
-        assert_eq!(model.kraus_for(&Op::Measure { qubit: 0, clbit: 0 }), None);
-        assert_eq!(NoiseModel::new().kraus_for(&x), None);
+        assert_eq!(
+            model
+                .kraus_for(&Op::Measure { qubit: 0, clbit: 0 })
+                .unwrap(),
+            None
+        );
+        assert_eq!(NoiseModel::new().kraus_for(&x).unwrap(), None);
     }
 
     #[test]
@@ -1583,7 +1714,7 @@ mod tests {
             .with_two_qubit_error(PauliChannel::depolarizing(2, 16.0 / 15.0).unwrap())
             .unwrap();
         let mut rng = SeededRng::new(8);
-        let noisy = model.sample_errors(&c, &mut rng);
+        let noisy = model.sample_errors(&c, &mut rng).unwrap();
         let mut fresh = SeededRng::new(8);
         fresh.next_f64();
         fresh.next_f64();

@@ -2,7 +2,7 @@
 
 use crate::lexer::{lex, Tok, Token};
 use crate::ParseError;
-use qcore_ir::{Angle, Circuit, Gate, Op};
+use qcore_ir::{Angle, Circuit, Duration, Gate, Op, TimeUnit};
 use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// `(parameters, qubits)` of every supported gate from `stdgates.inc`, plus the
@@ -43,8 +43,8 @@ fn split_controls(name: &str) -> (&str, usize) {
 /// OpenQASM features outside the subset, named in the error message.
 const UNSUPPORTED: &[&str] = &[
     "def", "defcal", "cal", "if", "else", "for", "while", "switch", "output", "const", "let",
-    "float", "int", "uint", "angle", "bool", "duration", "stretch", "delay", "box", "gphase",
-    "opaque", "return", "extern",
+    "float", "int", "uint", "angle", "bool", "duration", "stretch", "box", "gphase", "opaque",
+    "return", "extern",
 ];
 
 /// Gate modifiers.
@@ -320,7 +320,7 @@ fn controlled(op: Op, c: &[usize]) -> Option<Vec<Op>> {
             }],
         ),
         Op::Mcp { qubits, lambda } => vec![mcp_op(&with(&qubits), lambda)],
-        Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => return None,
+        Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => return None,
     })
 }
 
@@ -473,6 +473,50 @@ impl Parser {
                 format!("expected a non-negative integer, found {}", describe(other)),
             ),
         }
+    }
+
+    /// `delay[<number><unit>] <qubits>;`: one delay on each listed qubit (every qubit
+    /// declared so far when none is listed). The duration is a literal; `duration` and
+    /// `stretch` values are not supported.
+    fn delay(&mut self, at: &Token) -> Result<(), ParseError> {
+        self.next();
+        self.expect_sym("[")?;
+        let t = self.next();
+        let Tok::Num(value) = t.tok else {
+            return self.err(
+                &t,
+                format!(
+                    "delay takes a duration literal such as `100ns`, found {}",
+                    describe(&t.tok)
+                ),
+            );
+        };
+        let (unit, ut) = self.expect_ident()?;
+        let Some(unit) = TimeUnit::from_name(&unit) else {
+            return self.err(
+                &ut,
+                format!("unknown duration unit `{unit}`: use dt, ns, us, µs, ms or s"),
+            );
+        };
+        self.expect_sym("]")?;
+        let qubits: Vec<usize> = if self.is_sym(";") {
+            (0..self.num_qubits).collect()
+        } else {
+            self.operand_list(Kind::Qubit)?
+                .into_iter()
+                .flat_map(|o| o.indices)
+                .collect()
+        };
+        self.expect_sym(";")?;
+        if let Some(i) = (1..qubits.len()).find(|&i| qubits[..i].contains(&qubits[i])) {
+            return self.err(at, format!("qubit {} listed twice in one delay", qubits[i]));
+        }
+        let duration = Duration::new(value, unit);
+        for qubit in qubits {
+            self.ops
+                .push((Op::Delay { qubit, duration }, at.line, at.col));
+        }
+        Ok(())
     }
 
     /// A comma-separated list of names, at least one.
@@ -848,6 +892,7 @@ impl Parser {
                 }
                 Ok(())
             }
+            "delay" => self.delay(&t),
             "barrier" => {
                 self.next();
                 if !self.is_sym(";") {

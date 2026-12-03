@@ -298,7 +298,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
       operators as before (#66).
     - Rules (`NoiseModel::with_gate_error`, Python `gates=` / `qubits=`) attach an
       error to named ops (Aer's names, plus `mcphase` for a phase on 3+ qubits,
-      `measure` and `reset`) and/or exact ordered qubits, as Aer's
+      `measure`, `reset` and `delay`) and/or exact ordered qubits, as Aer's
       `add_quantum_error` / `add_all_qubit_quantum_error` (#66). Since M9 (#86,
       `docs/noise-parity.md`) an op's errors compose as in Aer: the rules naming its
       exact qubits, in the order added, if there are any; otherwise the slot, then
@@ -306,7 +306,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
       one when the model is built (one draw), a chain with Kraus channels is sampled
       one channel at a time, and the density matrix multiplies the chain's
       superoperators into one pass. Errors on `measure` act before the measurement,
-      on `reset` after it; slots and rules without names never cover them. Pauli
+      on `reset` after it; slots and rules without names never cover them (nor
+      `delay`). Pauli
       channels take up to 8 qubits (more is a `NoiseError`); `mcphase` takes Pauli
       errors of its size, Kraus channels stay one- and two-qubit. Ideal errors added
       as rules are ignored, as in Aer; ideal slots are kept (their draws too).
@@ -328,6 +329,13 @@ First consumer: **algorithms**, because their results are mathematically checkab
     - `NoiseModel::kraus_for(op)` (crate-internal) returns any gate's error as Kraus
       operators, Pauli channels included, for the DensityMatrix backend (M8). The
       public constructors and the slots kept their behaviour, so this was additive.
+    - `Op::Delay { qubit, duration }` (#98) is the identity on every backend and
+      skipped before fusion, so delays without errors change no result and no draw.
+      Errors attach to it by the name `delay`, and
+      `NoiseModel::with_delay_relaxation` (with `with_dt` for `dt` durations) adds
+      thermal relaxation over its duration after them, as Aer's
+      `RelaxationNoisePass`; no idle error is inserted automatically, as in Aer
+      (`docs/noise-parity.md`, "After M9").
     - Readout errors flip the recorded bit, not the state, as in Aer.
     - With readout errors only and terminal measurements, the circuit is still
       simulated once and sampled.
@@ -442,17 +450,19 @@ Known follow-ups:
 On the stabilizer backend, a `run_shots` with terminal measurements still costs one
 O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
 vector only; circuits with mid-circuit measurement or reset still re-simulate
-every shot (branch sharing would be the next step); noise has no `delay` or idle
-errors, no Kraus channels on three or more qubits and no correlated readout errors
-(M9 record, D6); the shot-based estimator gives every group the
+every shot (branch sharing would be the next step); noise inserts no idle errors
+by itself (only on explicit `delay` ops, as Aer; gate durations and scheduling are
+not modelled), has no Kraus channels on three or more qubits and no correlated
+readout errors (M9 record, D6); the shot-based estimator gives every group the
 same shot count and groups greedily (no shot allocation by variance, no grouping of
 general commuting terms); the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name
 and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
 and are not compared; the QASM
-subset takes only affine parameter expressions (#73) and `pow(k) @` only for a
-constant integer k, and lowers controlled gates to phases and
+subset takes only affine parameter expressions (#73), `pow(k) @` only for a
+constant integer k and `delay` only with a literal duration (no `duration` or
+`stretch` values, #98), and lowers controlled gates to phases and
 one-qubit gates, so `to_qasm3` and noise models see the lowered ops (#91); Qiskit
 2.6 mis-exports an `mcphase` whose angle is a parameter expression (decision 10); fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain

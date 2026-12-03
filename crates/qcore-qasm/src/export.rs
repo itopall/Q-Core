@@ -1,7 +1,7 @@
 //! Writes a Q-Core circuit as OpenQASM 3 using `stdgates.inc` names.
 
 use crate::ExportError;
-use qcore_ir::{Angle, Circuit, Gate, Op};
+use qcore_ir::{Angle, Circuit, Duration, Gate, Op, TimeUnit};
 use std::fmt::Write;
 
 /// An angle as an expression: a number, or a multiple of the `input` parameter `p<index>`.
@@ -11,6 +11,16 @@ fn number(angle: Angle) -> String {
         Angle::Value(v) => format!("{v:?}"),
         Angle::Param { index, coeff: 1.0 } => format!("p{index}"),
         Angle::Param { index, coeff } => format!("{coeff:?}*p{index}"),
+    }
+}
+
+/// A duration literal such as `100.0ns` or `20dt` (an integer, as Qiskit writes it),
+/// which parses back to the same value.
+fn duration(d: Duration) -> String {
+    match d.unit {
+        TimeUnit::Dt if d.value < 1e15 => format!("{}dt", d.value as u64),
+        // `abs` only turns -0.0 into 0.0, which the parser cannot read back otherwise.
+        unit => format!("{:?}{}", d.value.abs(), unit.name()),
     }
 }
 
@@ -74,6 +84,7 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
             },
             Op::Measure { qubit, clbit } => format!("c[{clbit}] = measure q[{qubit}];"),
             Op::Reset { qubit } => format!("reset q[{qubit}];"),
+            Op::Delay { qubit, duration: d } => format!("delay[{}] q[{qubit}];", duration(d)),
             Op::Barrier if circuit.num_qubits() > 0 => "barrier q;".into(),
             Op::Barrier => "barrier;".into(),
         };

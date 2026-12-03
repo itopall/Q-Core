@@ -71,6 +71,10 @@ class Circuit:
     def measure(self, qubit: int, clbit: int) -> None: ...
     def measure_all(self) -> None: ...
     def reset(self, q: int) -> None: ...
+    def delay(self, duration: float, q: int, unit: str = "dt") -> None:
+        """Waits `duration` in `unit` (`"dt"`, `"ns"`, `"us"`, `"ms"`, `"s"`; an integer
+        for `"dt"`) on qubit `q`: the identity unless a noise model attaches errors to
+        `"delay"` or relaxation over its duration."""
     def bind(self, values: list[float]) -> Circuit:
         """A new circuit with every `Param(i)` replaced by `values[i]`."""
     def to_qasm3(self) -> str:
@@ -82,8 +86,9 @@ class NoiseModel:
 
     Every `add_*` call adds an error, as Aer's `add_all_qubit_quantum_error` /
     `add_quantum_error`: without `gates` to every unitary gate of the error's size
-    (`mcphase` for three or more qubits), with `gates` (Aer's names, plus `"measure"`
-    and `"reset"`) to those, with `qubits` only on exactly those qubits, in order.
+    (`mcphase` for three or more qubits), with `gates` (Aer's names, plus `"measure"`,
+    `"reset"` and `"delay"`) to those, with `qubits` only on exactly those qubits, in
+    order. A `delay` takes errors only when named.
     Errors on the same op compose in call order; errors with `qubits` replace, there,
     the errors without. An error on `measure` acts before the measurement; ideal errors
     are ignored, as in Aer.
@@ -126,6 +131,18 @@ class NoiseModel:
     ) -> None:
         """2x2 operators for a one-qubit error, 4x4 (index `x0 + 2*x1`, `x0` the gate's
         first qubit, as Qiskit's `kraus_error`) for a two-qubit one."""
+    def add_delay_relaxation(
+        self,
+        t1: float,
+        t2: float,
+        excited_state_population: float = 0.0,
+        qubits: Optional[list[int]] = None,
+    ) -> None:
+        """Thermal relaxation after every `delay` over its duration (`t1`, `t2` in
+        seconds), as Aer's `RelaxationNoisePass`; after the errors named `"delay"`. A
+        later call replaces an earlier one on the qubits they share."""
+    def set_dt(self, dt: float) -> None:
+        """Seconds per `dt` sample, for delays measured in `dt`."""
     def add_readout(
         self, p1_given_0: float, p0_given_1: float, qubits: Optional[list[int]] = None
     ) -> None:

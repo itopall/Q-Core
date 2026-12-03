@@ -21,9 +21,13 @@
 //!   and `mcx` definitions parse as written;
 //! - `negctrl @`, `inv @` and `pow(k) @` (constant integer `k`; negative is an inverse)
 //!   lower to existing ops: X gates around the control, the reversed body with
-//!   angles negated, the body repeated.
+//!   angles negated, the body repeated;
+//! - `delay[<number><unit>] qubits;` (units `dt`, `ns`, `us`/`µs`, `ms`, `s`; every
+//!   qubit declared so far without operands) becomes one `Op::Delay` per qubit;
+//!   `to_qasm3` writes it back as Qiskit does (`delay[100.0ns] q[0];`, `delay[20dt]`).
 //!
-//! Everything else (control flow, classical types, non-integer powers)
+//! Everything else (control flow, classical types and `duration`/`stretch` values,
+//! non-integer powers)
 //! is rejected with a line and column.
 
 mod export;
@@ -174,6 +178,52 @@ c[2] = measure b[0];
         assert_eq!(ok.ops()[1].angle(), Some(Angle::Value(2.0 * PI - 0.15)));
         assert_eq!(ok.ops().len(), 2 + 3 + 3);
         assert_eq!(ok.ops()[7], Op::Measure { qubit: 2, clbit: 2 });
+    }
+
+    #[test]
+    fn delays_take_literal_durations_on_each_listed_qubit() {
+        use qcore_ir::{Duration, TimeUnit};
+        let src = "OPENQASM 3.0;\nqubit[2] q;\nqubit[1] r;\n\
+                   delay[100.0ns] q[0];\ndelay[20dt] q, r;\ndelay[1.5µs];\n\
+                   delay[2e-3s] r[0];\ndelay[0us] q[1];";
+        let c = parse(src).unwrap();
+        let delay = |qubit, value, unit| Op::Delay {
+            qubit,
+            duration: Duration::new(value, unit),
+        };
+        assert_eq!(
+            c.ops(),
+            [
+                delay(0, 100.0, TimeUnit::Ns),
+                delay(0, 20.0, TimeUnit::Dt),
+                delay(1, 20.0, TimeUnit::Dt),
+                delay(2, 20.0, TimeUnit::Dt),
+                delay(0, 1.5, TimeUnit::Us),
+                delay(1, 1.5, TimeUnit::Us),
+                delay(2, 1.5, TimeUnit::Us),
+                delay(2, 2e-3, TimeUnit::S),
+                delay(1, 0.0, TimeUnit::Us),
+            ]
+        );
+        let text = to_qasm3(&c).unwrap();
+        assert!(
+            text.contains("delay[100.0ns] q[0];\ndelay[20dt] q[0];"),
+            "{text}"
+        );
+        assert_eq!(parse(&text).unwrap(), c);
+
+        for (body, needle) in [
+            ("delay[100ps] q[0];", "unknown duration unit `ps`"),
+            ("delay[d] q[0];", "duration literal"),
+            ("delay[2.5dt] q[0];", "integer in dt"),
+            ("delay[10ns] q[0], q;", "listed twice"),
+            ("duration d = 10ns;", "`duration` is not supported"),
+            ("stretch s;", "`stretch` is not supported"),
+        ] {
+            let e = parse(&format!("qubit[2] q;\n{body}")).unwrap_err();
+            assert_eq!(e.line, 2, "{body} → {e}");
+            assert!(e.message.contains(needle), "{body} → {e}");
+        }
     }
 
     #[test]
