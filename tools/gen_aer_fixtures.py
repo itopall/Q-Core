@@ -28,7 +28,8 @@ simulated with AerSimulator(method="statevector"), and written to:
   controlled phases) in Q-Core's basis, with Pauli expectation values from
   AerSimulator(method="matrix_product_state") at its default truncation.
 - fixtures/aer/noise_rules.json     — measured circuits with noise per gate name and
-  qubits (add_quantum_error / add_all_qubit_quantum_error), two-qubit Kraus errors
+  qubits (add_quantum_error / add_all_qubit_quantum_error, replayed in the spec's
+  order), two-qubit Kraus errors
   (kraus_error, tensor products of one-qubit errors) and thermal relaxation with an
   excited-state population, with exact outcome probabilities from
   AerSimulator(method="density_matrix").
@@ -36,6 +37,11 @@ simulated with AerSimulator(method="statevector"), and written to:
   circuits (plus one with mid-circuit resets) without measurements, with the exact
   density matrix from AerSimulator(method="density_matrix") (save_density_matrix),
   the outcome probabilities after readout errors, and Pauli expectations Tr(ρP).
+- fixtures/aer/m9_noise_parity.json — measured circuits whose noise specs are replayed
+  on Aer call by call (composition order, qubit-specific chains, errors on measure and
+  reset, per-qubit readout, three-qubit errors on mcphase, ideal errors), with exact
+  outcome probabilities checked against Aer's own sampled counts, one deterministic
+  case from Aer's counts, and Aer probes Q-Core cannot run (correlated readout).
 - fixtures/aer/estimator.json       — circuits, Pauli observables and noise models with
   the exact mean and per-shot variance of Q-Core's shot-based estimator (qubit-wise
   commuting groups, basis change, measurement), each group's outcome distribution
@@ -73,6 +79,7 @@ OUT_M6 = FIXTURES / "m6_stabilizer.json"
 OUT_M7 = FIXTURES / "m7_mps.json"
 OUT_NOISE_RULES = FIXTURES / "noise_rules.json"
 OUT_M8 = FIXTURES / "m8_density_matrix.json"
+OUT_M9 = FIXTURES / "m9_noise_parity.json"
 OUT_ESTIMATOR = FIXTURES / "estimator.json"
 
 GENERATOR = {
@@ -197,6 +204,7 @@ def main():
     write_m7()
     write_noise_rules()
     write_m8()
+    write_m9()
     write_estimator()
 
 
@@ -687,17 +695,22 @@ def noisy_probabilities(qc, spec, nm=None):
     dm_circuit = qc.copy()
     dm_circuit.save_density_matrix()
     rho = np.asarray(sim.run(dm_circuit).result().data()["density_matrix"])
-    probs = np.real(np.diag(rho))
-    n = qc.num_qubits
-    if "readout" in spec:
-        p1_given_0, p0_given_1 = spec["readout"]
-        confusion = np.array([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]])
+    return read_out(np.real(np.diag(rho)), spec, qc.num_qubits)
+
+
+def read_out(probs, spec, n):
+    """`probs` over basis states after each qubit's readout confusion, as the fixture's
+    {bitstring: probability} (zeros left out)."""
+    import numpy as np
+
+    if "readout" in spec or "qubit_readout" in spec:
+        conf = confusions(spec, n)
         out = np.zeros_like(probs)
         for true in range(2**n):
             for read in range(2**n):
                 w = 1.0
                 for q in range(n):
-                    w *= confusion[(true >> q) & 1][(read >> q) & 1]
+                    w *= conf[q][(true >> q) & 1][(read >> q) & 1]
                 out[read] += probs[true] * w
         probs = out
     return {format(i, f"0{n}b"): float(p) for i, p in enumerate(probs) if p > 1e-15}
@@ -920,38 +933,58 @@ def error_qubits(entry):
     return entry.get("num_qubits", 1)
 
 
+def gates_of_size(size):
+    """The gates a slot or a rule without names covers (Q-Core's rule; Aer always names
+    them): every unitary gate of that size, `mcphase` from three qubits on."""
+    return {1: ONE_QUBIT_GATES, 2: TWO_QUBIT_GATES}.get(size, ["mcphase"])
+
+
 def rules_noise_model(spec):
-    """Aer's model for Q-Core's precedence: per gate and qubits the last matching rule
-    with qubits, else the last matching rule without, else the all-gate slot."""
+    """Aer's model from the same calls in the same order (M9: Aer's own composition and
+    precedence, no emulation): the slots first (Q-Core's slot acts before the rules),
+    then every rule, then the all-qubit and per-qubit readout errors."""
     from qiskit_aer.noise import NoiseModel, ReadoutError
 
-    def slot(arity):
-        if arity == 1 and "one_qubit" in spec:
-            return spec["one_qubit"]
-        if arity == 2 and "two_qubit" in spec:
-            return dict(spec["two_qubit"], num_qubits=2) if "depolarizing" in spec["two_qubit"] else spec["two_qubit"]
-        return None
-
-    def matches(rule, gate, arity):
-        return error_qubits(rule["error"]) == arity and (not rule["gates"] or gate in rule["gates"])
-
     nm = NoiseModel()
-    rules = spec.get("rules", [])
-    for gates, arity in [(ONE_QUBIT_GATES, 1), (TWO_QUBIT_GATES, 2)]:
-        for gate in gates:
-            found = [r for r in rules if r["qubits"] is None and matches(r, gate, arity)]
-            entry = found[-1]["error"] if found else slot(arity)
-            if entry is not None:
-                nm.add_all_qubit_quantum_error(quantum_error(entry), [gate])
-            for qubits in {tuple(r["qubits"]) for r in rules if r["qubits"] is not None}:
-                local = [r for r in rules if r["qubits"] == list(qubits) and matches(r, gate, arity)]
-                if local and len(qubits) == arity:
-                    nm.add_quantum_error(quantum_error(local[-1]["error"]), [gate], list(qubits))
+    if "one_qubit" in spec:
+        nm.add_all_qubit_quantum_error(quantum_error(spec["one_qubit"]), ONE_QUBIT_GATES, warnings=False)
+    if "two_qubit" in spec:
+        entry = spec["two_qubit"]
+        entry = dict(entry, num_qubits=2) if "depolarizing" in entry else entry
+        nm.add_all_qubit_quantum_error(quantum_error(entry), TWO_QUBIT_GATES, warnings=False)
+    for rule in spec.get("rules", []):
+        error = quantum_error(rule["error"])
+        names = rule["gates"] or gates_of_size(error_qubits(rule["error"]))
+        if rule["qubits"] is None:
+            nm.add_all_qubit_quantum_error(error, names, warnings=False)
+        else:
+            nm.add_quantum_error(error, names, rule["qubits"], warnings=False)
     if "readout" in spec:
-        p1_given_0, p0_given_1 = spec["readout"]
-        nm.add_all_qubit_readout_error(
-            ReadoutError([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]]))
+        nm.add_all_qubit_readout_error(readout_error(*spec["readout"]), warnings=False)
+    for q, p1_given_0, p0_given_1 in spec.get("qubit_readout", []):
+        nm.add_readout_error(readout_error(p1_given_0, p0_given_1), [q], warnings=False)
     return nm
+
+
+def readout_error(p1_given_0, p0_given_1):
+    from qiskit_aer.noise import ReadoutError
+
+    return ReadoutError([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]])
+
+
+def confusions(spec, n):
+    """Each qubit's readout confusion matrix [true][read]: the last per-qubit error set
+    for it (unless ideal, which Aer ignores), else the all-qubit one, else none."""
+    import numpy as np
+
+    def matrix(p1_given_0, p0_given_1):
+        return np.array([[1 - p1_given_0, p1_given_0], [p0_given_1, 1 - p0_given_1]])
+
+    out = [matrix(*spec["readout"]) if "readout" in spec else np.eye(2) for _ in range(n)]
+    for q, p1_given_0, p0_given_1 in spec.get("qubit_readout", []):
+        if p1_given_0 or p0_given_1:
+            out[q] = matrix(p1_given_0, p0_given_1)
+    return out
 
 
 def correlated_decay(g):
@@ -1111,6 +1144,254 @@ def write_m8():
                                         "the readout confusion; expectations Tr(rho P)")
     OUT_M8.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} density-matrix cases to {OUT_M8}")
+
+
+# ---------------------------------------------------------------- M9: noise parity
+#
+# Each case is a Q-Core noise spec replayed on Aer by `rules_noise_model` (the same
+# calls in the same order), so composition, precedence, errors on `measure`/`reset`,
+# per-qubit readout, `mcphase` errors and ideal errors are Aer's own. The probes behind
+# the "Aer's semantics, as measured" table of docs/noise-parity.md are cases here.
+
+M9_SHOTS = 200_000
+
+
+def composition_n2():
+    """Two `x` gates per qubit around superpositions: the order of a chain shows."""
+    qc = QuantumCircuit(2)
+    qc.x(0)
+    qc.ry(0.8, 1)
+    qc.x(1)
+    qc.h(0)
+    qc.x(0)
+    qc.cx(0, 1)
+    return qc
+
+
+def measured(qc):
+    """`qc` with every qubit measured into the clbit of the same index."""
+    out = QuantumCircuit(qc.num_qubits, qc.num_qubits)
+    out.compose(qc, inplace=True)
+    out.measure(range(qc.num_qubits), range(qc.num_qubits))
+    return out
+
+
+def mcphase_n3(labelled):
+    """Phases on three qubits in both qubit orders. With `labelled`, each is a
+    UnitaryGate labelled `mcphase` (Aer's density_matrix method rejects MCPhaseGate but
+    applies noise named `mcphase` to the label); otherwise MCPhaseGate itself."""
+    from qiskit.circuit.library import UnitaryGate
+    from qiskit.quantum_info import Operator
+
+    def mcp(qc, lam, qubits):
+        gate = MCPhaseGate(lam, 2)
+        if labelled:
+            gate = UnitaryGate(Operator(gate).data, label="mcphase")
+        qc.append(gate, qubits)
+
+    qc = QuantumCircuit(3)
+    qc.h(0)
+    qc.h(1)
+    qc.x(2)
+    qc.ry(0.7, 0)
+    mcp(qc, 0.9, [0, 1, 2])
+    qc.h(2)
+    mcp(qc, -1.3, [2, 1, 0])
+    qc.h(1)
+    return qc
+
+
+MCPHASE_N3_QASM = """OPENQASM 3.0;
+include "stdgates.inc";
+bit[3] c;
+qubit[3] q;
+h q[0];
+h q[1];
+x q[2];
+ry(0.7) q[0];
+ctrl(2) @ p(0.9) q[0], q[1], q[2];
+h q[2];
+ctrl(2) @ p(-1.3) q[2], q[1], q[0];
+h q[1];
+c[0] = measure q[0];
+c[1] = measure q[1];
+c[2] = measure q[2];
+"""
+
+
+def measure_twice_and_reset():
+    """Deterministic errors: X before each measurement of qubit 0 (measured twice), X
+    after the reset of qubit 1."""
+    qc = QuantumCircuit(2, 3)
+    qc.x(0)
+    qc.measure(0, 0)
+    qc.measure(0, 1)
+    qc.reset(1)
+    qc.measure(1, 2)
+    return qc
+
+
+DAMP_X = {"amplitude_damping": 0.4}
+FLIP_X = {"pauli": {"X": 0.3}}
+
+# (name, circuit without measurements, noise spec); each runs with every qubit measured.
+M9_CASES = [
+    ("compose_damping_then_flip", composition_n2(), {
+        "rules": [{"gates": ["x"], "qubits": None, "error": DAMP_X},
+                  {"gates": ["x"], "qubits": None, "error": FLIP_X}]}),
+    ("compose_flip_then_damping", composition_n2(), {
+        "rules": [{"gates": ["x"], "qubits": None, "error": FLIP_X},
+                  {"gates": ["x"], "qubits": None, "error": DAMP_X}]}),
+    ("slot_then_rules_without_qubits", mixed_gates_n4(), {
+        "one_qubit": {"thermal_relaxation": [40.0, 30.0, 3.0]},
+        "two_qubit": {"depolarizing": 0.03},
+        "rules": [
+            {"gates": ["rz", "ry"], "qubits": None, "error": {"depolarizing": 0.05}},
+            {"gates": ["cx"], "qubits": None, "error": {"pauli": {"XI": 0.1, "ZZ": 0.05}}},
+            {"gates": [], "qubits": None, "error": {"phase_damping": 0.1}},
+        ]}),
+    ("qubit_chains_replace_the_default_chain", mixed_gates_n4(), {
+        "one_qubit": {"depolarizing": 0.02},
+        "two_qubit": {"depolarizing": 0.04},
+        "rules": [
+            {"gates": ["h"], "qubits": None, "error": {"pauli": {"Z": 0.2}}},
+            {"gates": ["h"], "qubits": [0], "error": {"amplitude_damping": 0.3}},
+            {"gates": ["h"], "qubits": [0], "error": {"pauli": {"X": 0.1}}},
+            {"gates": ["cx"], "qubits": [2, 1], "error": {"product": [
+                {"thermal_relaxation": [50.0, 40.0, 6.0, 0.05]}, {"amplitude_damping": 0.2}]}},
+            {"gates": ["cx"], "qubits": [2, 1], "error": {"pauli": {"XZ": 0.1}}},
+        ]}),
+    ("errors_before_measurements", ghz(3), {
+        "one_qubit": {"depolarizing": 0.01},
+        "rules": [
+            {"gates": ["measure"], "qubits": None, "error": {"thermal_relaxation": [40.0, 30.0, 8.0, 0.05]}},
+            {"gates": ["measure"], "qubits": None, "error": {"pauli": {"X": 0.03}}},
+        ],
+        "readout": [0.01, 0.02]}),
+    ("errors_after_resets", resets_n3(), {
+        "one_qubit": {"amplitude_damping": 0.05},
+        "rules": [
+            {"gates": ["reset"], "qubits": None, "error": {"pauli": {"X": 0.15}}},
+            {"gates": ["reset"], "qubits": None, "error": {"thermal_relaxation": [30.0, 20.0, 2.0, 0.3]}},
+        ]}),
+    ("per_qubit_readout", random_n4(), {
+        "one_qubit": {"depolarizing": 0.01},
+        "readout": [0.02, 0.05],
+        "qubit_readout": [[1, 0.1, 0.2], [2, 0.3, 0.0], [1, 0.15, 0.05]]}),
+    ("mcphase_three_qubit_pauli", None, {
+        "one_qubit": {"depolarizing": 0.02},
+        "two_qubit": {"depolarizing": 0.03},
+        "rules": [
+            {"gates": ["mcphase"], "qubits": None, "error": {"pauli": {"XYZ": 0.1, "ZZI": 0.05}}},
+            {"gates": [], "qubits": None, "error": {"depolarizing": 0.08, "num_qubits": 3}},
+            {"gates": ["mcphase"], "qubits": [0, 1, 2], "error": {"pauli": {"IXI": 0.2}}},
+        ]}),
+    ("ideal_rules_are_ignored", composition_n2(), {
+        "rules": [
+            {"gates": ["h"], "qubits": None, "error": {"pauli": {"Z": 0.2}}},
+            {"gates": ["h"], "qubits": [0], "error": {"depolarizing": 0.0}},
+            {"gates": ["x"], "qubits": None, "error": {"pauli": {"Y": 0.1}}},
+            {"gates": ["x"], "qubits": [1], "error": {"amplitude_damping": 0.0}},
+        ],
+        "readout": [0.02, 0.03],
+        "qubit_readout": [[0, 0.0, 0.0]]}),
+]
+
+
+def m9_probabilities(qc, spec, nm):
+    """Exact distribution of `measured(qc)` under the Aer model `nm`: Aer's density
+    matrix before the measurements, the errors on `measure` (all-qubit rules only,
+    composed with Aer's own QuantumError.compose in the order added) on each qubit,
+    then the readout confusions."""
+    import numpy as np
+    from qiskit.quantum_info import DensityMatrix
+
+    dm_circuit = qc.copy()
+    dm_circuit.save_density_matrix()
+    sim = AerSimulator(method="density_matrix", noise_model=nm)
+    rho = np.asarray(sim.run(dm_circuit).result().data()["density_matrix"])
+    chain = None
+    for rule in spec.get("rules", []):
+        if "measure" in rule["gates"]:
+            assert rule["qubits"] is None, "fixture measure errors are all-qubit"
+            error = quantum_error(rule["error"])
+            chain = error if chain is None else chain.compose(error)
+    if chain is not None:
+        state = DensityMatrix(rho)
+        for q in range(qc.num_qubits):
+            state = state.evolve(chain.to_quantumchannel(), qargs=[q])
+        rho = state.data
+    return read_out(np.real(np.diag(rho)), spec, qc.num_qubits)
+
+
+def check_against_aer_counts(name, circuit, nm, probabilities, method="density_matrix"):
+    """The exact distribution agrees with Aer's own sampled counts (5σ, M9_SHOTS): Aer
+    places the errors itself, so this checks the composition and placement above."""
+    counts = AerSimulator(method=method, noise_model=nm).run(
+        circuit, shots=M9_SHOTS, seed_simulator=9).result().get_counts()
+    for bits in set(counts) | set(probabilities):
+        p = probabilities.get(bits, 0.0)
+        f = counts.get(bits, 0) / M9_SHOTS
+        sigma = math.sqrt(max(p * (1 - p), 1e-12) / M9_SHOTS)
+        assert abs(f - p) <= 5 * sigma + 1e-9, f"{name}: {bits} Aer {f} vs exact {p}"
+
+
+def correlated_readout_probe():
+    """Aer applies a two-qubit readout error only to a measure instruction on exactly
+    those qubits; Qiskit's measure([0, 1], [0, 1]) emits one instruction per qubit, so
+    a deterministic 00 → 11 error never applies."""
+    from qiskit_aer.noise import NoiseModel, ReadoutError
+
+    nm = NoiseModel()
+    nm.add_readout_error(ReadoutError([[0, 0, 0, 1], [0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0]]), [0, 1])
+    qc = QuantumCircuit(2, 2)
+    qc.measure([0, 1], [0, 1])
+    counts = AerSimulator(method="density_matrix", noise_model=nm).run(
+        qc, shots=64, seed_simulator=1).result().get_counts()
+    return {"name": "correlated_readout_on_one_qubit_measurements",
+            "description": "ReadoutError 00->11 on qubits [0, 1], measure([0, 1], [0, 1])",
+            "counts": dict(counts), "applied": counts.get("11", 0) > 0}
+
+
+def write_m9():
+    cases = []
+    for name, qc, spec in M9_CASES:
+        nm = rules_noise_model(spec)
+        if qc is None:
+            aer_qc = mcphase_n3(labelled=True)
+            qasm = MCPHASE_N3_QASM
+            probabilities = m9_probabilities(aer_qc, spec, nm)
+            # The label route equals Aer's statevector method on MCPhaseGate itself.
+            check_against_aer_counts(name, measured(mcphase_n3(labelled=False)), nm, probabilities,
+                                     method="statevector")
+        else:
+            aer_qc = to_qcore_basis(qc)
+            qasm = qasm3.dumps(measured(aer_qc))
+            probabilities = m9_probabilities(aer_qc, spec, nm)
+        check_against_aer_counts(name, measured(aer_qc), nm, probabilities)
+        cases.append({"name": name, "num_qubits": aer_qc.num_qubits, "qasm": qasm, "noise": spec,
+                      "measure_errors": any("measure" in r["gates"] for r in spec.get("rules", [])),
+                      "probabilities": probabilities})
+    # Deterministic errors on a qubit measured twice and on a reset: Aer's counts.
+    spec = {"rules": [{"gates": ["measure"], "qubits": None, "error": {"pauli": {"X": 1.0}}},
+                      {"gates": ["reset"], "qubits": None, "error": {"pauli": {"X": 1.0}}}]}
+    qc = measure_twice_and_reset()
+    counts = AerSimulator(method="density_matrix", noise_model=rules_noise_model(spec)).run(
+        qc, shots=256, seed_simulator=2).result().get_counts()
+    assert len(counts) == 1, counts
+    cases.append({"name": "measure_twice_and_reset_deterministic", "num_qubits": qc.num_qubits,
+                  "qasm": qasm3.dumps(qc), "noise": spec, "measure_errors": True,
+                  "probabilities": {bits: 1.0 for bits in counts}})
+    probe = correlated_readout_probe()
+    assert not probe["applied"], probe
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix') with the spec's calls "
+                                        "replayed on qiskit_aer.noise.NoiseModel in order; errors on "
+                                        "measure composed with QuantumError.compose and applied before "
+                                        "the diagonal; readout confusion per qubit; every case also "
+                                        f"checked against Aer's sampled counts ({M9_SHOTS} shots, 5σ)")
+    OUT_M9.write_text(json.dumps({"generator": generator, "cases": cases, "aer_probes": [probe]},
+                                 indent=1) + "\n")
+    print(f"wrote {len(cases)} noise-parity cases to {OUT_M9}")
 
 
 # ---------------------------------------------------------------- shot-based estimator

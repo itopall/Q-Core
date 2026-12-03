@@ -28,7 +28,7 @@
 
 use crate::gates::{self, Mat2};
 use crate::linalg;
-use crate::noise::{self, After, NoiseModel};
+use crate::noise::{self, NoiseModel, Step};
 use crate::rng::RandomSource;
 use crate::statevector::{self, StateVector};
 use crate::{Backend, Capabilities, SimError};
@@ -1038,7 +1038,8 @@ impl MpsState {
         Ok(clbits)
     }
 
-    /// Runs the ops, with gate errors from `noise` sampled after each noisy gate.
+    /// Runs the ops, with the errors from `noise` sampled at each noisy op (before a
+    /// measurement, after any other op), in the order of the op's chain.
     fn run_ops(
         &mut self,
         circuit: &Circuit,
@@ -1064,22 +1065,40 @@ impl MpsState {
             return fuser.flush_all(self);
         }
         for op in circuit.ops() {
+            if noise::is_before(op) {
+                self.apply_errors(op, noise, rng)?;
+            }
             match *op {
                 Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
                 Op::Reset { qubit } => self.reset(qubit, rng),
                 _ => self.apply_unitary(op)?,
             }
-            match noise.map(|n| n.after(op, rng)) {
-                Some(After::Paulis(paulis)) => {
+            if !noise::is_before(op) {
+                self.apply_errors(op, noise, rng)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Samples and applies the error chain of `op`, in order.
+    fn apply_errors(
+        &mut self,
+        op: &Op,
+        noise: Option<&NoiseModel>,
+        rng: &mut dyn RandomSource,
+    ) -> Result<(), SimError> {
+        let Some(noise) = noise else {
+            return Ok(());
+        };
+        for step in noise.steps(op, rng) {
+            match step {
+                Step::Paulis(paulis) => {
                     for p in &paulis {
                         self.apply_unitary(p)?;
                     }
                 }
-                Some(After::Kraus(channel, q)) => self.apply_kraus(channel, q, rng),
-                Some(After::TwoQubitKraus(channel, q0, q1)) => {
-                    self.apply_kraus2(channel, q0, q1, rng)?
-                }
-                None => {}
+                Step::Kraus(channel, q) => self.apply_kraus(channel, q, rng),
+                Step::TwoQubitKraus(channel, q0, q1) => self.apply_kraus2(channel, q0, q1, rng)?,
             }
         }
         Ok(())

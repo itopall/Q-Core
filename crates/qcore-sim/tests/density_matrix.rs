@@ -252,8 +252,9 @@ fn depol2(p: f64) -> Vec<[[C; 4]; 4]> {
     out
 }
 
-/// The noise model of the reference test, with the Kraus operators it attaches to
-/// each gate name (one- and two-qubit).
+/// The noise model of the reference test: a slot on every one- and two-qubit gate, a
+/// rule without qubits on `h`/`rx` (composed after the slot) and one with qubits on
+/// `cx(1, 0)` (replacing the slot there).
 fn model() -> NoiseModel {
     let one = KrausChannel::new(amplitude_damping(0.07)).unwrap();
     let two = TwoQubitKrausChannel::new(cx_kraus(0.1)).unwrap();
@@ -277,32 +278,33 @@ fn reference(c: &Circuit) -> Dense {
         let u = unitary(op, n);
         rho = matmul(&matmul(&u, &rho, dim), &dagger(&u, dim), dim);
         let qs = op.qubits();
-        let kraus: Vec<Dense> = match (op, qs.len()) {
-            (Op::Gate { gate, .. }, 1) => {
-                let ad = match gate {
-                    Gate::H | Gate::Rx(_) => 0.07,
-                    _ => 0.03,
-                };
-                amplitude_damping(ad)
-                    .into_iter()
-                    .map(|k| embed(&flat2(k), &qs, n))
-                    .collect()
-            }
-            (Op::Mcp { .. }, 1) => amplitude_damping(0.03)
+        let damping = |g: f64| -> Vec<Dense> {
+            amplitude_damping(g)
                 .into_iter()
                 .map(|k| embed(&flat2(k), &qs, n))
-                .collect(),
-            (Op::Cx { .. }, 2) if qs == [1, 0] => cx_kraus(0.1)
+                .collect()
+        };
+        // Each op's chain, in the order it acts: the slot, then the rule without qubits
+        // (they compose, M9); a rule with qubits replaces both.
+        let chain: Vec<Vec<Dense>> = match (op, qs.len()) {
+            (Op::Gate { gate, .. }, 1) => match gate {
+                Gate::H | Gate::Rx(_) => vec![damping(0.03), damping(0.07)],
+                _ => vec![damping(0.03)],
+            },
+            (Op::Mcp { .. }, 1) => vec![damping(0.03)],
+            (Op::Cx { .. }, 2) if qs == [1, 0] => vec![cx_kraus(0.1)
                 .into_iter()
                 .map(|k| embed(&flat4(k), &qs, n))
-                .collect(),
-            (_, 2) => depol2(0.05)
+                .collect()],
+            (_, 2) => vec![depol2(0.05)
                 .into_iter()
                 .map(|k| embed(&flat4(k), &qs, n))
-                .collect(),
+                .collect()],
             _ => continue,
         };
-        rho = channel(&rho, &kraus, dim);
+        for kraus in &chain {
+            rho = channel(&rho, kraus, dim);
+        }
     }
     rho
 }
@@ -560,4 +562,108 @@ fn the_backend_enforces_its_limits() {
         DensityMatrix::from_circuit(&p),
         Err(SimError::UnboundParameters { .. })
     ));
+}
+
+#[test]
+fn pauli_channels_on_three_qubits_match_conjugations_for_every_option() {
+    // A three-qubit depolarizing error on `mcphase` composed with a Pauli term: the
+    // density matrix applies it without a 64×64 superoperator. Compare with the sum of
+    // conjugations `Σ p_P · P ρ P` on the dense reference for every option set.
+    let n = 6;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.h(q).unwrap();
+    }
+    c.rx(0.7, 2).unwrap().cx(0, 4).unwrap().ry(1.1, 5).unwrap();
+    c.mcp(0.9, &[0, 3, 5]).unwrap();
+    c.mcp(-0.4, &[5, 1, 2]).unwrap();
+    let noise = NoiseModel::new()
+        .with_gate_error(
+            PauliChannel::depolarizing(3, 0.2).unwrap(),
+            &["mcphase"],
+            None,
+        )
+        .unwrap()
+        .with_gate_error(
+            PauliChannel::new(&[("XYZ", 0.15)]).unwrap(),
+            &["mcphase"],
+            Some(&[5, 1, 2]),
+        )
+        .unwrap();
+    let run = |o: SimOptions| {
+        DensityMatrix::from_circuit_with(&c, Some(&noise), o)
+            .unwrap()
+            .matrix()
+            .to_vec()
+    };
+    // Bitwise across threads, chunking, remapping and SIMD (fusion off, as in
+    // `results_are_bitwise_identical_for_every_option`).
+    let plain = run(SimOptions::PLAIN);
+    for o in [
+        SimOptions {
+            fuse: false,
+            parallel_min_qubits: 0,
+            block_qubits: 3,
+            remap_min_qubits: 4,
+            ..SimOptions::default()
+        },
+        SimOptions {
+            fuse: false,
+            simd: true,
+            ..SimOptions::PLAIN
+        },
+    ] {
+        assert!(run(o) == plain, "not bitwise equal for {o:?}");
+    }
+    let runs: Vec<Vec<C>> = options_list().into_iter().map(run).collect();
+    // Dense reference: unitaries, then the Pauli channel as conjugations.
+    let dim = 1usize << n;
+    let mut rho = vec![Z; dim * dim];
+    rho[0] = O;
+    let paulis = paulis();
+    let conjugate = |rho: &Dense, labels: &[usize], qs: &[usize]| -> Dense {
+        let mut p: Dense = vec![Z; dim * dim];
+        for (i, row) in p.chunks_mut(dim).enumerate() {
+            row[i] = O;
+        }
+        for (&l, &q) in labels.iter().zip(qs) {
+            p = matmul(&embed(&flat2(paulis[l]), &[q], n), &p, dim);
+        }
+        matmul(&matmul(&p, rho, dim), &dagger(&p, dim), dim)
+    };
+    for op in c.ops() {
+        let u = unitary(op, n);
+        rho = matmul(&matmul(&u, &rho, dim), &dagger(&u, dim), dim);
+        let qs = op.qubits();
+        // Pauli strings as (labels on the op's qubits in order, probability), the
+        // identity included: paulis() is I, X, Y, Z.
+        let terms: Vec<([usize; 3], f64)> = match qs[..] {
+            // The rule with these qubits replaces the default: "XYZ" is Z on the
+            // first qubit, Y on the second, X on the third.
+            [5, 1, 2] => vec![([0, 0, 0], 0.85), ([3, 2, 1], 0.15)],
+            [_, _, _] => (0..64)
+                .map(|k| {
+                    let p = if k == 0 {
+                        1.0 - 63.0 * 0.2 / 64.0
+                    } else {
+                        0.2 / 64.0
+                    };
+                    ([k & 3, (k >> 2) & 3, (k >> 4) & 3], p)
+                })
+                .collect(),
+            _ => continue,
+        };
+        let mut next: Dense = vec![Z; dim * dim];
+        for (labels, p) in &terms {
+            let term = conjugate(&rho, labels, &qs);
+            for (a, b) in next.iter_mut().zip(&term) {
+                *a += b * p;
+            }
+        }
+        rho = next;
+    }
+    for got in &runs {
+        let d = max_diff(got, &rho);
+        assert!(d < 1e-12, "three-qubit Pauli channel differs by {d:e}");
+    }
 }

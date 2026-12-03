@@ -113,9 +113,10 @@ First consumer: **algorithms**, because their results are mathematically checkab
    shot of the noisy state-vector backend through the public
    `StateVector::run_circuit_with_noise`:
    - every gate it runs gets the model's error, whether queued or inside a circuit
-     with measurements, drawn when the gate runs;
-   - readout errors flip the bits `measure` and `apply` report, one draw per measured
-     bit, never the state; resets get no error;
+     with measurements, drawn when the gate runs; `measure` gets the error on
+     `measure` before it and `reset` the error on `reset` after it (M9);
+   - readout errors (of the measured qubit) flip the bits `measure` and `apply`
+     report, one draw per measured bit, never the state;
    - peeks show the trajectory's pure state, not the average over trajectories, and
      `sample` adds no readout error.
 
@@ -250,11 +251,11 @@ First consumer: **algorithms**, because their results are mathematically checkab
       `mcphase(λ)` calls rewritten to `ctrl(n) @ p(λ)`, checked against Aer.
 11. **Noise is simulated with quantum trajectories on the state vector**
     (`qcore_sim::noise`):
-    - A `NoiseModel` holds one channel after every one-qubit gate (Pauli, or a Kraus
-      channel: amplitude damping, phase damping, thermal relaxation) and one Pauli
-      channel after every two-qubit gate (`cx`, `cz`, `swap`, two-qubit `cp`/`mcp`;
-      multi-controlled phases on 3+ qubits get none), plus a readout error on every
-      measured clbit.
+    - A `NoiseModel` holds all-gate slots, one channel after every one-qubit gate
+      (Pauli, or a Kraus channel: amplitude damping, phase damping, thermal
+      relaxation) and one Pauli channel after every two-qubit gate (`cx`, `cz`,
+      `swap`, two-qubit `cp`/`mcp`), rules per gate name and qubits, and a readout
+      error on every measured clbit or per qubit.
     - Pauli errors: each shot first samples them from the seeded generator, one draw
       per noisy gate in op order, and inserts them as X/Y/Z gates. The noisy circuit
       then runs on the normal fast path, so memory stays 2^n instead of a density
@@ -273,10 +274,29 @@ First consumer: **algorithms**, because their results are mathematically checkab
       `thermal_relaxation_error(..., excited_state_population)`; p1 = 0 gives the same
       operators as before (#66).
     - Rules (`NoiseModel::with_gate_error`, Python `gates=` / `qubits=`) attach an
-      error to named gates (Aer's names) and/or exact ordered qubits, as Aer's
-      `add_quantum_error` / `add_all_qubit_quantum_error`. Each gate gets one error:
-      the last matching rule with qubits, else the last matching rule without, else
-      the all-gate slot. Errors on the same gate are not composed (#66).
+      error to named ops (Aer's names, plus `mcphase` for a phase on 3+ qubits,
+      `measure` and `reset`) and/or exact ordered qubits, as Aer's
+      `add_quantum_error` / `add_all_qubit_quantum_error` (#66). Since M9 (#86,
+      `docs/noise-parity.md`) an op's errors compose as in Aer: the rules naming its
+      exact qubits, in the order added, if there are any; otherwise the slot, then
+      the rules without qubits, in the order added. Adjacent Pauli channels fold into
+      one when the model is built (one draw), a chain with Kraus channels is sampled
+      one channel at a time, and the density matrix multiplies the chain's
+      superoperators into one pass. Errors on `measure` act before the measurement,
+      on `reset` after it; slots and rules without names never cover them. Pauli
+      channels take up to 8 qubits (more is a `NoiseError`); `mcphase` takes Pauli
+      errors of its size, Kraus channels stay one- and two-qubit. Ideal errors added
+      as rules are ignored, as in Aer; ideal slots are kept (their draws too).
+    - Readout errors are all-qubit or per qubit (`with_readout_error_on`, Python
+      `add_readout(..., qubits=[q])`), a per-qubit one replacing the all-qubit one
+      there; a clbit takes the error of the qubit that wrote it last, and the draws
+      stay one per measured clbit in clbit order. Correlated readout errors are left
+      out: Aer 0.17.2 never applied them to one-qubit measurements.
+    - M9 changed counts per seed only for models in which an op matched several
+      errors (a slot and a rule without qubits, or two rules of the same kind),
+      Python models that call an `add_*` twice without `gates`, and models with
+      ideal rules; `tests/noise_rules.rs` pins counts of the earlier code for models
+      without overlapping errors on all four backends.
     - Two-qubit Kraus channels (`TwoQubitKrausChannel`, 4×4 operators in Qiskit's
       order `x0 + 2·x1`, or the product of two one-qubit channels) are sampled from
       the state like one-qubit ones: one sequential pass for `‖K_i ψ‖²`, one draw,
@@ -307,7 +327,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
 | M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Done — design #74, implementation #78 (milestone defined in #57) |
-| M9 | Noise-model parity with Qiskit Aer: errors on the same gate compose in the order added, errors on `measure` and `reset`, per-qubit readout errors, gate errors on multi-controlled phases on three or more qubits | A `NoiseModel` built with the same calls as an Aer `NoiseModel` matches Aer's `density_matrix` method within 1e-10 on the density-matrix backend and within 5σ on the trajectory backends, with no precedence emulation in the fixture generator; counts per seed change only for the models the design names | Planned — design approved (#84, `docs/noise-parity.md`) |
+| M9 | Noise-model parity with Qiskit Aer: errors on the same gate compose in the order added, errors on `measure` and `reset`, per-qubit readout errors, gate errors on multi-controlled phases on three or more qubits | A `NoiseModel` built with the same calls as an Aer `NoiseModel` matches Aer's `density_matrix` method within 1e-10 on the density-matrix backend and within 5σ on the trajectory backends, with no precedence emulation in the fixture generator; counts per seed change only for the models the design names | Done — design #84, implementation #86 (`docs/noise-parity.md`) |
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
 lists them.
@@ -354,7 +374,7 @@ M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
   backend, its memory is 4^n, and including it would change the counts `auto`
   gives per seed.
 
-M9 design (#84, `docs/noise-parity.md`), approved, not yet implemented: errors on the
+M9 (design #84, implementation #86, `docs/noise-parity.md`): errors on the
 same gate compose as in Aer (a qubit-specific chain replaces the all-qubit chain;
 adjacent Pauli channels fold into one, so Pauli-only models keep one draw per
 gate); rules may name `measure` (before) and `reset` (after); readout errors may
@@ -363,8 +383,9 @@ one-qubit measurements); `mcp` on three or more qubits is named `mcphase` and
 takes Pauli channels of up to 8 qubits (more is a `NoiseError`); ideal rules are
 ignored, ideal slots kept. Counts per seed change only for models where an op
 matched several errors, Python models that call an `add_*` twice without
-`gates`, and models with ideal rules. The owner's answers to the open points are
-recorded at the end of the record.
+`gates`, and models with ideal rules. `fixtures/aer/m9_noise_parity.json` replays
+each spec on Aer call by call; every backend matches it within 5σ and the density
+matrix within 1e-10 where the reference is Aer's own density matrix.
 
 Known follow-ups:
 
@@ -389,10 +410,9 @@ Known follow-ups:
 On the stabilizer backend, a `run_shots` with terminal measurements still costs one
 O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
 vector only; circuits with mid-circuit measurement or reset still re-simulate
-every shot (branch sharing would be the next step); two errors on the same gate are
-not composed (Aer composes them; Q-Core keeps the most specific, last added one),
-multi-controlled phases on three or more qubits take no gate error, and readout
-errors are the same on every qubit (all three are M9, #84); the shot-based estimator gives every group the
+every shot (branch sharing would be the next step); noise has no `delay` or idle
+errors, no Kraus channels on three or more qubits and no correlated readout errors
+(M9 record, D6); the shot-based estimator gives every group the
 same shot count and groups greedily (no shot allocation by variance, no grouping of
 general commuting terms); the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships

@@ -17,7 +17,7 @@ pub use density::{DensityMatrix, DensityMatrixBackend};
 pub use mps::{MpsBackend, MpsOptions, MpsState, TruncationReport};
 pub use noise::{
     KrausChannel, NoiseError, NoiseModel, PauliChannel, QuantumError, ReadoutError,
-    TwoQubitKrausChannel,
+    TwoQubitKrausChannel, MAX_PAULI_QUBITS,
 };
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};

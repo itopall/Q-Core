@@ -9,6 +9,18 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Changed
 
+- Noise models match Qiskit Aer's (M9): errors on the same op compose in the order
+  they were added; errors for an op's exact qubits replace, there, the all-gate slot
+  and the errors without qubits; ideal errors added as rules are ignored. Python's
+  `add_*` without `gates`/`qubits` now adds a rule, so repeated calls compose
+  instead of replacing. **Counts per seed change** for models in which an op matched
+  more than one error (a slot and a rule without qubits on the same gate, two rules
+  without qubits, or two rules with the same qubits), Python models that call an
+  `add_*` twice without `gates`/`qubits`, and models with an ideal rule; all other
+  models keep their counts. Design in `docs/noise-parity.md`.
+  ([#84](https://github.com/itopall/Q-Core/issues/84),
+  [#86](https://github.com/itopall/Q-Core/issues/86))
+
 - The stabilizer backend samples terminal measurements from a measurement plan
   built once per run: each shot costs O(m·r/64) word operations instead of
   O(m·n²/64) (measured in `docs/benchmarks/stabilizer-measure-all.md`). Counts per
@@ -22,6 +34,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- Noise (M9): rules may name `measure` (the error acts before the measurement),
+  `reset` (after it) and `mcphase` (a phase on three or more qubits); Pauli channels
+  take up to 8 qubits (more is a `NoiseError`); per-qubit readout errors
+  (`NoiseModel::with_readout_error_on`, Python `add_readout(..., qubits=[q])`).
+  `fixtures/aer/m9_noise_parity.json` checks all of them against Aer.
+  ([#86](https://github.com/itopall/Q-Core/issues/86))
 - DensityMatrix backend (M8): exact mixed states with every gate error applied as
   a channel, no trajectories, up to 12 qubits by default and 14 at most.
   `qcore_sim::DensityMatrix` / `DensityMatrixBackend`,

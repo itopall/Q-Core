@@ -204,7 +204,7 @@ import qcore
 noise = qcore.NoiseModel()
 noise.add_depolarizing(0.01)                 # after every one-qubit gate
 noise.add_depolarizing(0.03, num_qubits=2)   # after every two-qubit gate
-# or, instead of the one-qubit depolarizing error: T1 = 50, T2 = 30, gate time 0.1
+# and, composed after it on the same gates: T1 = 50, T2 = 30, gate time 0.1
 # noise.add_thermal_relaxation(50.0, 30.0, 0.1)
 noise.add_readout(0.02, 0.05)                # P(read 1 | 0), P(read 0 | 1)
 
@@ -215,8 +215,10 @@ bell.measure_all()
 print(qcore.run(bell, 10_000, seed=1, noise=noise))   # mostly 00 / 11, some 01 / 10
 ```
 
-Errors can also follow named gates (Aer's names) or specific qubits; the most
-specific rule wins. Two-qubit Kraus errors take 4×4 operators in Qiskit's order:
+Errors can also follow named gates (Aer's names, plus `measure`, `reset` and
+`mcphase`) or specific qubits, as Qiskit Aer's noise model: errors on the same gate
+compose in call order, and errors for specific qubits replace the others there.
+Two-qubit Kraus errors take 4×4 operators in Qiskit's order:
 
 ```python
 import numpy as np
@@ -229,6 +231,8 @@ noise.add_thermal_relaxation(50.0, 30.0, 0.1, excited_state_population=0.05,
 k0 = np.eye(4, dtype=complex); k0[3, 3] = np.sqrt(0.9)
 k1 = np.zeros((4, 4), dtype=complex); k1[0, 3] = np.sqrt(0.1)   # |11> -> |00>
 noise.add_kraus([k0, k1], gates=["cx"])
+noise.add_thermal_relaxation(50.0, 30.0, 1.0, gates=["measure"])  # before measuring
+noise.add_readout(0.1, 0.1, qubits=[1])                         # qubit 1's readout
 ```
 
 A `Session` takes the same model, so a game can play on noisy qubits. Each session is

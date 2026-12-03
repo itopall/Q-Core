@@ -2,8 +2,21 @@
 
 **Status:** approved by the owner (#84, PR #85, at 3f5cc90) as written, with the
 answers to the open points recorded at the end and one added condition (open point
-3: exceeding the Pauli size cap is an error). Nothing here is implemented yet; the
-implementation has its own issue.
+3: exceeding the Pauli size cap is an error), and implemented in #86 with this
+design. Changes during implementation:
+
+- The density-matrix backend samples terminal measurements once (M8) only when no
+  qubit with an error on `measure` is measured twice; otherwise it runs shot by
+  shot, since the second error acts after the first outcome is recorded.
+- `Session::reset` on a noisy session runs through the noisy path (the same draws
+  as before when the model has no error on `reset`).
+- For the cases with errors on `measure`, the fixture's reference is Aer's density
+  matrix before the measurements with the errors applied by Qiskit's own
+  `QuantumError.compose` / `DensityMatrix.evolve` (Aer has no exact output that
+  includes them). The generator checks every case against Aer's sampled counts
+  (200 000 shots, 5σ), so Aer's own placement confirms that reference; the
+  density-matrix backend is checked against it within 5σ, and within 1e-12 against
+  an analytic value in a unit test, instead of 1e-10.
 
 **Goal.** A `NoiseModel` built with the same calls as a Qiskit Aer `NoiseModel`
 gives the same channel on every op, so Q-Core's density matrix matches Aer's
