@@ -46,6 +46,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   ([#86](https://github.com/itopall/Q-Core/issues/86),
   [#90](https://github.com/itopall/Q-Core/pull/90))
 
+### Performance
+
+- DensityMatrix backend: the 16×16 kernel for two-qubit gate errors runs 8 groups
+  at a time in split real/imaginary arrays, with an AVX2 build: 2.2–3.4× faster
+  on its own, noisy runs 5–43 % faster (most on circuits dominated by noisy
+  two-qubit gates). ρ, and so counts per seed, are bitwise unchanged
+  (`docs/benchmarks/density-matrix-noise.md`).
+  ([#93](https://github.com/itopall/Q-Core/issues/93))
+
 ## [0.2.0] — 2026-12-03
 
 Adds the DensityMatrix backend (M8), an opt-in automatic backend choice, a
