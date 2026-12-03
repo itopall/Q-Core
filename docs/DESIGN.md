@@ -389,12 +389,17 @@ matrix within 1e-10 where the reference is Aer's own density matrix.
 
 Known follow-ups:
 
-- Density matrix: the 16×16 two-qubit error kernel is scalar and dominates noisy
-  runs (2.9–6.1× a noiseless run in the design measurements); an AVX2 build, and
-  product two-qubit channels as two 4×4 passes, are the next steps. Circuits with
-  a measured qubit used again re-run every op after the first measurement per
-  shot (no branch sharing). Timings of the built backend are not measured
-  separately from the prototype's.
+- Density matrix: the 16×16 two-qubit error kernel runs 8 groups at a time with
+  an AVX2 build and the same per-group arithmetic (#93, ρ bitwise unchanged);
+  on the built backend noisy runs cost 1.2–3.0× a noiseless one on all cores
+  (1.7–3.3× before), and a Pauli error pass about one 4×4 pass
+  (`docs/benchmarks/density-matrix-noise.md`). Product two-qubit channels as two
+  4×4 passes were measured as a loss and dropped. What remains of the noisy cost
+  is fusion stopping at every error; folding a noisy two-qubit gate into its
+  error's 16×16 pass, or fusing noisy one-qubit gates as superoperators, would
+  change ρ by rounding (and possibly counts per seed) and needs a decision.
+  Circuits with a measured qubit used again re-run every op after the first
+  measurement per shot (no branch sharing).
 
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families; under gate noise or mid-circuit measurement a binding cap can

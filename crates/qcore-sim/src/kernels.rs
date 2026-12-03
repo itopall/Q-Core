@@ -65,7 +65,7 @@ pub(crate) fn avx2_available() -> bool {
 /// The arithmetic loops, written once. `#[inline(always)]` makes every caller,
 /// including the `#[target_feature]` wrappers below, compile its own copy.
 mod inner {
-    use super::{Mat4, C};
+    use super::{Mat4, Quad16, C, LANES16};
     use crate::gates::Mat2;
 
     #[inline(always)]
@@ -99,12 +99,70 @@ mod inner {
             *d = row(3);
         }
     }
+
+    /// The 16×16 kernel on one piece of the four slices of [`super::apply_4q`]: the
+    /// groups of the piece (indices with bits `a` and `b` clear) in batches of
+    /// `LANES16`. Per group and output this is `acc = 0; acc += x · v[l]` over the
+    /// row's nonzero entries in column order, with the complex product written out as
+    /// `num_complex` computes it, so every lane rounds as the one-group loop did.
+    #[inline(always)]
+    pub(super) fn mat16(ys: [&mut [C]; 4], q: &Quad16) {
+        let mut ys = ys;
+        let groups = ys[0].len() >> 2;
+        let (low_a, low_b) = ((1usize << q.a) - 1, (1usize << q.b) - 1);
+        // The index of group `i`: `i` with zero bits inserted at `a`, then at `b`.
+        let index = |i: usize| {
+            let j = (i & low_a) | ((i >> q.a) << (q.a + 1));
+            (j & low_b) | ((j >> q.b) << (q.b + 1))
+        };
+        let mut start = 0;
+        while start < groups {
+            let count = LANES16.min(groups - start);
+            let mut js = [0usize; LANES16];
+            for (t, j) in js.iter_mut().enumerate().take(count) {
+                *j = index(start + t);
+            }
+            let mut vre = [[0.0; LANES16]; 16];
+            let mut vim = [[0.0; LANES16]; 16];
+            for k in 0..16 {
+                let y = &ys[q.slice[k]];
+                for t in 0..count {
+                    let x = y[js[t] + q.off[k]];
+                    vre[k][t] = x.re;
+                    vim[k][t] = x.im;
+                }
+            }
+            let mut ore = [[0.0; LANES16]; 16];
+            let mut oim = [[0.0; LANES16]; 16];
+            for (k, row) in q.rows.iter().enumerate() {
+                let mut ar = [0.0; LANES16];
+                let mut ai = [0.0; LANES16];
+                for &(l, x) in row {
+                    let (xr, xi) = (x.re, x.im);
+                    let (vr, vi) = (&vre[l], &vim[l]);
+                    for t in 0..LANES16 {
+                        ar[t] += xr * vr[t] - xi * vi[t];
+                        ai[t] += xr * vi[t] + xi * vr[t];
+                    }
+                }
+                ore[k] = ar;
+                oim[k] = ai;
+            }
+            for k in 0..16 {
+                let y = &mut ys[q.slice[k]];
+                for t in 0..count {
+                    y[js[t] + q.off[k]] = C::new(ore[k][t], oim[k][t]);
+                }
+            }
+            start += count;
+        }
+    }
 }
 
 /// AVX2 builds of the `inner` loops (no FMA, so rounding matches the scalar build).
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
-    use super::{inner, Mat4, C};
+    use super::{inner, Mat4, Quad16, C};
     use crate::gates::Mat2;
 
     #[target_feature(enable = "avx2")]
@@ -121,6 +179,22 @@ mod avx2 {
     pub(super) fn mat4(x0: &mut [C], x1: &mut [C], x2: &mut [C], x3: &mut [C], m: &Mat4) {
         inner::mat4(x0, x1, x2, x3, m);
     }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) fn mat16(ys: [&mut [C]; 4], q: &Quad16) {
+        inner::mat16(ys, q);
+    }
+}
+
+fn mat16(e: Exec, ys: [&mut [C]; 4], q: &Quad16) {
+    #[cfg(target_arch = "x86_64")]
+    if e.avx2 {
+        // SAFETY: `e.avx2` is true only if the CPU reported AVX2 (`Exec::new`).
+        unsafe { avx2::mat16(ys, q) };
+        return;
+    }
+    let _ = e;
+    inner::mat16(ys, q);
 }
 
 fn mat2(e: Exec, lo: &mut [C], hi: &mut [C], m: &Mat2) {
@@ -403,6 +477,25 @@ pub(crate) fn apply_bit_exchange(amps: &mut [C], pairs: &[(usize, usize)], paral
 /// Row-major 16×16 matrix on four qubits `qs`; basis index `Σ bit(qs[j]) << j`.
 pub(crate) type Mat16 = [[C; 16]; 16];
 
+/// Groups of 16 amplitudes the 16×16 kernel handles at once: their values sit in
+/// split real and imaginary arrays of this many lanes, so the arithmetic is a loop
+/// over lanes that the AVX2 build vectorises. Each lane is one group and gets the
+/// same operations in the same order as on its own.
+const LANES16: usize = 8;
+
+/// A 16×16 matrix prepared for [`apply_4q`] on one set of four qubits.
+struct Quad16 {
+    /// Nonzero entries of each row, `(column, value)`, in column order.
+    rows: Vec<Vec<(usize, C)>>,
+    /// For basis index `k`: which of the four slices holds it (bits `c`, `d`)…
+    slice: [usize; 16],
+    /// …and its offset inside that slice (bits `a`, `b`).
+    off: [usize; 16],
+    /// The two lowest of the four qubits, `a < b`.
+    a: usize,
+    b: usize,
+}
+
 /// Applies a 16×16 matrix (a two-qubit superoperator on a density matrix's row and
 /// column qubits) to four distinct qubits in one pass. Entries equal to zero are
 /// skipped (a Pauli channel's superoperator has 64 of 256 nonzero); every output
@@ -414,6 +507,8 @@ pub(crate) type Mat16 = [[C; 16]; 16];
 /// inside them the two lower qubits pick the offset. Slices are cut into aligned
 /// pieces of at least `2·2^b` amplitudes (`b` the second-lowest qubit), which go to
 /// threads when `e.parallel`, so no thread needs scattered access to the state.
+/// Inside a piece, groups run `LANES16` at a time in split real and imaginary
+/// arrays (vectorised by the AVX2 build), each with the one-group arithmetic.
 pub(crate) fn apply_4q(amps: &mut [C], qs: [usize; 4], m: &Mat16, e: Exec) {
     let mut sorted = qs;
     sorted.sort_unstable();
@@ -435,34 +530,26 @@ pub(crate) fn apply_4q(amps: &mut [C], qs: [usize; 4], m: &Mat16, e: Exec) {
             }
         }
     }
-    let rows: Vec<Vec<(usize, C)>> = m
-        .iter()
-        .map(|row| {
-            row.iter()
-                .enumerate()
-                .filter(|(_, x)| !is_zero(**x))
-                .map(|(l, &x)| (l, x))
-                .collect()
-        })
-        .collect();
-    let skip = (1usize << a) | (1usize << b);
+    let quad16 = Quad16 {
+        rows: m
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, x)| !is_zero(**x))
+                    .map(|(l, &x)| (l, x))
+                    .collect()
+            })
+            .collect(),
+        slice,
+        off,
+        a,
+        b,
+    };
     let (bc, bd) = (1usize << c, 1usize << d);
     let piece = BLOCK.max(2usize << b).min(bc);
     let work = |y0: &mut [C], y1: &mut [C], y2: &mut [C], y3: &mut [C]| {
-        let ys = [y0, y1, y2, y3];
-        for j in 0..ys[0].len() {
-            if j & skip != 0 {
-                continue;
-            }
-            let v: [C; 16] = std::array::from_fn(|k| ys[slice[k]][j + off[k]]);
-            for (k, row) in rows.iter().enumerate() {
-                let mut acc = C::new(0.0, 0.0);
-                for &(l, x) in row {
-                    acc += x * v[l];
-                }
-                ys[slice[k]][j + off[k]] = acc;
-            }
-        }
+        mat16(e, [y0, y1, y2, y3], &quad16);
     };
     let quad = |s0: &mut [C], s1: &mut [C]| {
         let (x0, x1) = s0.split_at_mut(bc);
@@ -497,6 +584,150 @@ pub(crate) fn apply_4q(amps: &mut [C], qs: [usize; 4], m: &Mat16, e: Exec) {
             for (s0, s1) in lo.chunks_mut(2 * bc).zip(hi.chunks_mut(2 * bc)) {
                 quad(s0, s1);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::{RandomSource, SeededRng};
+
+    /// The 16×16 kernel as first built (#78): one group at a time, sequential.
+    /// [`apply_4q`] must match it bitwise in every execution mode.
+    fn apply_4q_one_group_at_a_time(amps: &mut [C], qs: [usize; 4], m: &Mat16) {
+        let rows: Vec<Vec<(usize, C)>> = m
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, x)| !is_zero(**x))
+                    .map(|(l, &x)| (l, x))
+                    .collect()
+            })
+            .collect();
+        let mask = qs.iter().fold(0, |acc, &q| acc | 1usize << q);
+        for base in (0..amps.len()).filter(|i| i & mask == 0) {
+            let idx: [usize; 16] = std::array::from_fn(|k| {
+                base + (0..4)
+                    .filter(|j| k >> j & 1 == 1)
+                    .map(|j| 1usize << qs[j])
+                    .sum::<usize>()
+            });
+            let v: [C; 16] = std::array::from_fn(|k| amps[idx[k]]);
+            for (k, row) in rows.iter().enumerate() {
+                let mut acc = C::new(0.0, 0.0);
+                for &(l, x) in row {
+                    acc += x * v[l];
+                }
+                amps[idx[k]] = acc;
+            }
+        }
+    }
+
+    fn random_c(rng: &mut SeededRng) -> C {
+        C::new(rng.next_f64() * 2.0 - 1.0, rng.next_f64() * 2.0 - 1.0)
+    }
+
+    /// A random 16×16 matrix with about `zeros` of its entries zero (some rows
+    /// entirely), and one entry a negative zero, which is skipped like a zero.
+    fn random_mat16(rng: &mut SeededRng, zeros: f64) -> Mat16 {
+        let mut m = [[C::new(0.0, 0.0); 16]; 16];
+        for (r, row) in m.iter_mut().enumerate() {
+            for cell in row.iter_mut() {
+                if r % 7 != 3 && rng.next_f64() >= zeros {
+                    *cell = random_c(rng);
+                }
+            }
+        }
+        m[5][9] = C::new(-0.0, 0.0);
+        m
+    }
+
+    fn bits(v: &[C]) -> Vec<(u64, u64)> {
+        v.iter().map(|x| (x.re.to_bits(), x.im.to_bits())).collect()
+    }
+
+    #[test]
+    fn the_batched_16x16_kernel_matches_the_one_group_loop_bitwise() {
+        let mut rng = SeededRng::new(16);
+        // (number of qubits, the four qubits in matrix order): every relative order,
+        // adjacent and spread qubits, fewer groups than lanes, and pieces split by BLOCK.
+        let cases: [(usize, [usize; 4]); 9] = [
+            (4, [0, 1, 2, 3]),
+            (4, [3, 1, 0, 2]),
+            (5, [4, 0, 2, 1]),
+            (6, [0, 1, 3, 4]),
+            (8, [1, 5, 0, 7]),
+            (10, [2, 3, 7, 8]),
+            (13, [0, 6, 12, 1]),
+            (14, [5, 4, 11, 13]),
+            (14, [12, 13, 10, 11]),
+        ];
+        for (n, qs) in cases {
+            for zeros in [0.0, 0.75] {
+                let m = random_mat16(&mut rng, zeros);
+                let start: Vec<C> = (0..1usize << n).map(|_| random_c(&mut rng)).collect();
+                let mut want = start.clone();
+                apply_4q_one_group_at_a_time(&mut want, qs, &m);
+                for (parallel, simd) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let mut got = start.clone();
+                    apply_4q(&mut got, qs, &m, Exec::new(parallel, simd));
+                    assert!(
+                        bits(&got) == bits(&want),
+                        "n = {n}, qs = {qs:?}, parallel = {parallel}, simd = {simd}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Throughput of the 16×16 kernel against the one-group loop and a 4×4 pass, on a
+    /// 20-qubit vector (ρ of 10 qubits). Not a check; run with
+    /// `cargo test --release -p qcore-sim --lib kernel16_timings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn kernel16_timings() {
+        let mut rng = SeededRng::new(3);
+        let n = 20;
+        let mut amps: Vec<C> = (0..1usize << n).map(|_| random_c(&mut rng)).collect();
+        let pauli = {
+            let mut m = random_mat16(&mut rng, 0.0);
+            for (r, row) in m.iter_mut().enumerate() {
+                for (c, x) in row.iter_mut().enumerate() {
+                    // A Pauli channel's pattern: the row and column parts of r ⊕ c agree.
+                    if (r ^ c) & 3 != (r ^ c) >> 2 {
+                        *x = C::new(0.0, 0.0);
+                    }
+                }
+            }
+            m
+        };
+        let dense = random_mat16(&mut rng, 0.0);
+        let m4 = [[C::new(0.5, 0.1); 4]; 4];
+        let time = |f: &mut dyn FnMut()| {
+            f();
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 200.0
+        };
+        let nnz = |m: &Mat16| m.iter().flatten().filter(|x| !is_zero(**x)).count();
+        for (qs, label) in [([0, 1, 10, 11], "low"), ([4, 7, 14, 17], "mid")] {
+            for (m, name) in [(&pauli, "pauli"), (&dense, "dense")] {
+                let one = time(&mut || apply_4q_one_group_at_a_time(&mut amps, qs, m));
+                let scalar = time(&mut || apply_4q(&mut amps, qs, m, Exec::new(false, false)));
+                let simd = time(&mut || apply_4q(&mut amps, qs, m, Exec::new(false, true)));
+                println!(
+                    "{label} {name} ({} nonzero): one-group {one:.1} ms, batched {scalar:.1}, batched avx2 {simd:.1}",
+                    nnz(m)
+                );
+            }
+            let (a, b) = (qs[0], qs[2]);
+            let mat4 = time(&mut || apply_2q(&mut amps, &m4, a, b, Exec::new(false, true)));
+            println!("{label} 4x4 pass on ({a}, {b}): {mat4:.1} ms");
         }
     }
 }
