@@ -10,6 +10,7 @@
 //! first, and anything else is rejected with [`SimError::NotClifford`] before the state
 //! is touched. Global phases are not tracked; they never change measurement outcomes.
 
+use crate::branch::{self, Point};
 use crate::noise::{self, NoiseModel};
 use crate::rng::RandomSource;
 use crate::{statevector, Backend, Capabilities, SimError};
@@ -249,6 +250,21 @@ impl StabilizerState {
     /// Measures `q` in the Z basis. A random outcome takes one draw from `rng`; a
     /// determined one takes none.
     pub fn measure(&mut self, q: Qubit, rng: &mut dyn RandomSource) -> bool {
+        match self.measure_start(q) {
+            Ok(p) => {
+                let outcome = rng.next_f64() < 0.5;
+                self.r[p] = outcome;
+                outcome
+            }
+            Err(bit) => bit,
+        }
+    }
+
+    /// The part of measuring `q` that does not depend on the outcome. A random outcome
+    /// returns `Ok(row)`: the state is updated except for the sign of `row`, which
+    /// [`Self::measure`] sets to the drawn outcome. A determined outcome returns
+    /// `Err(bit)` and leaves the state unchanged.
+    fn measure_start(&mut self, q: Qubit) -> Result<usize, bool> {
         let n = self.n;
         let random = (n..2 * n).find(|&row| Self::get(&self.x, self.at(row, q)));
         if let Some(p) = random {
@@ -261,9 +277,7 @@ impl StabilizerState {
             self.clear_row(p);
             let at = self.at(p, q);
             self.z[at.0] |= at.1;
-            let outcome = rng.next_f64() < 0.5;
-            self.r[p] = outcome;
-            outcome
+            Ok(p)
         } else {
             let scratch = 2 * n;
             self.clear_row(scratch);
@@ -272,7 +286,7 @@ impl StabilizerState {
                     self.rowsum(scratch, i + n);
                 }
             }
-            self.r[scratch]
+            Err(self.r[scratch])
         }
     }
 
@@ -425,24 +439,126 @@ impl StabilizerState {
     }
 
     fn run(&mut self, steps: &[Step], rng: &mut dyn RandomSource, clbits: &mut [bool]) {
-        for &step in steps {
-            match step {
-                Step::H(q) => self.h(q),
-                Step::S(q) => self.s(q),
-                Step::X(q) => self.pauli(q, true, false),
-                Step::Y(q) => self.pauli(q, true, true),
-                Step::Z(q) => self.pauli(q, false, true),
-                Step::Cx(a, b) => self.cx(a, b),
-                Step::Cz(a, b) => self.cz(a, b),
-                Step::Swap(a, b) => self.swap(a, b),
-                Step::Measure(q, c) => clbits[c] = self.measure(q, rng),
-                Step::Reset(q) => {
-                    if self.measure(q, rng) {
-                        self.pauli(q, true, false);
-                    }
-                }
-            }
+        let mut cursor = Cursor::new(steps);
+        loop {
+            let outcome = match cursor.advance(self) {
+                Point::End => return,
+                // `r · (0.5 + 0.5) < 0.5` is `r < 0.5`, the draw of `measure`.
+                Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
+                Point::Fixed(bit) => bit,
+            };
+            cursor.resolve(self, outcome, clbits);
         }
+    }
+
+    fn apply(&mut self, step: Step) {
+        match step {
+            Step::H(q) => self.h(q),
+            Step::S(q) => self.s(q),
+            Step::X(q) => self.pauli(q, true, false),
+            Step::Y(q) => self.pauli(q, true, true),
+            Step::Z(q) => self.pauli(q, false, true),
+            Step::Cx(a, b) => self.cx(a, b),
+            Step::Cz(a, b) => self.cz(a, b),
+            Step::Swap(a, b) => self.swap(a, b),
+            Step::Measure(..) | Step::Reset(..) => unreachable!("handled by the cursor"),
+        }
+    }
+}
+
+/// A position in a compiled circuit, stopped at measurements and resets so their
+/// outcome can be drawn or taken from an outcome tree.
+#[derive(Clone)]
+struct Cursor<'s> {
+    steps: &'s [Step],
+    next: usize,
+    /// The step stopped at, and the row whose sign a random outcome sets.
+    pending: Option<(Step, Option<usize>)>,
+    worked: bool,
+}
+
+impl<'s> Cursor<'s> {
+    fn new(steps: &'s [Step]) -> Self {
+        Cursor {
+            steps,
+            next: 0,
+            pending: None,
+            worked: false,
+        }
+    }
+
+    fn advance(&mut self, state: &mut StabilizerState) -> Point {
+        debug_assert!(self.pending.is_none(), "resolve the last point first");
+        self.worked = false;
+        while let Some(&step) = self.steps.get(self.next) {
+            self.next += 1;
+            let q = match step {
+                Step::Measure(q, _) | Step::Reset(q) => q,
+                _ => {
+                    self.worked = true;
+                    state.apply(step);
+                    continue;
+                }
+            };
+            return match state.measure_start(q) {
+                Ok(row) => {
+                    self.pending = Some((step, Some(row)));
+                    Point::Draw { p0: 0.5, p1: 0.5 }
+                }
+                Err(bit) => {
+                    self.pending = Some((step, None));
+                    Point::Fixed(bit)
+                }
+            };
+        }
+        Point::End
+    }
+
+    fn resolve(&mut self, state: &mut StabilizerState, outcome: bool, clbits: &mut [bool]) {
+        let Some((step, row)) = self.pending.take() else {
+            debug_assert!(false, "resolve called without a pending point");
+            return;
+        };
+        if let Some(row) = row {
+            state.r[row] = outcome;
+        }
+        match step {
+            Step::Measure(_, clbit) => clbits[clbit] = outcome,
+            Step::Reset(q) if outcome => state.pauli(q, true, false),
+            _ => {}
+        }
+    }
+}
+
+/// A tableau and its cursor, for the outcome tree of
+/// [`StabilizerBackend::run_shots`].
+#[derive(Clone)]
+struct Walker<'s> {
+    state: StabilizerState,
+    cursor: Cursor<'s>,
+    clbits: Vec<bool>,
+}
+
+impl branch::Walker for Walker<'_> {
+    fn advance(&mut self) -> Result<Point, SimError> {
+        Ok(self.cursor.advance(&mut self.state))
+    }
+
+    fn resolve(&mut self, outcome: bool) {
+        self.cursor
+            .resolve(&mut self.state, outcome, &mut self.clbits);
+    }
+
+    fn clbits(&self) -> &[bool] {
+        &self.clbits
+    }
+
+    fn bytes(&self) -> usize {
+        8 * (self.state.x.len() + self.state.z.len()) + self.state.r.len()
+    }
+
+    fn worked(&self) -> bool {
+        self.cursor.worked
     }
 }
 
@@ -545,6 +661,37 @@ impl StabilizerBackend {
     fn gate_noise(&self) -> bool {
         self.noise.as_ref().is_some_and(NoiseModel::has_gate_errors)
     }
+
+    /// Shots of a circuit without gate errors through an outcome tree of at most
+    /// `budget` bytes; the same bits as [`Backend::run_shot`] per shot.
+    pub(crate) fn run_tree(
+        &self,
+        circuit: &Circuit,
+        shots: usize,
+        rng: &mut dyn RandomSource,
+        record: &mut dyn FnMut(&[bool]),
+        budget: usize,
+    ) -> Result<(), SimError> {
+        if shots == 0 {
+            return Ok(());
+        }
+        self.check(circuit)?;
+        let steps = compile(circuit)?;
+        let measured = noise::measured_clbits(circuit);
+        let fresh = || {
+            Ok(Walker {
+                state: StabilizerState::zero(circuit.num_qubits()),
+                cursor: Cursor::new(&steps),
+                clbits: vec![false; circuit.num_clbits()],
+            })
+        };
+        let mut finish = |clbits: &mut [bool], rng: &mut dyn RandomSource| {
+            if let Some(noise) = &self.noise {
+                noise.misread(clbits, &measured, rng);
+            }
+        };
+        branch::run_tree(&fresh, shots, budget, rng, &mut finish, record)
+    }
 }
 
 impl Default for StabilizerBackend {
@@ -609,10 +756,13 @@ impl Backend for StabilizerBackend {
             crate::terminal_measurements(circuit)
         };
         let Some(measurements) = terminal else {
-            for _ in 0..shots {
-                record(&self.run_shot(circuit, rng)?);
+            if self.gate_noise() {
+                for _ in 0..shots {
+                    record(&self.run_shot(circuit, rng)?);
+                }
+                return Ok(());
             }
-            return Ok(());
+            return self.run_tree(circuit, shots, rng, record, branch::TREE_BUDGET_BYTES);
         };
         if shots == 0 {
             return Ok(());

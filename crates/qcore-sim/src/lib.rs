@@ -2,6 +2,7 @@
 
 pub mod auto;
 mod blocking;
+mod branch;
 pub mod density;
 mod fusion;
 pub mod gates;
@@ -239,6 +240,38 @@ impl StateVectorBackend {
     }
 }
 
+impl StateVectorBackend {
+    /// Shots of a circuit without gate errors through an outcome tree of at most
+    /// `budget` bytes; the same bits as [`Backend::run_shot`] per shot.
+    pub(crate) fn run_tree(
+        &self,
+        circuit: &Circuit,
+        shots: usize,
+        rng: &mut dyn RandomSource,
+        record: &mut dyn FnMut(&[bool]),
+        budget: usize,
+    ) -> Result<(), SimError> {
+        if shots == 0 {
+            return Ok(());
+        }
+        if circuit.num_qubits() > self.max_qubits {
+            return Err(SimError::TooManyQubits {
+                requested: circuit.num_qubits(),
+                max: self.max_qubits,
+            });
+        }
+        statevector::check_bound(circuit)?;
+        let measured = noise::measured_clbits(circuit);
+        let fresh = || statevector::Walker::new(circuit, self.options);
+        let mut finish = |clbits: &mut [bool], rng: &mut dyn RandomSource| {
+            if let Some(noise) = &self.noise {
+                noise.misread(clbits, &measured, rng);
+            }
+        };
+        branch::run_tree(&fresh, shots, budget, rng, &mut finish, record)
+    }
+}
+
 impl Default for StateVectorBackend {
     /// 24 qubits: 256 MiB of amplitudes, a safe default for a desktop.
     fn default() -> Self {
@@ -282,8 +315,10 @@ impl Backend for StateVectorBackend {
 
     /// When every measurement is terminal and no gate has an error channel, simulates
     /// the unitary part once and draws one basis state per shot from it (one `rng` draw
-    /// per shot, then the readout errors); otherwise runs the circuit shot by shot.
-    /// Both are exact samples of the same distribution.
+    /// per shot, then the readout errors); both are exact samples of the same
+    /// distribution. Other circuits without gate errors share work across shots in an
+    /// outcome tree, with the same bits per seed as running each shot on its own
+    /// (see `branch.rs`). Circuits with gate errors run shot by shot.
     fn run_shots(
         &self,
         circuit: &Circuit,
@@ -291,16 +326,14 @@ impl Backend for StateVectorBackend {
         rng: &mut dyn RandomSource,
         record: &mut dyn FnMut(&[bool]),
     ) -> Result<(), SimError> {
-        let sampled = if self.gate_noise() {
-            None
-        } else {
-            terminal_measurements(circuit)
-        };
-        let Some(measurements) = sampled else {
+        if self.gate_noise() {
             for _ in 0..shots {
                 record(&self.run_shot(circuit, rng)?);
             }
             return Ok(());
+        }
+        let Some(measurements) = terminal_measurements(circuit) else {
+            return self.run_tree(circuit, shots, rng, record, branch::TREE_BUDGET_BYTES);
         };
         if shots == 0 {
             return Ok(());

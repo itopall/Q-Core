@@ -11,6 +11,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 that worked in 0.3.0; only models with errors on `delay` or delay relaxation are new.
 A model with delay relaxation counts as a Kraus model on every circuit, so it takes
 the shot-by-shot path (and the stabilizer rejects it) even for circuits without delays.
+The shot sharing for mid-circuit measurement and reset gives the same bits as the
+shot-by-shot path, shot by shot.
 
 ### Added
 
@@ -35,6 +37,18 @@ the shot-by-shot path (and the stabilizer rejects it) even for circuits without 
   `fixtures/aer/delay_noise.json` checks all of it against Aer.
   ([#98](https://github.com/itopall/Q-Core/issues/98),
   [#101](https://github.com/itopall/Q-Core/pull/101))
+
+### Changed
+
+- **Faster many-shot runs of circuits with mid-circuit measurement or reset.**
+  `run_shots` keeps an outcome tree across shots: the work up to each
+  measurement is simulated once per outcome path instead of once per shot, within
+  a 1 GiB budget per call. It covers the state-vector and stabilizer backends
+  without gate errors (readout errors are fine) and the density-matrix backend with
+  any noise model. Measured 4.8–1250× on the state vector, 45–155× on the stabilizer
+  and 2.6–23× on the density matrix (`docs/benchmarks/branch-sharing.md`).
+  Gate-error trajectories on the state vector and stabilizer, and MPS, still run
+  shot by shot. ([#100](https://github.com/itopall/Q-Core/issues/100))
 
 ## [0.3.0] — 2026-12-03
 
