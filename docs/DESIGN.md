@@ -307,6 +307,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
 | M8 | DensityMatrix backend: exact mixed states, every `NoiseModel` channel applied as a channel (no trajectories), up to 14 qubits | Noisy probabilities and Pauli expectations match Aer's `density_matrix` method within 1e-10 on the M5 noise circuits; noiseless runs equal \|ψ⟩⟨ψ\| from the state vector within 1e-12; ρ stays Hermitian with trace 1; counts per seed are reproducible; available from `run`, `Session` and Python | Done — design #74, implementation #78 (milestone defined in #57) |
+| M9 | Noise-model parity with Qiskit Aer: errors on the same gate compose in the order added, errors on `measure` and `reset`, per-qubit readout errors, gate errors on multi-controlled phases on three or more qubits | A `NoiseModel` built with the same calls as an Aer `NoiseModel` matches Aer's `density_matrix` method within 1e-10 on the density-matrix backend and within 5σ on the trajectory backends, with no precedence emulation in the fixture generator; counts per seed change only for the models the design names | Planned — design first (#84, `docs/noise-parity.md`) |
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); `CHANGELOG.md`
 lists them.
@@ -353,6 +354,17 @@ M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
   backend, its memory is 4^n, and including it would change the counts `auto`
   gives per seed.
 
+M9 design (#84, `docs/noise-parity.md`), proposed, not implemented: errors on the
+same gate compose as in Aer (a qubit-specific chain replaces the all-qubit chain;
+adjacent Pauli channels fold into one, so Pauli-only models keep one draw per
+gate); rules may name `measure` (before) and `reset` (after); readout errors may
+be set per qubit (correlated readout stays out: Aer 0.17.2 never applies it to
+one-qubit measurements); `mcp` on three or more qubits is named `mcphase` and
+takes Pauli channels of any size; ideal rules are ignored. Counts per seed
+change only for models where an op matched several errors, Python models that
+call an `add_*` twice without `gates`, and models with ideal rules. Open points
+for the owner are listed at the end of the record.
+
 Known follow-ups:
 
 - Density matrix: the 16×16 two-qubit error kernel is scalar and dominates noisy
@@ -379,7 +391,7 @@ vector only; circuits with mid-circuit measurement or reset still re-simulate
 every shot (branch sharing would be the next step); two errors on the same gate are
 not composed (Aer composes them; Q-Core keeps the most specific, last added one),
 multi-controlled phases on three or more qubits take no gate error, and readout
-errors are the same on every qubit; the shot-based estimator gives every group the
+errors are the same on every qubit (all three are M9, #84); the shot-based estimator gives every group the
 same shot count and groups greedily (no shot allocation by variance, no grouping of
 general commuting terms); the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
