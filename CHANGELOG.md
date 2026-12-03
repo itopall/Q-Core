@@ -7,6 +7,14 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- **OpenQASM `u1`, `u2` and `u3`.** The parser takes them with Qiskit's definitions
+  (`u3 = U`, `u2(φ, λ) = U(π/2, φ, λ)`, `u1 = p`, no extra global phase), also under
+  `ctrl @`, `negctrl @`, `inv @`, `pow(k) @` and inside `gate` definitions; their
+  controlled forms match Qiskit's `cu1`/`cu2`/`ccu3` against Aer. No IR change.
+  ([#97](https://github.com/itopall/Q-Core/issues/97))
+
 ## [0.3.0] — 2026-12-03
 
 Brings the noise model to parity with Qiskit Aer (M9), parses controlled forms of

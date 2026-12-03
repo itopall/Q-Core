@@ -199,12 +199,13 @@ fn affine_expressions_and_modifiers_match_aer() {
             "inv" => "inv @ ",
             "pow" => "pow(3) @ ",
             "negctrl" => "negctrl @ ",
+            "u" => "ctrl @ u3",
             _ => " + ",
         };
         assert!(qasm.contains(needle), "{name}: no `{needle}`");
         checked += 1;
     }
-    assert_eq!(checked, 6);
+    assert_eq!(checked, 7);
 }
 
 /// Controlled standard gates and the `gate mcphase…`, `mcx` and controlled-gate
@@ -253,5 +254,5 @@ fn qiskit_controlled_gates_and_mcphase_definitions_match_aer() {
         assert_eq!(parse(&text).unwrap(), circuit, "{name}\n{text}");
         checked += 1;
     }
-    assert_eq!(checked, 6);
+    assert_eq!(checked, 7);
 }

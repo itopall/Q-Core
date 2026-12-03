@@ -67,7 +67,7 @@ import qiskit
 import qiskit_aer
 from qiskit import QuantumCircuit, qasm3, transpile
 from qiskit.circuit import Parameter
-from qiskit.circuit.library import HGate, MCPhaseGate, PhaseGate, RYGate, XGate, ZGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
+from qiskit.circuit.library import HGate, MCPhaseGate, PhaseGate, RYGate, U1Gate, U2Gate, U3Gate, XGate, ZGate, QFTGate, efficient_su2, grover_operator, qaoa_ansatz
 from qiskit.circuit.random import random_circuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from qiskit.transpiler import Target
@@ -616,7 +616,26 @@ def modifier_cases():
         qc.rx(0.2, 1)
         return qc
 
+    def u_gates_circuit(marked):
+        qc = QuantumCircuit(3)
+        _prep(qc)
+        u1, u2, u3 = U1Gate(0.3), U2Gate(0.4, 0.5), U3Gate(0.9, -0.2, 0.5)
+        qc.append(u1 if marked else u1.inverse(), [0])
+        qc.append(u2 if marked else u2.power(3), [1])
+        qc.append(u3 if marked else u3.control(1), [1, 0] if not marked else [2])
+        qc.append(U1Gate(1.1) if marked else U1Gate(1.1).control(1, ctrl_state=0), [2] if marked else [0, 2])
+        qc.append(U2Gate(-0.6, 1.2) if marked else U2Gate(-0.6, 1.2).inverse().control(2), [1] if marked else [0, 2, 1])
+        qc.rx(0.2, 1)
+        return qc
+
     return [
+        _modifier_case(
+            "u_gates_n3", u_gates_circuit,
+            {"u1(0.3) q[0];": "inv @ u1(0.3) q[0];",
+             "u2(0.4, 0.5) q[1];": "pow(3) @ u2(0.4, 0.5) q[1];",
+             "u3(0.9, -0.2, 0.5) q[2];": "ctrl @ u3(0.9, -0.2, 0.5) q[1], q[0];",
+             "u1(1.1) q[2];": "negctrl @ u1(1.1) q[0], q[2];",
+             "u2(-0.6, 1.2) q[1];": "inv @ ctrl(2) @ u2(-0.6, 1.2) q[0], q[2], q[1];"}),
         _modifier_case(
             "inv_custom_gate_n3", inv_circuit,
             {"blk q[0], q[1], q[2];": "inv @ blk q[0], q[1], q[2];",
@@ -711,6 +730,24 @@ def controlled_std_n4():
     return qc
 
 
+def controlled_u_gates_n3():
+    """`u1`, `u2` and `u3` as Qiskit writes them (bare calls) and their controlled forms,
+    which Qiskit writes as `cu1`, `cu2`, `ccu3` gate definitions."""
+    qc = QuantumCircuit(3)
+    qc.ry(0.4, 0)
+    qc.h(1)
+    qc.ry(-0.9, 2)
+    qc.rz(0.7, 0)
+    qc.append(U1Gate(0.3), [0])
+    qc.append(U2Gate(0.4, 0.5), [1])
+    qc.append(U3Gate(0.6, 0.7, 0.8), [2])
+    qc.append(U1Gate(1.3).control(1), [0, 1])
+    qc.append(U2Gate(-0.6, 1.1).control(1), [2, 0])
+    qc.append(U3Gate(0.9, -0.2, 0.5).control(2), [0, 1, 2])
+    qc.append(U3Gate(-1.2, 0.35, 2.1).control(1), [1, 0])
+    return qc
+
+
 def controlled_params_n3():
     theta, phi = Parameter("theta"), Parameter("phi")
     qc = QuantumCircuit(3)
@@ -746,6 +783,7 @@ def m3_controlled_cases():
         ("mcphase_params_n4", mcphase_params_n4(), [0.83, -0.29], "gate mcphase"),
         ("controlled_std_n4", controlled_std_n4(), None, "cswap "),
         ("controlled_params_n3", controlled_params_n3(), [-1.21, 0.37], "cu("),
+        ("controlled_u_gates_n3", controlled_u_gates_n3(), None, "u3("),
         ("grover_n4_m3_12_k2_mcphase", grover_mcphase_raw(grover(4, [3, 12], 2)), None, "gate mcphase"),
         ("grover_n5_m1_7_30_k1_mcphase", grover_mcphase_raw(grover(5, [1, 7, 30], 1)), None, "gate mcphase"),
     ]

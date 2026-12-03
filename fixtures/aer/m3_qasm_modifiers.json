@@ -95,6 +95,46 @@
    ]
   },
   {
+   "name": "u_gates_n3",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nry(0.4) q[0];\nh q[1];\nry(-0.9) q[2];\nrx(0.35) q[1];\ninv @ u1(0.3) q[0];\npow(3) @ u2(0.4, 0.5) q[1];\nctrl @ u3(0.9, -0.2, 0.5) q[1], q[0];\nnegctrl @ u1(1.1) q[0], q[2];\ninv @ ctrl(2) @ u2(-0.6, 1.2) q[0], q[2], q[1];\nrx(0.2) q[1];\n",
+   "compare": "global_phase",
+   "amplitudes": [
+    [
+     -0.20992690152245547,
+     -0.7884613149609504
+    ],
+    [
+     -0.09675673193736428,
+     -0.13022693569423074
+    ],
+    [
+     -0.24888838295892446,
+     -0.14868146498805232
+    ],
+    [
+     -0.1556548125128811,
+     -0.10229119779204872
+    ],
+    [
+     -0.29343687106067035,
+     0.2631352593069095
+    ],
+    [
+     0.049007117911708795,
+     0.10734223915677672
+    ],
+    [
+     -0.009473294683110527,
+     0.13972488274583345
+    ],
+    [
+     0.015432121826052195,
+     0.0086407990677847
+    ]
+   ]
+  },
+  {
    "name": "inv_custom_gate_n3",
    "num_qubits": 3,
    "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ngate blk _gate_q_0, _gate_q_1, _gate_q_2 {\n  h _gate_q_0;\n  t _gate_q_0;\n  cx _gate_q_0, _gate_q_1;\n  rx(0.7) _gate_q_1;\n  cp(1.1) _gate_q_2, _gate_q_0;\n  s _gate_q_2;\n  swap _gate_q_1, _gate_q_2;\n  ry(-0.4) _gate_q_0;\n  rz(2.3) _gate_q_2;\n  cz _gate_q_1, _gate_q_0;\n}\nqubit[3] q;\nry(0.4) q[0];\nh q[1];\nry(-0.9) q[2];\nrx(0.35) q[1];\ninv @ blk q[0], q[1], q[2];\ninv @ blk q[2], q[0], q[1];\nrx(0.2) q[1];\n",
@@ -177,7 +217,7 @@
   {
    "name": "inv_affine_gate_argument_n3",
    "num_qubits": 3,
-   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] theta;\ngate _blk_249(theta) _gate_q_0, _gate_q_1, _gate_q_2 {\n  h _gate_q_0;\n  t _gate_q_0;\n  cx _gate_q_0, _gate_q_1;\n  rx(-1 + 2*theta) _gate_q_1;\n  cp(1.1) _gate_q_2, _gate_q_0;\n  s _gate_q_2;\n  swap _gate_q_1, _gate_q_2;\n  ry(-0.4) _gate_q_0;\n  rz(-0.7 + 2*theta) _gate_q_2;\n  cz _gate_q_1, _gate_q_0;\n}\nqubit[3] q;\nry(0.4) q[0];\nh q[1];\nry(-0.9) q[2];\nrx(0.35) q[1];\ninv @ _blk_249(theta) q[1], q[2], q[0];\nry(0.3) q[0];\n",
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] theta;\ngate _blk_264(theta) _gate_q_0, _gate_q_1, _gate_q_2 {\n  h _gate_q_0;\n  t _gate_q_0;\n  cx _gate_q_0, _gate_q_1;\n  rx(-1 + 2*theta) _gate_q_1;\n  cp(1.1) _gate_q_2, _gate_q_0;\n  s _gate_q_2;\n  swap _gate_q_1, _gate_q_2;\n  ry(-0.4) _gate_q_0;\n  rz(-0.7 + 2*theta) _gate_q_2;\n  cz _gate_q_1, _gate_q_0;\n}\nqubit[3] q;\nry(0.4) q[0];\nh q[1];\nry(-0.9) q[2];\nrx(0.35) q[1];\ninv @ _blk_264(theta) q[1], q[2], q[0];\nry(0.3) q[0];\n",
    "compare": "global_phase",
    "params": [
     0.62
