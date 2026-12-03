@@ -227,9 +227,11 @@ First consumer: **algorithms**, because their results are mathematically checkab
       and qubits, the constants and the gates defined before it (no recursion). Its
       statements are checked when it is called; an invalid op it produces is
       reported at the outermost call.
-    - The gates are those of `stdgates.inc` except `u1`, `u2`, `u3` (whose
-      `gphase` differs between the spec and Qiskit's importer), plus the built-in
-      `U`. Controlled gates lower to existing ops with no `qcore-ir` change (#91):
+    - The gates are those of `stdgates.inc`, plus the built-in `U`. `u1`, `u2` and
+      `u3` follow Qiskit's definitions, not the spec's (whose `u2`/`u3` add a
+      `gphase` that Qiskit's own gates, and its importer, do not have): `u3 = U`,
+      `u2(φ, λ) = U(π/2, φ, λ)`, `u1 = p`, so a controlled `u1`/`u2`/`u3` equals
+      Qiskit's `CU1Gate`/`cu2`/`CU3Gate` (checked against Aer, #97). Controlled gates lower to existing ops with no `qcore-ir` change (#91):
       writing a one-qubit gate as `U = V·diag(e^{ia}, e^{ib})·V†`, `ctrl(n) @ U` applies
       `V†` to the target, `Mcp(controls, a)`, `Mcp(controls + target, b)`, then `V` (`Rz`
       gives `a = -θ/2, b = θ/2`; `Rx`, `Ry`, `x`, `y`, `h`, `sx` conjugate it or a
@@ -458,8 +460,9 @@ module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name
 and signature), but its docstrings live in two places (`src/lib.rs` and the stub)
 and are not compared; the QASM
-subset takes only affine parameter expressions (#73) and `pow(k) @` only for a
-constant integer k, has no `u1`/`u2`/`u3`, and lowers controlled gates to phases and
+subset takes only affine parameter expressions (#73), `pow(k) @` only for a
+constant integer k and `delay` only with a literal duration (no `duration` or
+`stretch` values, #98), and lowers controlled gates to phases and
 one-qubit gates, so `to_qasm3` and noise models see the lowered ops (#91); Qiskit
 2.6 mis-exports an `mcphase` whose angle is a parameter expression (decision 10); fusion stops at two-qubit blocks on purpose — a cost model showed
 three-qubit blocks trade 20–35 % fewer passes for 30–120 % more arithmetic, a gain

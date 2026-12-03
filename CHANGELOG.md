@@ -7,8 +7,18 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+**Reproducibility.** Counts per seed are unchanged for every circuit and noise model
+that worked in 0.3.0; only models with errors on `delay` or delay relaxation are new.
+A model with delay relaxation counts as a Kraus model on every circuit, so it takes
+the shot-by-shot path (and the stabilizer rejects it) even for circuits without delays.
+
 ### Added
 
+- **OpenQASM `u1`, `u2` and `u3`.** The parser takes them with Qiskit's definitions
+  (`u3 = U`, `u2(φ, λ) = U(π/2, φ, λ)`, `u1 = p`, no extra global phase), also under
+  `ctrl @`, `negctrl @`, `inv @`, `pow(k) @` and inside `gate` definitions; their
+  controlled forms match Qiskit's `cu1`/`cu2`/`ccu3` against Aer. No IR change.
+  ([#97](https://github.com/itopall/Q-Core/issues/97))
 - **`delay` and idle noise.** A new IR op `Op::Delay { qubit, duration }`
   (`Circuit::delay`, Python `Circuit.delay(duration, q, unit="dt")`), with durations
   in `dt`, `ns`, `us`, `ms` or `s` (an integer for `dt`, as Qiskit). Without errors a
@@ -23,12 +33,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   qubits without operands; `duration` and `stretch` values stay unsupported) and
   `to_qasm3` writes it back. Like Aer, Q-Core inserts no idle errors by itself.
   `fixtures/aer/delay_noise.json` checks all of it against Aer.
-  ([#98](https://github.com/itopall/Q-Core/issues/98))
-
-**Reproducibility.** Counts per seed are unchanged for every circuit and noise model
-that worked in 0.3.0; only models with errors on `delay` or delay relaxation are new.
-A model with delay relaxation counts as a Kraus model on every circuit, so it takes
-the shot-by-shot path (and the stabilizer rejects it) even for circuits without delays.
+  ([#98](https://github.com/itopall/Q-Core/issues/98),
+  [#101](https://github.com/itopall/Q-Core/pull/101))
 
 ## [0.3.0] — 2026-12-03
 

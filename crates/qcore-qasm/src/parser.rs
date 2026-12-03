@@ -10,8 +10,9 @@ use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 fn gate_arity(name: &str) -> Option<(usize, usize)> {
     Some(match name {
         "id" | "x" | "y" | "z" | "h" | "s" | "sdg" | "t" | "tdg" | "sx" => (0, 1),
-        "rx" | "ry" | "rz" | "p" | "phase" => (1, 1),
-        "U" => (3, 1),
+        "rx" | "ry" | "rz" | "p" | "phase" | "u1" => (1, 1),
+        "u2" => (2, 1),
+        "U" | "u3" => (3, 1),
         "cx" | "CX" | "cy" | "cz" | "ch" | "swap" => (0, 2),
         "cp" | "cphase" | "crx" | "cry" | "crz" => (1, 2),
         "cu" => (4, 2),
@@ -182,9 +183,16 @@ fn base_ops(name: &str, params: &[Val], q: &[usize]) -> Vec<Op> {
         "rx" => rotation(Gate::Rx, &params[0]),
         "ry" => rotation(Gate::Ry, &params[0]),
         "rz" => rotation(Gate::Rz, &params[0]),
-        "p" | "phase" => rotation(Gate::Phase, &params[0]),
+        "p" | "phase" | "u1" => rotation(Gate::Phase, &params[0]),
+        // Qiskit's `u2(φ, λ) = U(π/2, φ, λ)`; its `u3` is `U`. (The spec's `u2`/`u3` in
+        // `stdgates.inc` add a `gphase`, which Qiskit's own definitions do not.)
+        "u2" => base_ops(
+            "U",
+            &[Val::num(FRAC_PI_2), params[0].clone(), params[1].clone()],
+            q,
+        ),
         // U(θ, φ, λ) = P(φ)·Ry(θ)·P(λ) exactly; zero phases are left out.
-        "U" => {
+        "U" | "u3" => {
             let mut ops = Vec::new();
             if !params[2].is_zero() {
                 ops.extend(rotation(Gate::Phase, &params[2]));
@@ -913,7 +921,7 @@ impl Parser {
                 self.expect_sym(";")?;
                 self.push_measures(&t, q, c)
             }
-            _ => self.err(&t, format!("unknown gate or statement `{word}` (supported gates: the standard gates of stdgates.inc except u1/u2/u3, `U`, and gates defined with `gate`)")),
+            _ => self.err(&t, format!("unknown gate or statement `{word}` (supported gates: the standard gates of stdgates.inc, `U`, and gates defined with `gate`)")),
         }
     }
 

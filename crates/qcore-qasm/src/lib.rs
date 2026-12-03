@@ -3,7 +3,7 @@
 //! The subset is what `qiskit.qasm3.dumps` emits for Q-Core's gate set:
 //! `OPENQASM 3[.x];`, `include "stdgates.inc";`, `qubit`/`bit` and `qreg`/`creg`
 //! declarations (laid out in declaration order) or physical qubits `$k`, the gates
-//! of `stdgates.inc` except `u1`/`u2`/`u3` (`id x y z h s sdg t tdg sx rx ry rz p cx
+//! of `stdgates.inc` (`id x y z h s sdg t tdg sx rx ry rz p u1 u2 u3 cx
 //! cy cz ch cp crx cry crz cu ccx swap cswap`, plus `phase`, `cphase`, `CX`) and the
 //! built-in `U`, both `measure` forms, `reset`, `barrier`, and register broadcast.
 //! Angles are expressions over numbers, `pi`, `tau`, `euler`, `+ - * /` and
@@ -27,7 +27,7 @@
 //!   `to_qasm3` writes it back as Qiskit does (`delay[100.0ns] q[0];`, `delay[20dt]`).
 //!
 //! Everything else (control flow, classical types and `duration`/`stretch` values,
-//! `u1`/`u2`/`u3`, non-integer powers)
+//! non-integer powers)
 //! is rejected with a line and column.
 
 mod export;
@@ -235,7 +235,7 @@ c[2] = measure b[0];
                 2,
                 "only stdgates.inc",
             ),
-            ("qubit[1] q;\nu2(0, pi) q[0];", 2, "unknown gate"),
+            ("qubit[1] q;\nu4(0, pi) q[0];", 2, "unknown gate"),
             (
                 "qubit[1] q;\nrz(theta) q[0];",
                 2,
@@ -644,10 +644,10 @@ c[2] = measure b[0];
 
         let cases = [
             (
-                "qubit[2] q;\nctrl @ u3(0, 0, 0) q[0], q[1];",
+                "qubit[2] q;\nctrl @ u4(0, 0, 0) q[0], q[1];",
                 2,
                 8,
-                "unknown gate `u3`",
+                "unknown gate `u4`",
             ),
             (
                 "qubit[3] q;\nctrl @ id q[0], q[0];",

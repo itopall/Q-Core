@@ -6,7 +6,7 @@
 use num_complex::Complex64;
 use qcore_qasm::{parse, to_qasm3};
 use qcore_sim::{DensityMatrix, MpsState, SeededRng, StabilizerState, StateVector};
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 
 const TOLERANCE: f64 = 1e-12;
 
@@ -44,7 +44,10 @@ fn matrix(name: &str, p: &[f64]) -> Mat2 {
             [[c(cs, 0.0), c(-sn, 0.0)], [c(sn, 0.0), c(cs, 0.0)]]
         }
         "rz" => [[e(-p[0] / 2.0), o], [o, e(p[0] / 2.0)]],
-        "p" => [[l, o], [o, e(p[0])]],
+        "p" | "u1" => [[l, o], [o, e(p[0])]],
+        // Qiskit's `u2(φ, λ) = U(π/2, φ, λ)` and `u3 = U`, with no extra global phase.
+        "u2" => matrix("U", &[FRAC_PI_2, p[0], p[1]]),
+        "u3" => matrix("U", p),
         "U" => {
             let (cs, sn) = ((p[0] / 2.0).cos(), (p[0] / 2.0).sin());
             [
@@ -153,6 +156,9 @@ const ONE_QUBIT: &[(&str, &[f64])] = &[
     ("rz", &[0.47]),
     ("p", &[0.91]),
     ("U", &[0.37, -0.82, 1.74]),
+    ("u1", &[-0.58]),
+    ("u2", &[0.66, -1.35]),
+    ("u3", &[-1.12, 0.29, 2.04]),
 ];
 
 fn call(name: &str, p: &[f64]) -> String {
@@ -301,6 +307,33 @@ fn inverse_power_parameters_and_defined_gates_under_ctrl() {
         &[(3, true)],
         &[0],
         one("U", &[-0.37, -1.74, 0.82]),
+    );
+    // The Qiskit `u` family under modifiers: the inverse of u1/u2/u3 is the matrix
+    // inverse, and powers repeat the matrix.
+    check(
+        "inv @ ctrl @ u3(0.37, -0.82, 1.74) q[3], q[0];",
+        &[(3, true)],
+        &[0],
+        one("U", &[-0.37, -1.74, 0.82]),
+    );
+    check(
+        "inv @ negctrl @ u2(0.4, 0.9) q[1], q[2];",
+        &[(1, false)],
+        &[2],
+        one("U", &[-FRAC_PI_2, -0.9, -0.4]),
+    );
+    check(
+        "pow(3) @ ctrl @ u1(0.2) q[0], q[1];",
+        &[(0, true)],
+        &[1],
+        one("p", &[0.6]),
+    );
+    check_steps(
+        "gate g(a) t { u3(a, 0.1, 0.2) t; u1(a) t; }\nctrl @ g(0.5) q[2], q[3];",
+        &[
+            (&[(2, true)], &[3], one("u3", &[0.5, 0.1, 0.2])),
+            (&[(2, true)], &[3], one("u1", &[0.5])),
+        ],
     );
     // A defined gate under ctrl: every op of its body gets the controls.
     check_steps(
