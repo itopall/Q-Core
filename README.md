@@ -19,7 +19,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
 | `tools/` | Aer fixture generator, Q-Core vs Aer benchmark |
 
-The current release is **v0.1.0** (milestones M0–M7); see
+The current release is **v0.2.0** (milestones M0–M8); see
 [CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
 from source as below, or install a prebuilt Python wheel (see
 [Python bindings](#python-bindings)).
@@ -57,11 +57,12 @@ Python. To regenerate it:
 ## Python bindings
 
 The Python distribution is named `qcore-sim` (the PyPI name `qcore` belongs to an
-unrelated project); the module is imported as `qcore`. Prebuilt wheels for
-CPython on x86_64 Linux (glibc 2.35 or newer) install without Rust:
+unrelated project); the module is imported as `qcore`. Each GitHub release from
+v0.2.0 on carries prebuilt wheels for CPython 3.9–3.14 on x86_64 Linux (glibc 2.28
+or newer), which install without Rust, and the sdist:
 
 ```bash
-pip install qcore_sim-<version>-cp312-cp312-manylinux_2_35_x86_64.whl
+pip install qcore_sim-<version>-cp312-cp312-manylinux_2_28_x86_64.whl
 ```
 
 To build from source:
