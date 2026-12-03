@@ -264,9 +264,9 @@ mod tests {
         Backend, DensityMatrixBackend, RandomSource, SeededRng, SimOptions, StabilizerBackend,
         StateVectorBackend,
     };
-    use qcore_ir::Circuit;
+    use qcore_ir::{Circuit, TimeUnit};
 
-    /// A random circuit on 2–5 qubits with measurements and resets anywhere.
+    /// A random circuit on 2–5 qubits with measurements, resets and delays anywhere.
     fn random_circuit(seed: u64, clifford: bool) -> Circuit {
         let mut rng = SeededRng::new(seed);
         let mut pick = |k: usize| (rng.next_f64() * k as f64) as usize;
@@ -276,7 +276,8 @@ mod tests {
             let q = pick(n);
             let other = (q + 1 + pick(n - 1)) % n;
             let angle = 0.1 + pick(30) as f64 * 0.1;
-            match pick(if clifford { 7 } else { 9 }) {
+            let k = pick(if clifford { 8 } else { 10 });
+            match if clifford && k == 7 { 9 } else { k } {
                 0 => c.h(q),
                 1 => c.s(q),
                 2 => c.cx(q, other),
@@ -285,7 +286,8 @@ mod tests {
                 5 => c.reset(q),
                 6 => c.x(q),
                 7 => c.ry(angle, q),
-                _ => c.rx(angle, q),
+                8 => c.rx(angle, q),
+                _ => c.delay(angle, TimeUnit::Us, q),
             }
             .unwrap();
         }
@@ -380,11 +382,17 @@ mod tests {
             .with_two_qubit_error(PauliChannel::depolarizing(2, 0.05).unwrap())
             .unwrap()
             .with_readout_error(ReadoutError::new(0.05, 0.1).unwrap());
+        // Idle noise: a Pauli error on every delay, then relaxation over its duration.
+        let idle = NoiseModel::new()
+            .with_gate_error(PauliChannel::bit_flip(0.05).unwrap(), &["delay"], None)
+            .unwrap()
+            .with_delay_relaxation(20e-6, 30e-6, 0.0, None)
+            .unwrap();
         for seed in 0..16 {
             let c = random_circuit(seed, false);
             let state = 16 << (2 * c.num_qubits());
             for options in [SimOptions::default(), SimOptions::PLAIN] {
-                for noise in [None, Some(noisy.clone())] {
+                for noise in [None, Some(noisy.clone()), Some(idle.clone())] {
                     let mut b = DensityMatrixBackend::default().with_options(options);
                     if let Some(m) = noise.clone() {
                         b = b.with_noise(m);

@@ -2,10 +2,14 @@
 //! work before each measurement across shots (an outcome tree), and must give the
 //! same bits per seed, shot by shot, as the per-shot path of v0.3.0.
 //!
+//! `delay` (#98) is the identity on the shared path; idle noise on the density matrix
+//! goes through the tree (unit tests in `branch.rs`), and on the other backends it
+//! keeps the per-shot path.
+//!
 //! The digests below were computed with v0.3.0 (`f797a5d`), before the tree existed:
 //! each is a hash of every shot's bits, in shot order.
 
-use qcore_ir::Circuit;
+use qcore_ir::{Circuit, TimeUnit};
 use qcore_sim::{
     Backend, DensityMatrixBackend, KrausChannel, NoiseModel, PauliChannel, RandomSource,
     ReadoutError, SeededRng, SimOptions, StabilizerBackend, StateVectorBackend,
@@ -307,5 +311,99 @@ fn bits_per_seed_match_v0_3_0() {
     for ((name, d), (pinned_name, pinned)) in actual.iter().zip(PINNED) {
         assert_eq!(name, pinned_name, "pinned digests:\n{listing}");
         assert_eq!(d, pinned, "{name} changed; digests now:\n{listing}");
+    }
+}
+
+/// One `run_shot` per shot: the per-shot path.
+fn per_shot(backend: &dyn Backend, c: &Circuit, shots: usize, seed: u64) -> Vec<Vec<bool>> {
+    let mut rng = SeededRng::new(seed);
+    (0..shots)
+        .map(|_| backend.run_shot(c, &mut rng).unwrap())
+        .collect()
+}
+
+fn run_shots(backend: &dyn Backend, c: &Circuit, shots: usize, seed: u64) -> Vec<Vec<bool>> {
+    let mut out = Vec::new();
+    backend
+        .run_shots(c, shots, &mut SeededRng::new(seed), &mut |b| {
+            out.push(b.to_vec())
+        })
+        .unwrap();
+    out
+}
+
+/// `c` with a delay before every op on each of its qubits.
+fn with_delays(c: &Circuit) -> Circuit {
+    let mut out = Circuit::new(c.num_qubits(), c.num_clbits());
+    for (i, op) in c.ops().iter().enumerate() {
+        for q in op.qubits() {
+            out.delay(0.5 + (i % 4) as f64, TimeUnit::Us, q).unwrap();
+        }
+        out.push(op.clone()).unwrap();
+    }
+    out
+}
+
+/// A delay is the identity on the shared path, and idle noise (errors on `delay`,
+/// relaxation over its duration) gives the same bits per seed as the per-shot path.
+#[test]
+fn delays_with_mid_circuit_measurement_match_the_per_shot_path() {
+    let idle_pauli = || {
+        NoiseModel::new()
+            .with_gate_error(PauliChannel::bit_flip(0.05).unwrap(), &["delay"], None)
+            .unwrap()
+    };
+    let idle = idle_pauli()
+        .with_delay_relaxation(20e-6, 30e-6, 0.0, None)
+        .unwrap();
+    for (name, c) in [
+        ("teleport5", teleport(5)),
+        ("meas_reset4x6", meas_reset(4, 6)),
+        ("syndrome3x3", syndrome(3, 3)),
+    ] {
+        let delayed = with_delays(&c);
+        for options in [SimOptions::default(), SimOptions::PLAIN] {
+            let sv = StateVectorBackend::default().with_options(options);
+            // Without errors a delay changes nothing, bit for bit.
+            assert_eq!(
+                run_shots(&sv, &delayed, SHOTS, 3),
+                run_shots(&sv, &c, SHOTS, 3),
+                "sv/{name}"
+            );
+            let dm = DensityMatrixBackend::default().with_options(options);
+            assert_eq!(
+                run_shots(&dm, &delayed, SHOTS, 3),
+                run_shots(&dm, &c, SHOTS, 3),
+                "dm/{name}"
+            );
+            for model in [readout(), idle.clone()] {
+                let noisy = sv.clone().with_noise(model);
+                assert_eq!(
+                    run_shots(&noisy, &delayed, SHOTS, 3),
+                    per_shot(&noisy, &delayed, SHOTS, 3),
+                    "sv/{name} with noise"
+                );
+            }
+        }
+    }
+    for (name, c) in [
+        ("syndrome4x3", syndrome(4, 3)),
+        ("clifford_mid6", clifford_mid(6)),
+    ] {
+        let delayed = with_delays(&c);
+        let st = StabilizerBackend::default();
+        assert_eq!(
+            run_shots(&st, &delayed, SHOTS, 3),
+            run_shots(&st, &c, SHOTS, 3),
+            "stab/{name}"
+        );
+        for model in [readout(), idle_pauli()] {
+            let noisy = st.clone().with_noise(model);
+            assert_eq!(
+                run_shots(&noisy, &delayed, SHOTS, 3),
+                per_shot(&noisy, &delayed, SHOTS, 3),
+                "stab/{name} with noise"
+            );
+        }
     }
 }

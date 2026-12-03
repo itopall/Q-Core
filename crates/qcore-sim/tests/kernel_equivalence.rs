@@ -56,7 +56,9 @@ fn reference(circuit: &Circuit) -> Vec<Complex64> {
                     }
                 }
             }
-            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => unreachable!(),
+            Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => {
+                unreachable!()
+            }
         }
     }
     a

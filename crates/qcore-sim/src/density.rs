@@ -563,10 +563,13 @@ fn sample_from(probs: &[f64], shots: usize, rng: &mut dyn RandomSource) -> Vec<u
 }
 
 /// The `(qubit, clbit)` pairs of `circuit`'s measurements, in order, if they are all
-/// terminal: no op touches a measured qubit afterwards (measuring it again is fine).
-/// Unlike the state vector's rule, resets elsewhere are allowed: here they are
-/// channels, not measurements.
-fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
+/// terminal: no op touches a measured qubit afterwards (measuring it again is fine;
+/// a delay without errors under `noise` is the identity). Unlike the state vector's
+/// rule, resets elsewhere are allowed: here they are channels, not measurements.
+fn terminal_measurements(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+) -> Result<Option<Vec<(Qubit, usize)>>, SimError> {
     let mut measured = vec![false; circuit.num_qubits()];
     let mut out = Vec::new();
     for op in circuit.ops() {
@@ -575,14 +578,15 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
                 measured[qubit] = true;
                 out.push((qubit, clbit));
             }
+            Op::Delay { .. } if noise.map_or(Ok(None), |m| m.kraus_for(op))?.is_none() => {}
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 /// A position in a circuit's ops plus the fused work pending there, stopped at each
@@ -620,7 +624,14 @@ impl<'c> Cursor<'c> {
         self.worked = false;
         while let Some(op) = self.ops.get(self.next) {
             self.next += 1;
-            let error = self.noise.and_then(|m| m.kraus_for(op));
+            let error = match self.noise {
+                Some(m) => m.kraus_for(op)?,
+                None => None,
+            };
+            if error.is_none() && matches!(op, Op::Delay { .. }) {
+                // The identity: no flush, no pass, so the run is bitwise as without it.
+                continue;
+            }
             let plain = error.is_none() && !matches!(op, Op::Measure { .. } | Op::Reset { .. });
             if let Some(f) = self.fuser.as_mut() {
                 if plain && f.absorb(&mut Passes(dm), op)? {
@@ -909,9 +920,12 @@ impl Backend for DensityMatrixBackend {
             .ops()
             .iter()
             .filter(|op| matches!(op, Op::Measure { .. }))
-            .map(|op| self.noise.as_ref().and_then(|m| m.kraus_for(op)))
-            .collect();
-        let terminal = terminal_measurements(&rest).filter(|ms| {
+            .map(|op| match &self.noise {
+                Some(m) => m.kraus_for(op),
+                None => Ok(None),
+            })
+            .collect::<Result<_, _>>()?;
+        let terminal = terminal_measurements(&rest, self.noise.as_ref())?.filter(|ms| {
             measure_errors.iter().all(Option::is_none)
                 || ms
                     .iter()
@@ -990,7 +1004,7 @@ mod tests {
             &mut [],
         )
         .unwrap();
-        dm.apply_error(model.kraus_for(&measure).unwrap());
+        dm.apply_error(model.kraus_for(&measure).unwrap().unwrap());
         assert!((dm.probabilities()[1] - 0.66).abs() < 1e-15);
         // The backend's terminal path samples that distribution.
         let mut c = Circuit::new(1, 1);

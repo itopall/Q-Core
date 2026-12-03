@@ -7,8 +7,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
-**Reproducibility.** Counts per seed are unchanged from 0.3.0 on every backend:
-the shot-sharing change below gives the same bits, shot by shot.
+**Reproducibility.** Counts per seed are unchanged for every circuit and noise model
+that worked in 0.3.0; only models with errors on `delay` or delay relaxation are new.
+A model with delay relaxation counts as a Kraus model on every circuit, so it takes
+the shot-by-shot path (and the stabilizer rejects it) even for circuits without delays.
+The shot sharing for mid-circuit measurement and reset gives the same bits as the
+shot-by-shot path, shot by shot.
 
 ### Added
 
@@ -17,6 +21,22 @@ the shot-sharing change below gives the same bits, shot by shot.
   `ctrl @`, `negctrl @`, `inv @`, `pow(k) @` and inside `gate` definitions; their
   controlled forms match Qiskit's `cu1`/`cu2`/`ccu3` against Aer. No IR change.
   ([#97](https://github.com/itopall/Q-Core/issues/97))
+- **`delay` and idle noise.** A new IR op `Op::Delay { qubit, duration }`
+  (`Circuit::delay`, Python `Circuit.delay(duration, q, unit="dt")`), with durations
+  in `dt`, `ns`, `us`, `ms` or `s` (an integer for `dt`, as Qiskit). Without errors a
+  delay is the identity on every backend, bitwise: a circuit runs, and samples per
+  seed, exactly as without its delays. Noise rules may name `delay` (one-qubit
+  errors; slots and rules without names never cover it), and
+  `NoiseModel::with_delay_relaxation(t1, t2, excited_state_population, qubits)` with
+  `with_dt` (Python `add_delay_relaxation`, `set_dt`) adds thermal relaxation over
+  each delay's duration after those errors, as Aer's `RelaxationNoisePass` (which
+  `NoiseModel.from_backend` installs). A delay in `dt` under relaxation without `dt`
+  is `SimError::MissingDt`. OpenQASM 3 parses `delay[<number><unit>] qubits;` (all
+  qubits without operands; `duration` and `stretch` values stay unsupported) and
+  `to_qasm3` writes it back. Like Aer, Q-Core inserts no idle errors by itself.
+  `fixtures/aer/delay_noise.json` checks all of it against Aer.
+  ([#98](https://github.com/itopall/Q-Core/issues/98),
+  [#101](https://github.com/itopall/Q-Core/pull/101))
 
 ### Changed
 

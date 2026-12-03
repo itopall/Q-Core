@@ -116,6 +116,81 @@ impl Gate {
     }
 }
 
+/// The unit of a [`Duration`]: OpenQASM 3's units. `Dt` is the backend's sample
+/// time, which only a noise model knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TimeUnit {
+    Dt,
+    Ns,
+    Us,
+    Ms,
+    S,
+}
+
+impl TimeUnit {
+    /// The unit as OpenQASM 3 and Qiskit write it (`dt`, `ns`, `us`, `ms`, `s`).
+    pub fn name(self) -> &'static str {
+        match self {
+            TimeUnit::Dt => "dt",
+            TimeUnit::Ns => "ns",
+            TimeUnit::Us => "us",
+            TimeUnit::Ms => "ms",
+            TimeUnit::S => "s",
+        }
+    }
+
+    /// The unit named `name` (`µs` is accepted for `us`), or `None`.
+    pub fn from_name(name: &str) -> Option<TimeUnit> {
+        Some(match name {
+            "dt" => TimeUnit::Dt,
+            "ns" => TimeUnit::Ns,
+            "us" | "µs" | "μs" => TimeUnit::Us,
+            "ms" => TimeUnit::Ms,
+            "s" => TimeUnit::S,
+            _ => return None,
+        })
+    }
+
+    /// Seconds per unit; `None` for `Dt`.
+    pub fn seconds(self) -> Option<f64> {
+        match self {
+            TimeUnit::Dt => None,
+            TimeUnit::Ns => Some(1e-9),
+            TimeUnit::Us => Some(1e-6),
+            TimeUnit::Ms => Some(1e-3),
+            TimeUnit::S => Some(1.0),
+        }
+    }
+}
+
+/// How long a [`Op::Delay`] waits: a finite, non-negative `value` in `unit`, an integer
+/// for `Dt` (as Qiskit's `Delay`). [`Circuit::push`] checks it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Duration {
+    pub value: f64,
+    pub unit: TimeUnit,
+}
+
+impl Duration {
+    pub fn new(value: f64, unit: TimeUnit) -> Self {
+        Self { value, unit }
+    }
+
+    /// True when the value is finite, non-negative and, for `Dt`, an integer.
+    pub fn is_valid(&self) -> bool {
+        self.value.is_finite()
+            && self.value >= 0.0
+            && (self.unit != TimeUnit::Dt || self.value.fract() == 0.0)
+    }
+
+    /// The duration in seconds, with `dt` seconds per sample for a `Dt` duration
+    /// (`None` when the unit is `Dt` and `dt` is not given).
+    pub fn seconds(&self, dt: Option<f64>) -> Option<f64> {
+        let per_unit = self.unit.seconds().or(dt)?;
+        Some(self.value * per_unit)
+    }
+}
+
 /// One instruction of a circuit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -148,6 +223,12 @@ pub enum Op {
     Reset {
         qubit: Qubit,
     },
+    /// Waits for `duration` on `qubit`: the identity on every backend; a noise model can
+    /// attach errors to it (by the name `delay`, or relaxation over its duration).
+    Delay {
+        qubit: Qubit,
+        duration: Duration,
+    },
     Barrier,
 }
 
@@ -159,7 +240,9 @@ impl Op {
             Op::Gate { target, .. } => vec![target],
             Op::Cx { control, target } => vec![control, target],
             Op::Cz { a, b } | Op::Swap { a, b } => vec![a, b],
-            Op::Measure { qubit, .. } | Op::Reset { qubit } => vec![qubit],
+            Op::Measure { qubit, .. } | Op::Reset { qubit } | Op::Delay { qubit, .. } => {
+                vec![qubit]
+            }
             Op::Barrier => Vec::new(),
         }
     }
@@ -215,6 +298,8 @@ pub enum IrError {
     },
     NonFiniteCoefficient,
     EmptyObservable,
+    /// A delay's duration is negative, not finite, or a non-integer number of `dt`.
+    InvalidDuration,
 }
 
 impl fmt::Display for IrError {
@@ -248,6 +333,10 @@ impl fmt::Display for IrError {
             }
             IrError::NonFiniteCoefficient => write!(f, "observable coefficient must be finite"),
             IrError::EmptyObservable => write!(f, "observable needs at least one term"),
+            IrError::InvalidDuration => write!(
+                f,
+                "delay duration must be finite and non-negative, and an integer in dt"
+            ),
         }
     }
 }
@@ -318,6 +407,9 @@ impl Circuit {
                     clbit,
                     num_clbits: self.num_clbits,
                 });
+            }
+            Op::Delay { duration, .. } if !duration.is_valid() => {
+                return Err(IrError::InvalidDuration)
             }
             _ => {}
         }
@@ -470,6 +562,19 @@ impl Circuit {
         self.push(Op::Reset { qubit })
     }
 
+    /// Waits `value` `unit`s on `qubit` (see [`Op::Delay`]).
+    pub fn delay(
+        &mut self,
+        value: f64,
+        unit: TimeUnit,
+        qubit: Qubit,
+    ) -> Result<&mut Self, IrError> {
+        self.push(Op::Delay {
+            qubit,
+            duration: Duration::new(value, unit),
+        })
+    }
+
     pub fn barrier(&mut self) -> Result<&mut Self, IrError> {
         self.push(Op::Barrier)
     }
@@ -596,5 +701,57 @@ mod tests {
         assert_eq!(c.bind(&[f64::NAN]).unwrap_err(), IrError::NonFiniteAngle);
         // A numeric circuit binds with an empty slice.
         assert_eq!(Circuit::new(1, 0).bind(&[]).unwrap(), Circuit::new(1, 0));
+    }
+
+    #[test]
+    fn delay_checks_its_duration() {
+        let mut c = Circuit::new(2, 0);
+        c.delay(100.0, TimeUnit::Ns, 1).unwrap();
+        c.delay(0.0, TimeUnit::Dt, 0).unwrap();
+        assert_eq!(c.ops()[0].qubits(), vec![1]);
+        assert!(!c.ops()[0].is_non_unitary());
+        for (value, unit) in [
+            (-1.0, TimeUnit::Ns),
+            (f64::NAN, TimeUnit::S),
+            (f64::INFINITY, TimeUnit::Us),
+            (2.5, TimeUnit::Dt),
+        ] {
+            assert_eq!(
+                c.delay(value, unit, 0).unwrap_err(),
+                IrError::InvalidDuration,
+                "{value} {unit:?}"
+            );
+        }
+        assert_eq!(
+            c.delay(1.0, TimeUnit::S, 2).unwrap_err(),
+            IrError::QubitOutOfRange {
+                qubit: 2,
+                num_qubits: 2
+            }
+        );
+        assert_eq!(c.ops().len(), 2);
+        // Binding leaves delays unchanged.
+        assert_eq!(c.bind(&[]).unwrap(), c);
+    }
+
+    #[test]
+    fn duration_converts_to_seconds() {
+        assert_eq!(Duration::new(1.5, TimeUnit::Us).seconds(None), Some(1.5e-6));
+        assert_eq!(Duration::new(20.0, TimeUnit::Dt).seconds(None), None);
+        assert_eq!(
+            Duration::new(20.0, TimeUnit::Dt).seconds(Some(0.5e-9)),
+            Some(1e-8)
+        );
+        for unit in [
+            TimeUnit::Dt,
+            TimeUnit::Ns,
+            TimeUnit::Us,
+            TimeUnit::Ms,
+            TimeUnit::S,
+        ] {
+            assert_eq!(TimeUnit::from_name(unit.name()), Some(unit));
+        }
+        assert_eq!(TimeUnit::from_name("µs"), Some(TimeUnit::Us));
+        assert_eq!(TimeUnit::from_name("ps"), None);
     }
 }

@@ -1,0 +1,222 @@
+{
+ "generator": {
+  "script": "tools/gen_aer_fixtures.py",
+  "qiskit": "2.6.2",
+  "qiskit_aer": "0.17.2",
+  "method": "AerSimulator(method='density_matrix'): the spec's `rules` replayed on qiskit_aer.noise.NoiseModel in order; `delay_relaxation` as RelaxationNoisePass(t1s, t2s, dt, op_types=[Delay], excited_state_populations) applied to the circuit, per-qubit values from the calls in order (last wins); readout confusion per qubit; every case also checked against Aer's sampled counts with the pass in _custom_noise_passes (200000 shots, 5\u03c3)"
+ },
+ "cases": [
+  {
+   "name": "relaxation_on_every_qubit",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] c;\nqubit[2] q;\nx q[0];\nh q[1];\ndelay[1.0us] q[0];\ndelay[400.0ns] q[1];\nry(0.7) q[0];\ncx q[1], q[0];\ndelay[0.0003ms] q[1];\ndelay[0.0ns] q[0];\nh q[1];\ndelay[2e-07s] q[0];\nc[0] = measure q[0];\nc[1] = measure q[1];\n",
+   "noise": {
+    "delay_relaxation": [
+     {
+      "t1": 2e-06,
+      "t2": 1.5e-06,
+      "excited_state_population": 0.0,
+      "qubits": null
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "00": 0.24354261543949385,
+    "01": 0.21342092835014634,
+    "10": 0.290674531941414,
+    "11": 0.25236192426894605
+   }
+  },
+  {
+   "name": "relaxation_per_qubit_in_dt",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nqubit[3] q;\nx q[0];\nh q[1];\nry(1.1) q[2];\ndelay[500dt] q[0];\ndelay[250dt] q[1];\ndelay[800dt] q[2];\ncx q[1], q[2];\ndelay[300dt] q[2];\nh q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\n",
+   "noise": {
+    "dt": 2e-09,
+    "delay_relaxation": [
+     {
+      "t1": 4e-06,
+      "t2": 3e-06,
+      "excited_state_population": 0.0,
+      "qubits": null
+     },
+     {
+      "t1": 1e-06,
+      "t2": 1.8e-06,
+      "excited_state_population": 0.1,
+      "qubits": [
+       1
+      ]
+     },
+     {
+      "t1": 3e-06,
+      "t2": 9e-07,
+      "excited_state_population": 0.0,
+      "qubits": [
+       0,
+       2
+      ]
+     }
+    ],
+    "readout": [
+     0.02,
+     0.03
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "000": 0.1115010119453852,
+    "001": 0.26104419249558375,
+    "010": 0.09030733339852498,
+    "011": 0.21142592799959867,
+    "100": 0.05586327558837946,
+    "101": 0.1307861104728774,
+    "110": 0.04162363402261059,
+    "111": 0.09744851407704011
+   }
+  },
+  {
+   "name": "named_errors_then_relaxation",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] c;\nqubit[2] q;\nx q[0];\nh q[1];\ndelay[1.0us] q[0];\ndelay[400.0ns] q[1];\nry(0.7) q[0];\ncx q[1], q[0];\ndelay[0.0003ms] q[1];\ndelay[0.0ns] q[0];\nh q[1];\ndelay[2e-07s] q[0];\nc[0] = measure q[0];\nc[1] = measure q[1];\n",
+   "noise": {
+    "rules": [
+     {
+      "gates": [
+       "delay"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 0.2
+       }
+      }
+     },
+     {
+      "gates": [
+       "delay"
+      ],
+      "qubits": null,
+      "error": {
+       "amplitude_damping": 0.1
+      }
+     },
+     {
+      "gates": [
+       "delay"
+      ],
+      "qubits": [
+       1
+      ],
+      "error": {
+       "pauli": {
+        "Z": 0.3,
+        "Y": 0.05
+       }
+      }
+     },
+     {
+      "gates": [
+       "x",
+       "h"
+      ],
+      "qubits": null,
+      "error": {
+       "depolarizing": 0.02
+      }
+     }
+    ],
+    "delay_relaxation": [
+     {
+      "t1": 2e-06,
+      "t2": 3e-06,
+      "excited_state_population": 0.05,
+      "qubits": [
+       0
+      ]
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "00": 0.30784738174439413,
+    "01": 0.1947641637028132,
+    "10": 0.30464826132819406,
+    "11": 0.19274019322460023
+   }
+  },
+  {
+   "name": "pauli_errors_on_delay_clifford",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nqubit[3] q;\nh q[0];\ncx q[0], q[1];\ndelay[100.0ns] q[0];\ndelay[100.0ns] q[1];\ns q[2];\ndelay[50.0ns] q[2];\ncx q[1], q[2];\ndelay[0.0ns] q[1];\nc[0] = measure q[0];\nc[1] = measure q[1];\nc[2] = measure q[2];\n",
+   "noise": {
+    "rules": [
+     {
+      "gates": [
+       "delay"
+      ],
+      "qubits": null,
+      "error": {
+       "pauli": {
+        "X": 0.1,
+        "Z": 0.15
+       }
+      }
+     },
+     {
+      "gates": [
+       "delay"
+      ],
+      "qubits": [
+       2
+      ],
+      "error": {
+       "depolarizing": 0.3
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "000": 0.31500000000000017,
+    "001": 0.07500000000000001,
+    "010": 0.047000000000000014,
+    "011": 0.063,
+    "100": 0.06300000000000003,
+    "101": 0.047,
+    "110": 0.075,
+    "111": 0.315
+   }
+  },
+  {
+   "name": "gate_errors_add_no_idle_noise",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[2] c;\nqubit[2] q;\nx q[0];\nh q[1];\ndelay[1.0us] q[0];\ndelay[400.0ns] q[1];\nry(0.7) q[0];\ncx q[1], q[0];\ndelay[0.0003ms] q[1];\ndelay[0.0ns] q[0];\nh q[1];\ndelay[2e-07s] q[0];\nc[0] = measure q[0];\nc[1] = measure q[1];\n",
+   "noise": {
+    "one_qubit": {
+     "pauli": {
+      "X": 0.05,
+      "Z": 0.03
+     }
+    },
+    "rules": [
+     {
+      "gates": [],
+      "qubits": null,
+      "error": {
+       "amplitude_damping": 0.07
+      }
+     }
+    ]
+   },
+   "measure_errors": false,
+   "probabilities": {
+    "00": 0.17465309024548925,
+    "01": 0.19042001296001337,
+    "10": 0.3106114679652355,
+    "11": 0.324315428829261
+   }
+  }
+ ]
+}

@@ -21,6 +21,10 @@
 //! ignored. Every backend must match within 5σ, the density matrix within 1e-10 where
 //! the reference is Aer's density matrix itself.
 //!
+//! `fixtures/aer/delay_noise.json` runs circuits with `delay` ops, written by Qiskit's
+//! `qasm3.dumps`, under errors named `delay` and thermal relaxation over each delay's
+//! duration (Aer's `RelaxationNoisePass`), with the same 5σ and 1e-10 checks.
+//!
 //! `fixtures/aer/estimator.json` gives, for the shot-based estimator
 //! (`qcore_rt::estimate_with_noise`), the exact mean and per-shot variance of each
 //! measured group under the same noise, from Aer's density matrix.
@@ -147,6 +151,22 @@ fn noise_model(spec: &Value) -> NoiseModel {
         let q = r[0].as_u64().unwrap() as usize;
         let (p10, p01) = (r[1].as_f64().unwrap(), r[2].as_f64().unwrap());
         model = model.with_readout_error_on(q, ReadoutError::new(p10, p01).unwrap());
+    }
+    for call in spec["delay_relaxation"].as_array().into_iter().flatten() {
+        let qubits: Option<Vec<usize>> = call["qubits"]
+            .as_array()
+            .map(|q| q.iter().map(|x| x.as_u64().unwrap() as usize).collect());
+        model = model
+            .with_delay_relaxation(
+                call["t1"].as_f64().unwrap(),
+                call["t2"].as_f64().unwrap(),
+                call["excited_state_population"].as_f64().unwrap(),
+                qubits.as_deref(),
+            )
+            .unwrap();
+    }
+    if let Some(dt) = spec["dt"].as_f64() {
+        model = model.with_dt(dt).unwrap();
     }
     model
 }
@@ -415,6 +435,33 @@ fn noise_parity_matches_aer() {
     let fixtures = load_file("m9_noise_parity.json");
     let cases = fixtures["cases"].as_array().expect("cases");
     assert_eq!(cases.len(), 10, "fixture cases");
+    let stabilizer_cases = check_parity_cases(cases, 9000);
+    assert!(
+        stabilizer_cases >= 1,
+        "a Clifford case runs on the stabilizer"
+    );
+    // Aer never applied a correlated readout error to one-qubit measurements, which is
+    // why Q-Core leaves them out (D3).
+    let probes = fixtures["aer_probes"].as_array().expect("probes");
+    assert_eq!(probes[0]["applied"], Value::Bool(false));
+}
+
+#[test]
+fn delay_noise_matches_aer() {
+    let fixtures = load_file("delay_noise.json");
+    let cases = fixtures["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 5, "fixture cases");
+    let stabilizer_cases = check_parity_cases(cases, 9500);
+    assert!(
+        stabilizer_cases >= 1,
+        "the Clifford case with Pauli errors on delays runs on the stabilizer"
+    );
+}
+
+/// Runs every case on every backend (5σ against Aer's probabilities) and, where the
+/// reference is Aer's density matrix, checks ρ within 1e-10. Returns how many cases the
+/// stabilizer could run.
+fn check_parity_cases(cases: &[Value], seed_base: u64) -> usize {
     let mut stabilizer_cases = 0;
     for (i, case) in cases.iter().enumerate() {
         let name = case["name"].as_str().unwrap();
@@ -422,7 +469,7 @@ fn noise_parity_matches_aer() {
         let circuit = parse(case["qasm"].as_str().unwrap()).unwrap();
         let model = noise_model(&case["noise"]);
         let expected = case["probabilities"].as_object().unwrap();
-        let seed = 9000 + i as u64;
+        let seed = seed_base + i as u64;
         let backends: [(&str, Box<dyn Backend>); 3] = [
             (
                 "statevector",
@@ -471,12 +518,5 @@ fn noise_parity_matches_aer() {
             }
         }
     }
-    assert!(
-        stabilizer_cases >= 1,
-        "a Clifford case runs on the stabilizer"
-    );
-    // Aer never applied a correlated readout error to one-qubit measurements, which is
-    // why Q-Core leaves them out (D3).
-    let probes = fixtures["aer_probes"].as_array().expect("probes");
-    assert_eq!(probes[0]["applied"], Value::Bool(false));
+    stabilizer_cases
 }

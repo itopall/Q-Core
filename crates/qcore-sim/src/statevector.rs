@@ -692,6 +692,11 @@ impl<'c> Cursor<'c> {
         self.worked = false;
         while let Some(op) = self.ops.get(self.next) {
             self.next += 1;
+            if matches!(op, Op::Delay { .. }) {
+                // The identity: it neither flushes fused work nor emits a kernel, so a
+                // circuit runs bitwise as without its delays.
+                continue;
+            }
             if let Some(f) = self.fuser.as_mut() {
                 if f.absorb(sv, op)? {
                     self.worked = true;

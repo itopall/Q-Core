@@ -1,7 +1,7 @@
 //! `parse(to_qasm3(c)) == c` for random circuits in the exportable op set.
 
 use proptest::prelude::*;
-use qcore_ir::{Angle, Circuit, Gate, Op};
+use qcore_ir::{Angle, Circuit, Duration, Gate, Op, TimeUnit};
 use qcore_qasm::{parse, to_qasm3};
 
 /// Any finite f64, including tiny, huge, negative and zero values.
@@ -17,6 +17,21 @@ fn angle() -> impl Strategy<Value = Angle> {
     prop_oneof![
         number().prop_map(Angle::Value),
         (0usize..4, number()).prop_map(|(index, coeff)| Angle::Param { index, coeff }),
+    ]
+}
+
+/// A valid delay duration: any non-negative finite value in seconds-based units, an
+/// integer number of `dt`.
+fn duration() -> impl Strategy<Value = Duration> {
+    let unit = prop_oneof![
+        Just(TimeUnit::Ns),
+        Just(TimeUnit::Us),
+        Just(TimeUnit::Ms),
+        Just(TimeUnit::S),
+    ];
+    prop_oneof![
+        (number(), unit).prop_map(|(v, unit)| Duration::new(v.abs(), unit)),
+        (0u64..1 << 40).prop_map(|v| Duration::new(v as f64, TimeUnit::Dt)),
     ]
 }
 
@@ -68,6 +83,7 @@ fn op(n: usize, clbits: usize) -> impl Strategy<Value = Op> {
         (0..n, 0..clbits).prop_map(|(qubit, clbit)| Op::Measure { qubit, clbit }),
         (0..n).prop_map(|qubit| Op::Reset { qubit }),
         Just(Op::Barrier),
+        (0..n, duration()).prop_map(|(qubit, duration)| Op::Delay { qubit, duration }),
     ];
     prop_oneof![4 => single, 2 => pair, 1 => multi, 1 => other]
 }

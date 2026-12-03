@@ -99,7 +99,8 @@ fn compile(circuit: &Circuit) -> Result<Vec<Step>, SimError> {
             },
             Op::Measure { qubit, clbit } => out.push(Step::Measure(qubit, clbit)),
             Op::Reset { qubit } => out.push(Step::Reset(qubit)),
-            Op::Barrier => {}
+            // A delay is the identity; its errors come from the noise model.
+            Op::Delay { .. } | Op::Barrier => {}
         }
     }
     Ok(out)
@@ -723,7 +724,7 @@ impl Backend for StabilizerBackend {
             Some(noise) if noise.has_gate_errors() => {
                 // Check the circuit itself first, so errors name its own op indices.
                 compile(circuit)?;
-                noisy = noise.sample_errors(circuit, rng);
+                noisy = noise.sample_errors(circuit, rng)?;
                 &noisy
             }
             _ => circuit,
