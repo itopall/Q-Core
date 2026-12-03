@@ -79,6 +79,11 @@ pub enum SimError {
     },
     /// A mixed state (density matrix) has no amplitude vector.
     MixedState,
+    /// A delay measured in `dt` met a relaxation rule of a noise model without
+    /// `NoiseModel::with_dt`.
+    MissingDt,
+    /// A delay's duration in seconds is not finite, so its relaxation has no channel.
+    InvalidDelayTime,
 }
 
 impl fmt::Display for SimError {
@@ -125,6 +130,13 @@ impl fmt::Display for SimError {
                 f,
                 "a density matrix is a mixed state and has no amplitudes; use its probabilities or matrix"
             ),
+            SimError::MissingDt => write!(
+                f,
+                "a delay in dt needs the noise model's dt (seconds per sample) for its relaxation"
+            ),
+            SimError::InvalidDelayTime => {
+                write!(f, "a delay's duration in seconds is not finite")
+            }
             SimError::UnsupportedNoise => {
                 write!(
                     f,
@@ -168,7 +180,8 @@ pub trait Backend {
 
 /// The `(qubit, clbit)` pairs of `circuit`'s measurements, in order, if they are all
 /// terminal: no reset, and no op touches a qubit after it was measured (measuring it
-/// again is fine — the outcome repeats). `None` otherwise.
+/// again is fine — the outcome repeats; a delay is the identity). `None` otherwise.
+/// Only for runs without gate errors, where a delay carries no error.
 fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
     let mut measured = vec![false; circuit.num_qubits()];
     let mut out = Vec::new();
@@ -179,6 +192,7 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
                 out.push((qubit, clbit));
             }
             Op::Reset { .. } => return None,
+            Op::Delay { .. } => {}
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {
                     return None;

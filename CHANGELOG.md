@@ -7,6 +7,29 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- **`delay` and idle noise.** A new IR op `Op::Delay { qubit, duration }`
+  (`Circuit::delay`, Python `Circuit.delay(duration, q, unit="dt")`), with durations
+  in `dt`, `ns`, `us`, `ms` or `s` (an integer for `dt`, as Qiskit). Without errors a
+  delay is the identity on every backend, bitwise: a circuit runs, and samples per
+  seed, exactly as without its delays. Noise rules may name `delay` (one-qubit
+  errors; slots and rules without names never cover it), and
+  `NoiseModel::with_delay_relaxation(t1, t2, excited_state_population, qubits)` with
+  `with_dt` (Python `add_delay_relaxation`, `set_dt`) adds thermal relaxation over
+  each delay's duration after those errors, as Aer's `RelaxationNoisePass` (which
+  `NoiseModel.from_backend` installs). A delay in `dt` under relaxation without `dt`
+  is `SimError::MissingDt`. OpenQASM 3 parses `delay[<number><unit>] qubits;` (all
+  qubits without operands; `duration` and `stretch` values stay unsupported) and
+  `to_qasm3` writes it back. Like Aer, Q-Core inserts no idle errors by itself.
+  `fixtures/aer/delay_noise.json` checks all of it against Aer.
+  ([#98](https://github.com/itopall/Q-Core/issues/98))
+
+**Reproducibility.** Counts per seed are unchanged for every circuit and noise model
+that worked in 0.3.0; only models with errors on `delay` or delay relaxation are new.
+A model with delay relaxation counts as a Kraus model on every circuit, so it takes
+the shot-by-shot path (and the stabilizer rejects it) even for circuits without delays.
+
 ## [0.3.0] — 2026-12-03
 
 Brings the noise model to parity with Qiskit Aer (M9), parses controlled forms of

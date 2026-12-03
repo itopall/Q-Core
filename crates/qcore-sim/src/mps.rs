@@ -620,7 +620,7 @@ impl MpsState {
                     _ => self.apply_mcp_mpo(qubits, value(lambda)?)?,
                 }
             }
-            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => {}
+            Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => {}
         }
         Ok(())
     }
@@ -1090,14 +1090,14 @@ impl MpsState {
         let Some(noise) = noise else {
             return Ok(());
         };
-        for step in noise.steps(op, rng) {
+        for step in noise.steps(op, rng)? {
             match step {
                 Step::Paulis(paulis) => {
                     for p in &paulis {
                         self.apply_unitary(p)?;
                     }
                 }
-                Step::Kraus(channel, q) => self.apply_kraus(channel, q, rng),
+                Step::Kraus(channel, q) => self.apply_kraus(&channel, q, rng),
                 Step::TwoQubitKraus(channel, q0, q1) => self.apply_kraus2(channel, q0, q1, rng)?,
             }
         }
@@ -1158,7 +1158,8 @@ impl Fuser {
                     }
                 }
             }
-            Op::Barrier => return Ok(()),
+            // Transparent to fusion: a delay is the identity.
+            Op::Delay { .. } | Op::Barrier => return Ok(()),
             Op::Measure { .. } | Op::Reset { .. } => {
                 unreachable!("the caller handles measure and reset")
             }

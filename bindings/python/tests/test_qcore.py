@@ -205,6 +205,68 @@ class BasicTests(unittest.TestCase):
             p = (a + b) / 2
             self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9, key)
 
+    def test_delay_relaxation_matches_aer(self):
+        from qiskit import QuantumCircuit
+        from qiskit.circuit import Delay
+        from qiskit_aer.noise import NoiseModel, pauli_error
+        from qiskit_aer.noise.passes import RelaxationNoisePass
+
+        qc = QuantumCircuit(2)
+        qc.x(0)
+        qc.h(1)
+        qc.delay(1.5, 0, unit="us")
+        qc.delay(300, 1)  # dt
+        qc.cx(1, 0)
+        qc.delay(800, 1, unit="ns")
+        qc.h(1)
+        qc.measure_all()
+        aer_noise = NoiseModel()
+        aer_noise.add_all_qubit_quantum_error(pauli_error([("X", 0.1), ("I", 0.9)]), "delay")
+        aer_noise._custom_noise_passes.append(RelaxationNoisePass(
+            [2e-6, 3e-6], [1.5e-6, 1e-6], dt=2e-9, op_types=[Delay],
+            excited_state_populations=[0.0, 0.1]))
+        shots = 20_000
+        aer = AerSimulator(noise_model=aer_noise).run(qc, shots=shots, seed_simulator=4).result().get_counts()
+        noise = qcore.NoiseModel()
+        noise.add_pauli([("X", 0.1)], gates=["delay"])
+        noise.add_delay_relaxation(2e-6, 1.5e-6)
+        noise.add_delay_relaxation(3e-6, 1e-6, excited_state_population=0.1, qubits=[1])
+        noise.set_dt(2e-9)
+        circuit = qcore.from_qasm3(qasm3.dumps(qc))
+        for method in ("statevector", "mps", "density_matrix"):
+            ours = qcore.run(circuit, shots, seed=4, noise=noise, method=method)
+            for key in set(aer) | set(ours):
+                a, b = aer.get(key, 0) / shots, ours.get(key, 0) / shots
+                p = (a + b) / 2
+                self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9,
+                                     (method, key))
+
+    def test_delay_is_the_identity_and_checks_its_arguments(self):
+        c = qcore.Circuit(1, 1)
+        c.x(0)
+        c.delay(100, 0)
+        c.delay(2.5, 0, unit="us")
+        c.measure(0, 0)
+        self.assertEqual(len(c), 4)
+        self.assertIn("delay[100dt] q[0];", c.to_qasm3())
+        self.assertIn("delay[2.5us] q[0];", c.to_qasm3())
+        for method in ("statevector", "stabilizer", "mps", "density_matrix"):
+            self.assertEqual(qcore.run(c, 10, method=method), {"1": 10}, method)
+        with self.assertRaises(ValueError):
+            c.delay(1.5, 0)  # dt takes an integer
+        with self.assertRaises(ValueError):
+            c.delay(-1.0, 0, unit="ns")
+        with self.assertRaises(ValueError):
+            c.delay(1.0, 0, unit="ps")
+        noise = qcore.NoiseModel()
+        with self.assertRaises(ValueError):
+            noise.set_dt(0.0)
+        with self.assertRaises(ValueError):
+            noise.add_delay_relaxation(1e-6, 3e-6)
+        noise.add_delay_relaxation(1e-6, 1e-6)
+        with self.assertRaises(ValueError):
+            qcore.run(c, 10, noise=noise)  # a dt delay without set_dt
+
     def test_stabilizer_method(self):
         n = 200
         ghz = qcore.Circuit(n, n)

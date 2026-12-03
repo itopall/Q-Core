@@ -61,7 +61,7 @@ pub(crate) enum Kernel {
 }
 
 impl Kernel {
-    /// The kernel for a unitary op; `None` for measure, reset and barrier.
+    /// The kernel for a unitary op; `None` for measure, reset, delay and barrier.
     pub(crate) fn from_op(op: &Op) -> Result<Option<Kernel>, SimError> {
         Ok(Some(match *op {
             Op::Gate { gate, target } => Kernel::Mat2 {
@@ -80,7 +80,9 @@ impl Kernel {
                     .value()
                     .ok_or(SimError::UnboundParameters { count: 1 })?,
             },
-            Op::Measure { .. } | Op::Reset { .. } | Op::Barrier => return Ok(None),
+            Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => {
+                return Ok(None)
+            }
         }))
     }
 

@@ -11,7 +11,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use qcore_ir::{Angle, Circuit, Gate, IrError, Observable};
+use qcore_ir::{Angle, Circuit, Gate, IrError, Observable, TimeUnit};
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
     PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector,
@@ -219,6 +219,19 @@ impl PyCircuit {
 
     fn reset(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.reset(q))
+    }
+
+    /// Waits `duration` in `unit` (`"dt"`, `"ns"`, `"us"`, `"ms"` or `"s"`; an integer for
+    /// `"dt"`) on qubit `q`, as Qiskit's `delay`: the identity unless a noise model
+    /// attaches errors to `"delay"` or relaxation over its duration.
+    #[pyo3(signature = (duration, q, unit = "dt"))]
+    fn delay(&mut self, duration: f64, q: usize, unit: &str) -> PyResult<()> {
+        let unit = TimeUnit::from_name(unit).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "unknown delay unit {unit:?}: use dt, ns, us, ms or s"
+            ))
+        })?;
+        self.apply(|c| c.delay(duration, unit, q))
     }
 
     /// A new circuit with every `Param(i)` replaced by `values[i]`.
@@ -520,9 +533,10 @@ fn run_mps<'py>(
 /// Every `add_*` call adds an error, as Aer's `add_all_qubit_quantum_error` /
 /// `add_quantum_error`: without `gates` to every unitary gate with as many qubits as the
 /// error (`cx`, `cz`, `swap`, `cp` for two; `mcphase`, a multi-controlled phase, for
-/// three or more), with `gates` (Aer's names, e.g. `["h", "rz"]`, plus `"measure"`
-/// and `"reset"`) to those, and with `qubits` only where the op acts on exactly those
-/// qubits, in order. Errors on the same op compose in call order; errors with `qubits`
+/// three or more), with `gates` (Aer's names, e.g. `["h", "rz"]`, plus `"measure"`,
+/// `"reset"` and `"delay"`) to those, and with `qubits` only where the op acts on exactly
+/// those qubits, in order. A `delay` takes errors only when named, and thermal
+/// relaxation over its duration from `add_delay_relaxation`. Errors on the same op compose in call order; errors with `qubits`
 /// replace, on those qubits, the errors without. An error on `measure` acts before the
 /// measurement. Ideal errors are ignored, as in Aer. Labels follow Qiskit: the rightmost
 /// character acts on the gate's first qubit. A readout error flips measured bits, on
@@ -685,6 +699,33 @@ impl PyNoiseModel {
             }
         };
         self.add(error, gates, qubits)
+    }
+
+    /// Thermal relaxation after every `delay` on `qubits` (all qubits when `None`) over
+    /// the delay's duration, with `t1`, `t2` in seconds (`t2 <= 2*t1`), as Aer's
+    /// `RelaxationNoisePass` on `Delay` (what `NoiseModel.from_backend` installs). It
+    /// acts after the errors added with `gates=["delay"]`; a later call replaces an
+    /// earlier one on the qubits they share. Delays in `dt` need `set_dt`.
+    #[pyo3(signature = (t1, t2, excited_state_population = 0.0, qubits = None))]
+    fn add_delay_relaxation(
+        &mut self,
+        t1: f64,
+        t2: f64,
+        excited_state_population: f64,
+        qubits: Option<Vec<usize>>,
+    ) -> PyResult<()> {
+        self.inner = self
+            .inner
+            .clone()
+            .with_delay_relaxation(t1, t2, excited_state_population, qubits.as_deref())
+            .map_err(value_error)?;
+        Ok(())
+    }
+
+    /// The duration of one `dt` sample in seconds, for delays measured in `dt`.
+    fn set_dt(&mut self, dt: f64) -> PyResult<()> {
+        self.inner = self.inner.clone().with_dt(dt).map_err(value_error)?;
+        Ok(())
     }
 
     /// Readout error: a true 0 is recorded as 1 with `p1_given_0`, a true 1 as 0 with

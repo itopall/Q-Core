@@ -201,7 +201,7 @@ Counts per seed change only for models that hold an ideal rule.
 | Difference | Decision | Reason |
 |---|---|---|
 | Aer gate names Q-Core has no op for (`u`, `sx`, `ccx`, ...) | keep | Q-Core's IR has no such op; circuits arrive in Q-Core's basis and their errors attach to those names (the M5/M8 fixtures do this) |
-| `delay` and idle noise | keep (later) | no `delay` op in the IR; a later milestone would add both |
+| `delay` and idle noise | done (#98) | `Op::Delay`; errors named `delay`; thermal relaxation over each delay's duration as Aer's `RelaxationNoisePass` (see "After M9: `delay` and idle noise") |
 | `reset_error`, `mixed_unitary_error`, `coherent_unitary_error` | keep | each is a one- or two-qubit Kraus channel, so `add_kraus` expresses it exactly |
 | Kraus channels on 3+ qubits | keep (D4) | no k-qubit kernel; not produced by device models |
 | `NoiseModel.from_backend`, or reading an Aer `NoiseModel` in Python | keep (later candidate) | needs Qiskit at run time; with D1–D5 a converter becomes a direct mapping, so it is a small follow-up |
@@ -272,7 +272,8 @@ unchanged.
 - Branch sharing for circuits with mid-circuit measurement (all backends).
 - A faster 16×16 density-matrix error kernel (AVX2, product channels as two 4×4
   passes).
-- Converting an Aer `NoiseModel` in Python (D6), `delay` and idle noise.
+- Converting an Aer `NoiseModel` in Python (D6). (`delay` and idle noise: done in
+  #98, see below.)
 
 ## Open points: the owner's answers
 
@@ -292,3 +293,25 @@ The owner approved D1–D6 as written and each proposal below (relayed on PR #85
 
 Added by the owner: the Aer probe scripts become reproducible generator cases in
 `tools/gen_aer_fixtures.py` during implementation (testing plan).
+
+## After M9: `delay` and idle noise (#98)
+
+Approved by the owner in the session that designed it (recorded on #98). Probed on
+qiskit 2.6.2 / qiskit-aer 0.17.2 with `AerSimulator(method="density_matrix")`:
+
+| Aer behaviour | Q-Core |
+|---|---|
+| a noiseless `delay` is the identity | `Op::Delay` is skipped by every backend before fusion and kernels, so a circuit runs bitwise, and samples per seed, as without its delays (also under models with no error on `delay`) |
+| `add_quantum_error(e, "delay", ...)` applies a fixed channel after the delay, whatever its duration (0 included) | `delay` is a rule name (one-qubit errors), resolved by the D1 chains; slots and rules without names never cover it, so existing models see no change on circuits with delays |
+| Aer adds no idle error by itself: a model with gate errors only leaves a long delay noiseless | the same; automatic idle insertion would need gate durations and scheduling (Qiskit's `ALAPScheduleAnalysis` + `PadDelay`), out of scope |
+| `RelaxationNoisePass(t1s, t2s, dt, op_types=[Delay], excited_state_populations)`, installed by `NoiseModel.from_backend(thermal_relaxation=True)`, appends `thermal_relaxation_error(T1_q, T2_q, duration_s, p1_q)` after each delay; a `dt` duration without `dt` is an error | `NoiseModel::with_delay_relaxation(t1, t2, p1, qubits)` (seconds; the last call covering a qubit wins) and `with_dt(seconds)`; the channel acts after the delay's named errors; a `dt` delay without `dt` is `SimError::MissingDt`, at run time on every backend; a duration of 0 adds no channel (the identity, no draw) |
+| a named error and the pass on the same delay: the named error first | the same order |
+| `Delay` is one qubit; unit `dt` by default and integer there; `qasm3.dumps` writes `delay[100.0ns] q[0];`, `delay[20dt] q[1];`, and `ps` as `ns` | `Duration { value, unit }` with units `dt`, `ns`, `us`, `ms`, `s` (QASM 3's; no `ps`); `push` rejects negative, non-finite and non-integer `dt` values; the parser takes duration literals only |
+
+Relaxation is a Kraus channel, so a model with delay relaxation runs shot by shot on
+the trajectory backends and the stabilizer rejects it, for every circuit (the model
+decides the path, not the circuit). `fixtures/aer/delay_noise.json` applies the pass
+to the circuit for the exact reference and checks each case against Aer's sampled
+counts with the pass installed on the model, as `from_backend` does; the
+density-matrix backend matches within 1e-10, the trajectory backends (and the
+stabilizer for the Pauli-only case) within 5σ.

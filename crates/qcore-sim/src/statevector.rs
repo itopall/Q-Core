@@ -619,6 +619,11 @@ impl StateVector {
             .fuse
             .then(|| Fuser::new(self.num_qubits, self.options.fuse_two_qubit));
         for op in circuit.ops() {
+            if matches!(op, Op::Delay { .. }) {
+                // The identity: it neither flushes fused work nor emits a kernel, so a
+                // circuit runs bitwise as without its delays.
+                continue;
+            }
             if let Some(f) = fuser.as_mut() {
                 if f.absorb(self, op)? {
                     continue;
