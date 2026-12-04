@@ -10,7 +10,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 ### Added
 
 - **Estimator shot allocation and term grouping**
-  ([#125](https://github.com/itopall/Q-Core/issues/125)).
+  ([#125](https://github.com/itopall/Q-Core/issues/125),
+  [#131](https://github.com/itopall/Q-Core/pull/131)).
   `qcore.estimate(..., allocation=, grouping=)` and Rust `estimate_with_options` with
   `EstimateOptions { allocation, grouping }`. `allocation="variance"` takes `shots`
   as the total and splits it by each group's standard deviation from a pilot round;
