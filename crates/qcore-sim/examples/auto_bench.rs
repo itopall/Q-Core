@@ -2,12 +2,17 @@
 //! `docs/benchmarks/auto-backend.md`).
 //!
 //!     cargo run --release -p qcore-sim --example auto_bench [cutover|chi|probe]
+//!     cargo run --release -p qcore-sim --example auto_bench shots [SHOTS]
+//!     cargo run --release -p qcore-sim --example auto_bench waste [SHOTS] [N,N,...] [REPS] [WORD,...]
 //!
 //! Each cell is the median of 3 runs after one warm-up, as in `mps_bench`. The state
 //! vector uses its default options (all cores); the MPS backend is sequential.
 
 use qcore_ir::{Circuit, Op};
-use qcore_sim::{MpsOptions, MpsState, RandomSource, SeededRng, SimError, StateVector};
+use qcore_sim::{
+    auto, Backend, KrausChannel, MpsBackend, MpsOptions, MpsState, NoiseModel, PauliChannel,
+    RandomSource, SeededRng, SimError, StateVector, StateVectorBackend,
+};
 use std::f64::consts::PI;
 use std::time::Instant;
 
@@ -228,8 +233,315 @@ fn probe() {
     }
 }
 
+/// Per-shot χ of capped MPS trajectories under noise or mid-circuit measurement (#127),
+/// on Ising circuits whose noiseless χ lies near the cap: the first shot whose
+/// trajectory needs more than the cap, and the MPS time spent until then.
+fn shots() {
+    let args: Vec<String> = std::env::args().collect();
+    let shots: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(200);
+    let depol = NoiseModel::new()
+        .with_one_qubit_error(PauliChannel::depolarizing(1, 1e-3).unwrap())
+        .unwrap()
+        .with_two_qubit_error(PauliChannel::depolarizing(2, 1e-2).unwrap())
+        .unwrap();
+    let damping =
+        NoiseModel::new().with_one_qubit_kraus(KrausChannel::amplitude_damping(0.01).unwrap());
+    println!("| circuit | n | cap | noiseless χ | binds at shot | worst χ before | MPS until stop (ms) | per shot (ms) |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for n in [21, 22] {
+        let cap = 1usize << (n / 2 - 5);
+        for steps in (16..=44).step_by(2) {
+            let (_, chi) = mps_ms(&ising(n, steps), MpsOptions::default());
+            if chi * 2 < cap || chi > 2 * cap {
+                continue;
+            }
+            let cases: [(&str, Circuit, Option<&NoiseModel>); 3] = [
+                ("depolarizing", measured(ising(n, steps)), Some(&depol)),
+                ("damping", measured(ising(n, steps)), Some(&damping)),
+                ("mid-measure", mid_measured(ising(n, steps), steps), None),
+            ];
+            for (kind, c, noise) in cases {
+                let options = MpsOptions {
+                    max_bond: Some(cap),
+                    fail_on_truncation: true,
+                    ..MpsOptions::default()
+                };
+                let mut mps = MpsBackend::default().with_options(options);
+                if let Some(m) = noise {
+                    mps = mps.with_noise(m.clone());
+                }
+                let mut rng = SeededRng::new(0);
+                let mut bound = None;
+                let mut worst = 0;
+                let start = Instant::now();
+                for k in 0..shots {
+                    match mps.run_shots_with_report(&c, 1, &mut rng, &mut |_| {}) {
+                        Ok(r) => worst = worst.max(r.max_bond),
+                        Err(SimError::TruncationRequired { .. }) => {
+                            bound = Some(k);
+                            break;
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+                let t = start.elapsed().as_secs_f64() * 1e3;
+                let done = bound.map_or(shots, |k| k + 1);
+                let at = bound.map_or("never".to_string(), |k| k.to_string());
+                println!(
+                    "| ising-{steps}+{kind} | {n} | {cap} | {chi} | {at} | {worst} | {t:.0} | {:.1} |",
+                    t / done as f64
+                );
+            }
+        }
+    }
+}
+
+/// Before and after #127 on circuits that MPS runs once per shot: the old trial (stop
+/// at the first bind, then the state vector) against `auto::run_capped_mps` (a bind
+/// after the first shot raises the cap to twice its value), with the same seed.
+fn waste() {
+    let args: Vec<String> = std::env::args().collect();
+    let shots: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(64);
+    let ns: Vec<usize> = match args.get(3) {
+        Some(list) => list.split(',').map(|n| n.parse().unwrap()).collect(),
+        None => vec![21, 22, 23, 24],
+    };
+    let reps: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(3);
+    // Only the rows whose name contains every comma-separated word of the filter.
+    let filter: Vec<String> = args
+        .get(5)
+        .map(|f| f.split(',').map(str::to_owned).collect())
+        .unwrap_or_default();
+    let depol = NoiseModel::new()
+        .with_one_qubit_error(PauliChannel::depolarizing(1, 1e-3).unwrap())
+        .unwrap()
+        .with_two_qubit_error(PauliChannel::depolarizing(2, 1e-2).unwrap())
+        .unwrap();
+    println!("| circuit | n | cap | noiseless χ | old: stop at shot | old: MPS lost (ms) | old total (ms) | new: method, max χ | new total (ms) | new / old | load |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    for n in ns {
+        let cap = 1usize << (n / 2 - 5);
+        let chi = |c: &Circuit| {
+            let mut st = MpsState::zero_with(n, MpsOptions::default()).unwrap();
+            st.run_circuit(c, &mut SeededRng::new(0)).unwrap();
+            st.report().max_bond
+        };
+        // The deepest Ising circuit whose noiseless χ fits the cap, and the next one.
+        let mut near = 10;
+        while chi(&ising(n, near + 1)) <= cap {
+            near += 1;
+        }
+        let layers = 2 * (2 * cap).trailing_zeros() as usize - 1;
+        let cases: Vec<(String, Circuit, Option<&NoiseModel>)> = vec![
+            (
+                format!("ising-{near}+depolarizing"),
+                measured(ising(n, near)),
+                Some(&depol),
+            ),
+            (
+                format!("ising-{}+depolarizing", near + 1),
+                measured(ising(n, near + 1)),
+                Some(&depol),
+            ),
+            (
+                format!("switched-{layers}+depolarizing"),
+                switched(n, layers),
+                Some(&depol),
+            ),
+            (
+                format!("ising-{near}+mid-measure"),
+                mid_measured(ising(n, near), near),
+                None,
+            ),
+            (
+                format!("switched-{layers}+mid-measure"),
+                switched(n, layers),
+                None,
+            ),
+        ];
+        for (name, c, noise) in cases {
+            if !filter.iter().all(|word| name.contains(word.as_str())) {
+                continue;
+            }
+            let unitary = {
+                let mut u = Circuit::new(n, 0);
+                for op in c.ops().iter().filter(|op| !op.is_non_unitary()) {
+                    u.push(op.clone()).unwrap();
+                }
+                u
+            };
+            let noiseless = chi(&unitary);
+            // Old rule: one capped run, the state vector from the seed on a bind.
+            let mut old = MpsBackend::default().with_options(MpsOptions {
+                max_bond: Some(cap),
+                fail_on_truncation: true,
+                ..MpsOptions::default()
+            });
+            if let Some(m) = noise {
+                old = old.with_noise(m.clone());
+            }
+            // Interleaved repetitions: old, new, then one state-vector sample that both
+            // sides add when they fall back.
+            let load_start = load_average();
+            let (mut olds, mut news, mut ratios, mut losts) = (vec![], vec![], vec![], vec![]);
+            let (mut stop, mut new_method) = (String::new(), String::new());
+            for _ in 0..reps {
+                let mut done = 0;
+                let start = Instant::now();
+                let old_bound = matches!(
+                    old.run_shots_with_report(&c, shots, &mut SeededRng::new(0), &mut |_| {
+                        done += 1
+                    }),
+                    Err(SimError::TruncationRequired { .. })
+                );
+                let old_trial = start.elapsed().as_secs_f64() * 1e3;
+                let start = Instant::now();
+                let new = auto::run_capped_mps(
+                    &c,
+                    noise,
+                    cap,
+                    shots,
+                    &mut SeededRng::new(0),
+                    &mut |_| {},
+                )
+                .unwrap();
+                let new_trial = start.elapsed().as_secs_f64() * 1e3;
+                let sv = if old_bound || new.is_none() {
+                    sv_time(&c, noise, shots)
+                } else {
+                    0.0
+                };
+                let old_total = old_trial + if old_bound { sv } else { 0.0 };
+                let new_total = match new {
+                    Some(r) => {
+                        new_method = format!("mps, {}", r.max_bond);
+                        new_trial
+                    }
+                    None => {
+                        new_method = "statevector".to_string();
+                        new_trial + sv
+                    }
+                };
+                stop = if old_bound {
+                    done.to_string()
+                } else {
+                    "—".to_string()
+                };
+                losts.push(if old_bound { old_trial } else { 0.0 });
+                olds.push(old_total);
+                news.push(new_total);
+                ratios.push(new_total / old_total);
+            }
+            let load_end = load_average();
+            let spread = |v: &mut Vec<f64>, digits: usize| {
+                v.sort_by(f64::total_cmp);
+                format!(
+                    "{:.*} [{:.*}–{:.*}]",
+                    digits,
+                    v[v.len() / 2],
+                    digits,
+                    v[0],
+                    digits,
+                    v[v.len() - 1]
+                )
+            };
+            println!(
+                "| {name} | {n} | {cap} | {noiseless} | {stop} | {} | {} | {new_method} | {} | {}× | {load_start}–{load_end} |",
+                spread(&mut losts, 0),
+                spread(&mut olds, 0),
+                spread(&mut news, 0),
+                spread(&mut ratios, 2),
+            );
+        }
+    }
+}
+
+/// The one-minute load average, from `/proc/loadavg` ("?" where it cannot be read).
+fn load_average() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_else(|| "?".into())
+}
+
+/// State-vector time for `shots` shots: noisy circuits rerun per shot, so 4 shots are
+/// timed and scaled; mid-circuit measurement runs all shots in the outcome tree.
+fn sv_time(c: &Circuit, noise: Option<&NoiseModel>, shots: usize) -> f64 {
+    let (backend, timed) = match noise {
+        Some(m) => (
+            StateVectorBackend::default().with_noise(m.clone()),
+            shots.min(4),
+        ),
+        None => (StateVectorBackend::default(), shots),
+    };
+    let start = Instant::now();
+    backend
+        .run_shots(c, timed, &mut SeededRng::new(0), &mut |_| {})
+        .unwrap();
+    start.elapsed().as_secs_f64() * 1e3 * shots as f64 / timed.max(1) as f64
+}
+
+/// Qubit 0 is measured in superposition; on outcome 1 a brickwork of `cz` (as `mcp`
+/// controlled by qubit 0) with `ry` layers entangles the others, on outcome 0 they stay
+/// a product state: the bond dimension of a shot depends on one measurement.
+fn switched(n: usize, layers: usize) -> Circuit {
+    let mut c = Circuit::new(n, n + 1);
+    c.h(0).unwrap();
+    c.measure(0, n).unwrap();
+    for q in 1..n {
+        c.h(q).unwrap();
+    }
+    for layer in 0..layers {
+        for q in (1 + layer % 2..n - 1).step_by(2) {
+            c.mcp(PI, &[0, q, q + 1]).unwrap();
+        }
+        for q in 1..n {
+            c.ry(0.7, q).unwrap();
+        }
+    }
+    for q in 0..n {
+        c.measure(q, q).unwrap();
+    }
+    c
+}
+
+fn measured(mut c: Circuit) -> Circuit {
+    let n = c.num_qubits();
+    let mut m = Circuit::new(n, n);
+    for op in c.ops() {
+        m.push(op.clone()).unwrap();
+    }
+    m.measure_all().unwrap();
+    c = m;
+    c
+}
+
+/// `c` with every fourth qubit measured halfway through and everything measured at
+/// the end.
+fn mid_measured(c: Circuit, steps: usize) -> Circuit {
+    let n = c.num_qubits();
+    let ops = c.ops();
+    let half = ops.len() / steps * (steps / 2);
+    let mut m = Circuit::new(n, n + n.div_ceil(4));
+    for op in &ops[..half] {
+        m.push(op.clone()).unwrap();
+    }
+    for (k, q) in (0..n).step_by(4).enumerate() {
+        m.measure(q, n + k).unwrap();
+    }
+    for op in &ops[half..] {
+        m.push(op.clone()).unwrap();
+    }
+    for q in 0..n {
+        m.measure(q, q).unwrap();
+    }
+    m
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("shots") => shots(),
+        Some("waste") => waste(),
         Some("cutover") => cutover(),
         Some("chi") => chi_sweep(),
         Some("probe") => probe(),

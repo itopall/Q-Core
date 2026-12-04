@@ -239,3 +239,129 @@ n = 20, 22, 24; QFT 1.4× at n = 22 and 0.83× at n = 24.)
 - A higher cap would not pay: brickwork-d16 at n = 24 with cap 256 runs to the end
   at 1.0× (no gain) and QFT then runs on to χ = 198 in 8.6 s against 0.75 s
   (11×). A lower cap would stop brickwork-d12 at n = 20–22 that MPS now wins.
+
+## Late binds under noise and mid-circuit measurement (#127)
+
+Under gate noise or mid-circuit measurement MPS runs the circuit once per shot, so
+the capped trial of section 4 can bind at any shot. Until #127 a bind at shot k
+discarded the k MPS shots and reran every shot on the state vector from the seed.
+
+### Method
+
+- `auto_bench shots 200` runs per-shot capped MPS trajectories and reports the first
+  shot that needs more than the cap. `auto_bench waste 64 21,22,23,24 3` times the old
+  rule (one capped run, the state vector on a bind) against
+  `qcore_sim::auto::run_capped_mps` (the new rule) on the same circuit and seed (0),
+  64 shots each.
+- Circuits: Ising (rzz 0.2 / rx 0.2 steps, as in section 1) at the deepest step
+  count whose noiseless χ fits the cap and the next one; the same Ising with every
+  fourth qubit measured halfway ("mid-measure", no gate noise); and "switched", where
+  qubit 0 is measured in superposition and controls (via `mcp`) a `cz` brickwork with
+  `ry` layers on the other qubits, so a shot is a product state on outcome 0 and
+  reaches twice the cap on outcome 1. Gate noise: depolarizing, 1e-3 after every
+  one-qubit gate and 1e-2 after every two-qubit gate.
+- Timing is interleaved: each repetition runs the old rule, then the new rule, then
+  one state-vector sample that both sides add when they fall back, three
+  repetitions per row; the table gives the median with [min–max]. The noisy state
+  vector reruns the circuit per shot, so its 64 shots are scaled from 4 timed shots;
+  under mid-circuit measurement it runs all 64 in its outcome tree.
+- Same machine as above (i7-13650HX, 20 threads). The machine was not idle: a local
+  model server used about 6 cores in bursts, and the one-minute load average read
+  7.4–24 during the runs (9–13 for most rows). The state vector uses all cores and
+  MPS one, so load inflates mostly the state-vector side. Rows that run the same code on
+  both sides (no bind, or a bind without gate noise) measure that noise: their ratio
+  spread 0.72–1.26×, so ratios within about ±30 % are noise.
+
+### How often a cap binds late
+
+`auto_bench shots 200`, seed 0, at n = 21 (cap 32) and n = 22 (cap 64); single runs:
+
+| circuit | n | noiseless χ | binds at shot | worst χ of the shots before |
+|---|---|---|---|---|
+| ising-20 + depolarizing | 21 | 24 | never | 28 |
+| ising-22 + depolarizing | 21 | 31 | 10 | 32 |
+| ising-22 + amplitude damping 0.01 | 21 | 31 | 0 | — |
+| ising-22 + mid-measure | 21 | 31 | never | 28 |
+| ising-24 + depolarizing | 21 | 39 | 0 | — |
+| ising-24 + mid-measure | 21 | 39 | 13 | 32 |
+| ising-26 + depolarizing | 22 | 44 | never | 50 |
+
+- Most runs bind at the first shot (noiseless χ above the cap) or never (χ well
+  below it); then nothing or at most one trajectory is lost. Late binds come from
+  circuits whose noiseless χ is within about 20 % of the cap: gate errors raise a
+  trajectory's χ by up to about 1.2×, and mid-circuit measurement lowers it.
+- A noiseless χ probe before the shots, as the issue proposed, would not catch them:
+  ising-22 binds late with a noiseless χ of 31, under the cap of 32.
+
+### Before and after
+
+Times in seconds, median of three interleaved repetitions; the ratio is the median of
+the per-repetition ratios, with [min–max].
+
+| circuit | n | cap | noiseless χ | old: binds at shot | old: MPS lost | old total | new: method (max χ) | new total | new / old |
+|---|---|---|---|---|---|---|---|---|---|
+| ising-22 + depolarizing | 21 | 32 | 31 | 10 | 2.0 | 57.6 | mps (37) | 9.1 | 0.16 [0.16–0.17] |
+| ising-23 + depolarizing | 21 | 32 | 37 | 1 | 0.3 | 55.5 | mps (40) | 17.5 | 0.31 [0.21–0.47] |
+| switched-11 + depolarizing | 21 | 32 | 65 | 3 | 0.6 | 24.5 | statevector | 25.1 | 1.02 [1.01–1.03] |
+| ising-22 + mid-measure | 21 | 32 | 31 | — | 0 | 3.8 | mps (28) | 3.5 | 0.99 [0.82–1.07] |
+| switched-11 + mid-measure | 21 | 32 | 65 | 1 | 0.4 | 8.8 | statevector | 8.8 | 1.00 [0.99–1.00] |
+| ising-29 + depolarizing | 22 | 64 | 60 | 14 | 11.9 | 131.1 | mps (73) | 46.1 | 0.36 [0.34–0.46] |
+| ising-30 + depolarizing | 22 | 64 | 69 | 1 | 1.7 | 117.2 | mps (79) | 59.2 | 0.50 [0.42–0.65] |
+| switched-13 + depolarizing | 22 | 64 | 129 | 1 | 2.0 | 49.2 | statevector | 51.1 | 1.04 [1.04–1.04] |
+| ising-29 + mid-measure | 22 | 64 | 60 | — | 0 | 26.2 | mps (50) | 20.2 | 1.12 [0.72–1.26] |
+| switched-13 + mid-measure | 22 | 64 | 129 | 2 | 2.3 | 33.3 | statevector | 33.2 | 1.00 [1.00–1.00] |
+| ising-29 + depolarizing | 23 | 64 | 60 | 6 | 5.8 | 237.8 | mps (72) | 45.9 | 0.20 [0.18–0.24] |
+| ising-30 + depolarizing | 23 | 64 | 69 | 5 | 4.9 | 197.7 | mps (79) | 62.7 | 0.30 [0.30–0.35] |
+| switched-13 + depolarizing | 23 | 64 | 129 | 3 | 2.6 | 124.5 | statevector | 127.6 | 1.03 [1.02–1.03] |
+| ising-29 + mid-measure | 23 | 64 | 60 | — | 0 | 19.5 | mps (50) | 19.3 | 1.00 [0.99–1.01] |
+| switched-13 + mid-measure | 23 | 64 | 129 | 3 | 2.0 | 49.4 | statevector | 49.3 | 1.00 [0.99–1.01] |
+| ising-36 + depolarizing | 24 | 128 | 114 | 28 | 102.7 | 508.3 | mps (133) | 210.0 | 0.38 [0.37–0.45] |
+| ising-37 + depolarizing | 24 | 128 | 130 | 11 | 44.1 | 599.0 | mps (153) | 272.8 | 0.46 [0.46–0.50] |
+| switched-15 + depolarizing | 24 | 128 | 231 | 4 | 18.4 | 267.2 | statevector | 282.9 | 1.05 [1.05–1.06] |
+
+("old: binds at shot": the shot at which the old rule's capped run bound, "—" if
+never; "MPS lost": the old run's MPS time before it fell back; "new": the method and
+largest χ of the new run.) The switched + depolarizing rows come from a second run
+after the final rule (below) was fixed; the Ising + depolarizing rows were timed with
+an intermediate rule that raised to twice the cap, which runs the same shots on them
+(their χ stays under 1.25 × the cap), and a single repetition with the final rule
+gave the same method and χ on every one. The n = 24 mid-measure rows were not run.
+
+- Before, a late bind under gate noise threw away up to 103 s of MPS shots (ising-36
+  at n = 24, 20 % of the run) and then ran the state vector. Now those runs stay on
+  MPS and take 0.16–0.50× the old time at n = 21–24. Late binds peak at 1.04–1.25 ×
+  the cap.
+- Where shots need twice the cap (switched + depolarizing), the new rule falls back
+  as the old one did, one partial shot later: 1.02–1.05×, at the edge of the noise.
+- Without gate noise the rule is unchanged (ratios 0.99–1.12×, noise). The MPS time
+  lost there before the fallback was 4–7 % of the run.
+
+### Variants measured and dropped
+
+Single or interleaved runs at load 9–24, same circuits and seed:
+
+| variant | where it lost | new / old |
+|---|---|---|
+| raise to twice the cap, no limit | switched-13 + depolarizing, n = 22 | 2.08 (one run) |
+| raise to twice the cap, fall back when more than a quarter of the shots exceed the cap | ising-22 + depolarizing, n = 21 (shots at χ 33–37 stop it) | 1.05 [1.05–1.06] |
+| raise to twice the cap, fall back when the shots cost on average more than 3 at the cap | switched-15 + depolarizing, n = 24 | 1.86 [1.82–1.87] |
+| raise also without gate noise | switched-11 + mid-measure, n = 21 | 2.80 (one run) |
+
+A shot at twice the cap costs far more than its `(χ / cap)³ = 8` shots at the cap
+suggests (the whole middle of the chain sits at that χ), so even a few of them cost
+more than the state vector at n = 24. Without gate noise the state vector runs the
+mid-circuit circuits in its outcome tree (switched: the two outcomes once each),
+which per-shot MPS cannot match.
+
+### Rule
+
+Under gate noise, a cap that first binds after the first shot reruns that shot from
+its own generator state at 1.5 × the cap (`qcore_sim::auto::raised_cap`), and so do
+the remaining shots. The run still falls back to the state vector on a bind at the
+first shot or at the raised cap, or when its shots cost on average more than two
+shots at the cap, a shot of bond dimension χ counting `(χ / cap)³`
+(`RAISED_MEAN_COST`; a shot near the cap measured 0.16–0.52 of a noisy state-vector
+shot). Shots under a cap that does not bind keep the same singular values, so the
+counts and the truncation report equal an explicit uncapped `method="mps"` run with
+the same seed, and that is the reported method. Without gate noise any bind falls
+back, as before.

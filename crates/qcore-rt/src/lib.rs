@@ -15,8 +15,8 @@ pub use qcore_sim::auto::Method;
 
 use qcore_sim::auto::{self, Plan};
 use qcore_sim::{
-    Backend, MpsBackend, MpsOptions, NoiseModel, SeededRng, SimError, StabilizerBackend,
-    StateVector, StateVectorBackend, TruncationReport,
+    Backend, MpsBackend, NoiseModel, SeededRng, SimError, StabilizerBackend, StateVector,
+    StateVectorBackend, TruncationReport,
 };
 use std::collections::BTreeMap;
 
@@ -253,7 +253,10 @@ pub struct AutoMemory {
 /// - the state vector up to 20 qubits;
 /// - up to the default state-vector limit (24 qubits), MPS with its bond dimension
 ///   capped at `2^(⌊n/2⌋ − 5)`, and the state vector from the same seed if the cap
-///   binds (the MPS work done until then is lost);
+///   binds. Under gate noise, where both run the circuit once per shot, a cap that
+///   first binds after the first shot keeps the shots run so far and the rest run at
+///   1.5 × the cap; a bind there, or shots costing on average more than two at the
+///   cap (`(χ / cap)³` each), still falls back ([`auto::run_capped_mps`], #127);
 /// - above it, MPS with default options.
 ///
 /// The same seed gives the same counts for a given Q-Core version. A later version may
@@ -298,15 +301,6 @@ fn record_auto<R: Recorder>(
     noise: Option<&NoiseModel>,
     empty: impl Fn() -> R,
 ) -> Result<Recorded<R>, SimError> {
-    let mps = |options: MpsOptions| {
-        let backend = MpsBackend::default().with_options(options);
-        let backend = match noise {
-            Some(m) => backend.with_noise(m.clone()),
-            None => backend,
-        };
-        record_mps(&backend, circuit, shots, seed, empty())
-            .map(|(out, report)| (out, Method::Mps, Some(report)))
-    };
     let state_vector = || {
         let backend = StateVectorBackend::default();
         let backend = match noise {
@@ -327,15 +321,24 @@ fn record_auto<R: Recorder>(
                 .map(|out| (out, Method::Stabilizer, None))
         }
         Plan::StateVector => state_vector(),
-        Plan::CappedMps { max_bond } => match mps(MpsOptions {
-            max_bond: Some(max_bond),
-            fail_on_truncation: true,
-            ..MpsOptions::default()
-        }) {
-            Err(SimError::TruncationRequired { .. }) => state_vector(),
-            other => other,
-        },
-        Plan::Mps => mps(MpsOptions::default()),
+        Plan::CappedMps { max_bond } => {
+            let mut out = empty();
+            let mut rng = SeededRng::new(seed);
+            match auto::run_capped_mps(circuit, noise, max_bond, shots, &mut rng, &mut |clbits| {
+                out.record(clbits)
+            })? {
+                Some(report) => Ok((out, Method::Mps, Some(report))),
+                None => state_vector(),
+            }
+        }
+        Plan::Mps => {
+            let backend = match noise {
+                Some(m) => MpsBackend::default().with_noise(m.clone()),
+                None => MpsBackend::default(),
+            };
+            record_mps(&backend, circuit, shots, seed, empty())
+                .map(|(out, report)| (out, Method::Mps, Some(report)))
+        }
     }
 }
 
