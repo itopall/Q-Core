@@ -901,15 +901,20 @@ fn expectation(
 /// Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense
 /// `(label, coeff)` or sparse `(letters, qubits, coeff)`.
 ///
-/// The terms are split into qubit-wise commuting groups (greedy, in term order); each
-/// group runs `shots` shots of the circuit followed by a basis change (`h` for X,
-/// `sdg` then `h` for Y) and a measurement of its qubits. Returns a dict with `value`,
-/// `std_error` (from the per-group sample variances), `groups` and `shots` (per group).
-/// With `noise`, the basis-change gates get gate errors and the measured bits readout
-/// errors. `method`, `max_bond` and `truncation_threshold` are as in `run`. The circuit
-/// must have no measurement or reset; `shots` must be at least 2.
+/// The terms are split into qubit-wise commuting groups (greedy, in term order, or by
+/// decreasing `|coeff|` with `grouping="largest_first"`); each group runs the circuit
+/// followed by a basis change (`h` for X, `sdg` then `h` for Y) and a measurement of
+/// its qubits. With `allocation="equal"` (the default) every group runs `shots` shots.
+/// With `"weighted"` or `"variance"`, `shots` is the total, at least 2 per group, split
+/// in proportion to each group's `Σ |coeff|` or to its standard deviation from a pilot
+/// round (a tenth of the shots, at least 2 per group). Returns a dict with `value`,
+/// `std_error` (from the per-group sample variances), `groups`, `shots` (as given) and
+/// `group_shots` (the shots each group ran). With `noise`, the basis-change gates get
+/// gate errors and the measured bits readout errors. `method`, `max_bond` and
+/// `truncation_threshold` are as in `run`. The circuit must have no measurement or
+/// reset; `shots` must be at least 2.
 #[pyfunction]
-#[pyo3(signature = (circuit, terms, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
+#[pyo3(signature = (circuit, terms, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None, allocation = "equal", grouping = "term_order"))]
 // One argument per Python keyword argument; a struct would change the Python API.
 #[allow(clippy::too_many_arguments)]
 fn estimate<'py>(
@@ -922,16 +927,47 @@ fn estimate<'py>(
     method: &str,
     max_bond: Option<usize>,
     truncation_threshold: Option<f64>,
+    allocation: &str,
+    grouping: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let options = qcore_rt::EstimateOptions {
+        allocation: match allocation {
+            "equal" => qcore_rt::Allocation::Equal,
+            "weighted" => qcore_rt::Allocation::Weighted,
+            "variance" => qcore_rt::Allocation::Variance,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown allocation {other:?}; expected \"equal\", \"weighted\" or \"variance\""
+                )))
+            }
+        },
+        grouping: match grouping {
+            "term_order" => qcore_rt::Grouping::TermOrder,
+            "largest_first" => qcore_rt::Grouping::LargestFirst,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown grouping {other:?}; expected \"term_order\" or \"largest_first\""
+                )))
+            }
+        },
+    };
     let obs = observable(circuit.inner.num_qubits(), terms)?;
     let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
-    let e = qcore_rt::estimate_on(backend.as_ref(), &circuit.inner, &obs, shots, seed)
-        .map_err(value_error)?;
+    let e = qcore_rt::estimate_with_options(
+        backend.as_ref(),
+        &circuit.inner,
+        &obs,
+        shots,
+        seed,
+        options,
+    )
+    .map_err(value_error)?;
     let d = PyDict::new(py);
     d.set_item("value", e.value)?;
     d.set_item("std_error", e.std_error)?;
     d.set_item("groups", e.groups)?;
     d.set_item("shots", e.shots)?;
+    d.set_item("group_shots", e.group_shots)?;
     Ok(d)
 }
 

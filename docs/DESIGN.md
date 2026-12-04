@@ -272,7 +272,23 @@ First consumer: **algorithms**, because their results are mathematically checkab
      backends or the noise model changed for it;
    - all groups draw from one `SeededRng` in group order, so a seed reproduces the
      estimate. `fixtures/aer/estimator.json` holds each group's exact mean and
-     per-shot variance from Aer's density matrix under the same noise.
+     per-shot variance from Aer's density matrix under the same noise;
+   - **shot allocation and grouping options** (#125, `estimate_with_options`, Python
+     `allocation=` / `grouping=`): `Allocation::Weighted` and `Allocation::Variance`
+     take `shots` as the total and split it, at least 2 per group, in proportion to
+     each group's `Σ |c_k|` or to its standard deviation from a pilot round (a tenth
+     of the shots; one pseudo-shot at the bound `(Σ |c_k|)²` keeps a pilot whose shots
+     all agreed from starving its group; pilot and main shots are pooled, all rounds
+     from the one stream). `Grouping::LargestFirst` offers terms to the greedy grouping
+     by decreasing `|c|`. Measured in `docs/benchmarks/estimator-allocation.md`: the
+     pilot split lowers the variance at the same total on every benchmark (0.36–0.99×),
+     the `Σ |c|` split can be 1.85× worse near an eigenstate. **Decision:** the defaults
+     stay `Equal` and `TermOrder`, so estimates per seed are those of 0.6.0; the
+     guide recommends `variance`. **General commuting groups are not implemented:**
+     with allocation by variance, qubit-wise groups come within 1.2× of them on H2 and
+     beat them on the XXZ ground state and an unstructured Hamiltonian, while each
+     group would need a Clifford diagonalisation circuit (more two-qubit gates, more
+     error under noise). Revisit with a molecule where they pay off after allocation.
 
    Terms may also be **sparse** (#117): `(letters, qubits, coeff)` with the `k`-th
    letter on `qubits[k]`, Qiskit's `SparsePauliOp.from_sparse_list` order (the list's
@@ -548,9 +564,9 @@ per measurement and shot (sampling such a tail at once would change the draws pe
 seed); noise inserts no idle errors by itself (only on explicit `delay` ops, as
 Aer; gate durations and scheduling are not modelled), has no Kraus channels on
 three or more qubits and no correlated readout errors (M9 record, D6); the
-shot-based estimator gives every group the
-same shot count and groups greedily (no shot allocation by variance, no grouping of
-general commuting terms); the Python
+shot-based estimator measures qubit-wise commuting groups only (general commuting
+groups measured and declined, decision 8, #125) and keeps the equal split per group
+as its default; the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name,
 signature and docstring, #106); the docstrings still live in two places (`src/lib.rs`

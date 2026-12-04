@@ -16,6 +16,23 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   correlators and energies on chains of hundreds of sites work. Results of at most 64
   qubits are bitwise unchanged. ([#126](https://github.com/itopall/Q-Core/issues/126),
   [#130](https://github.com/itopall/Q-Core/pull/130))
+- **Estimator shot allocation and term grouping**
+  ([#125](https://github.com/itopall/Q-Core/issues/125),
+  [#131](https://github.com/itopall/Q-Core/pull/131)).
+  `qcore.estimate(..., allocation=, grouping=)` and Rust `estimate_with_options` with
+  `EstimateOptions { allocation, grouping }`. `allocation="variance"` takes `shots`
+  as the total and splits it by each group's standard deviation from a pilot round;
+  `"weighted"` splits it by `Σ |coeff|`. `grouping="largest_first"` groups terms by
+  decreasing `|coeff|`. On H₂, XXZ, Ising and random Hamiltonians the pilot split
+  lowers the variance at the same total, to as little as 0.36×, and never raises it
+  (`docs/benchmarks/estimator-allocation.md`, `tools/estimator_allocation.py`). The
+  result gains `group_shots`, the shots each group ran.
+
+### Changed
+
+- The defaults (`"equal"`, `"term_order"`) give the same estimates per seed as 0.6.0.
+  Rust: `Estimate` gains `group_shots: Vec<usize>` and is no longer `Copy`;
+  `EstimateError::TooFewShots` gains a `groups` field.
 
 ## [0.6.0] — 2026-12-04
 

@@ -51,9 +51,25 @@ within 3 standard errors: True
 ```
 
 The estimate returns a `dict` with `value`, `std_error`, `groups` (how many
-commuting sets were measured) and `shots` (per group). All MaxCut terms are diagonal,
-so they share one group. Every group gets the same number of shots; there is no
-allocation by variance.
+commuting sets were measured), `shots` (as given) and `group_shots` (the shots each
+group ran). All MaxCut terms are diagonal, so they share one group.
+
+By default every group runs `shots` shots. With several groups, a total budget split
+by each group's spread gives a smaller error for the same number of shots:
+
+- `allocation="variance"`: `shots` is the total. A pilot round (a tenth of it)
+  measures each group's spread, and the rest goes to the groups in proportion to it.
+  It lowered the variance on every Hamiltonian benchmarked (to 0.39× on H₂) and is the
+  one to use when in doubt.
+- `allocation="weighted"`: `shots` is the total, split by each group's `Σ |coeff|`.
+  No pilot, but it can be worse than the equal split near an eigenstate, where a
+  large group barely fluctuates (1.85× on the H₂ ground state).
+- `grouping="largest_first"`: groups terms by decreasing `|coeff|` instead of term
+  order, which helps Hamiltonians with many unstructured terms.
+
+Both budgets need at least 2 shots per group. The defaults (`"equal"`,
+`"term_order"`) keep the estimates of earlier versions per seed. Measurements:
+[`docs/benchmarks/estimator-allocation.md`](../benchmarks/estimator-allocation.md).
 
 A `Session` peeks the same way: `expectation(terms)` sums the terms, and
 `expectation_values(terms)` returns one value (`coeff · ⟨P⟩`) per term, which reads a
