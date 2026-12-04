@@ -58,6 +58,9 @@ class Circuit:
         """The number of parameters: one more than the largest `Param` index used, or 0
         for a fully numeric circuit."""
     def __len__(self) -> int: ...
+    def id(self, q: int) -> None:
+        """The identity on qubit `q`: it changes no state, but a noise rule naming `"id"` adds
+        its errors there (the idle-noise hook)."""
     def x(self, q: int) -> None:
         """Pauli X (bit flip) on qubit `q`."""
     def y(self, q: int) -> None:
