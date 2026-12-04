@@ -416,11 +416,12 @@ impl Session {
     /// [`Session::expectation`] of `Σ coeff · Pauli(label)` given as `(label, coeff)`
     /// pairs in Qiskit order (the rightmost character on qubit 0), without collapsing.
     /// Invalid terms return [`SimError::InvalidObservable`] with the error
-    /// `Observable::from_labels` gives. A stabilizer session takes labels of any length;
-    /// the other sessions build an `Observable`, so at most 64 qubits.
+    /// `Observable::from_labels` gives. Stabilizer and MPS sessions take labels of any
+    /// length (wider than 64 qubits they contract each label directly); the other
+    /// sessions, and every session of at most 64 qubits, build an `Observable`.
     pub fn expectation_labels(&mut self, terms: &[(&str, f64)]) -> Result<f64, SimError> {
         let n = self.num_qubits();
-        if !matches!(self.state, Engine::Stabilizer(_)) || n <= 64 {
+        if !matches!(self.state, Engine::Stabilizer(_) | Engine::Mps(_)) || n <= 64 {
             let observable = Observable::from_labels(terms).map_err(SimError::InvalidObservable)?;
             return self.expectation(&observable);
         }
@@ -432,15 +433,27 @@ impl Session {
             });
         }
         self.flush()?;
-        let Engine::Stabilizer(st) = &mut self.state else {
-            unreachable!("checked above");
-        };
         let mut total = 0.0;
-        for &(label, coeff) in terms {
-            let value = st
-                .expectation(label)
-                .expect("labels were checked: IXYZ only, n characters each");
-            total += coeff * f64::from(value);
+        match &mut self.state {
+            Engine::Stabilizer(st) => {
+                for &(label, coeff) in terms {
+                    let value = st
+                        .expectation(label)
+                        .expect("labels were checked: IXYZ only, n characters each");
+                    total += coeff * f64::from(value);
+                }
+            }
+            Engine::Mps(mps) => {
+                // The same per-term contraction and summation order as
+                // `MpsState::expectation`, without the 64-qubit `PauliString`.
+                for &(label, coeff) in terms {
+                    let value = mps
+                        .expectation_label(label)
+                        .expect("labels were checked: IXYZ only, n characters each");
+                    total += coeff * value;
+                }
+            }
+            _ => unreachable!("checked above: only stabilizer and MPS sessions get here"),
         }
         Ok(total)
     }
@@ -450,8 +463,8 @@ impl Session {
     /// `SparsePauliOp.from_sparse_list`): `("ZZZZ", &[1, 2, 4, 5], 1.0)` is a weight-4 Z
     /// check whatever the session's width. Each term is expanded to a dense label with
     /// [`qcore_ir::sparse_label`], whose errors come back as
-    /// [`SimError::InvalidObservable`]; a stabilizer session takes any width, the others
-    /// at most 64 qubits.
+    /// [`SimError::InvalidObservable`]; stabilizer and MPS sessions take any width, the
+    /// others at most 64 qubits.
     pub fn expectation_sparse(&mut self, terms: &[(&str, &[usize], f64)]) -> Result<f64, SimError> {
         let n = self.num_qubits();
         let labels = terms

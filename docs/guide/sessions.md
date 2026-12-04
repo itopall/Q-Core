@@ -75,9 +75,10 @@ coin flips: [0, 0, 1, 0, 1, 1, 0, 0]
 
 Sessions take `noise=` (each session is one trajectory: gates get errors as they run,
 readout errors flip the reported bit, not the state) and `method="statevector"`
-(default), `"mps"` (hundreds of qubits while entanglement stays low;
-`probabilities` and `statevector` then need at most 30 qubits, `sample` at most 64,
-and `truncation()` reports the truncation so far), `"density_matrix"` (at most 14
+(default), `"mps"` (hundreds of qubits while entanglement stays low; `expectation`
+and `expectation_values` take dense or sparse terms at any width, `probabilities` and
+`statevector` need at most 30 qubits, `sample` at most 64, and `truncation()` reports
+the truncation so far), `"density_matrix"` (at most 14
 qubits; exact noise, `statevector()` raises `ValueError`) or `"stabilizer"`.
 
 ## Thousands of qubits: stabilizer sessions

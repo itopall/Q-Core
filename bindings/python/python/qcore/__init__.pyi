@@ -230,9 +230,11 @@ class Session:
     the state). Peeks show the trajectory's current state.
 
     With `method="mps"` the state is a matrix-product state: sessions of hundreds of
-    qubits work while entanglement stays low. `probabilities` and `statevector` then
-    need at most 30 qubits, `sample` at most 64, and `truncation()` reports how far
-    truncation (`max_bond`, `truncation_threshold`, as in `run_mps`) moved the state.
+    qubits work while entanglement stays low. `expectation` and `expectation_values` take
+    observables of any width (sparse terms save writing full-width labels);
+    `probabilities` and `statevector` need at most 30 qubits, `sample` at most 64, and
+    `truncation()` reports how far truncation (`max_bond`, `truncation_threshold`, as in
+    `run_mps`) moved the state.
 
     With `method="density_matrix"` (at most 14 qubits) the state is the density matrix
     ρ, the exact average over noisy trajectories: gate errors are channels and draw
