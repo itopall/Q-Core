@@ -1,0 +1,132 @@
+# Circuits, counts and seeds
+
+## A first circuit
+
+A `Circuit` has a fixed number of qubits and classical bits. Gate methods append one
+operation each and check it at once: a qubit out of range raises `ValueError`.
+`run(circuit, shots, seed=...)` samples the circuit and returns a `dict` from
+bitstring to count. `statevector(circuit)` returns the final amplitudes of a circuit
+without measurements as a NumPy array.
+
+<!-- example: bindings/python/examples/first_circuit.py -->
+```python
+"""Build a Bell circuit, sample it, and look at its state."""
+
+import qcore
+
+bell = qcore.Circuit(2, 2)  # 2 qubits, 2 classical bits
+bell.h(0)
+bell.cx(0, 1)
+bell.measure_all()  # qubit i -> clbit i
+
+counts = qcore.run(bell, 1000, seed=1)
+print(dict(sorted(counts.items())))  # bitstrings: highest clbit first
+
+# Without measurements, ask for the state itself.
+pair = qcore.Circuit(2)
+pair.h(0)
+pair.cx(0, 1)
+psi = qcore.statevector(pair)  # complex128 NumPy array, index = basis state
+print([round(float(abs(a)) ** 2, 3) for a in psi])
+
+# Qubit q is bit q of the index: X on qubit 0 alone gives index 1, bitstring "01".
+flip = qcore.Circuit(2, 2)
+flip.x(0)
+flip.measure_all()
+print(qcore.run(flip, 5, seed=1))
+```
+
+<!-- output: bindings/python/examples/first_circuit.py -->
+```text
+{'00': 493, '11': 507}
+[0.5, 0.0, 0.0, 0.5]
+{'01': 5}
+```
+
+Two conventions, both Qiskit's:
+
+- **Qubit `q` is bit `q` of a basis-state index** (little-endian): amplitude `psi[i]`
+  belongs to the state where qubit `q` is `(i >> q) & 1`.
+- **Bitstrings put the highest classical bit first**: in `"01"`, clbit 0 is the
+  rightmost character. `measure_all()` measures qubit `i` into clbit `i`;
+  `measure(qubit, clbit)` picks the bit.
+
+The gate set: `x y z h s sdg t tdg`, rotations `rx ry rz` and phase `p`, two-qubit
+`cx cz swap rzz cp`, multi-controlled `mcz`, and the non-unitary `measure`, `reset`
+and `delay` (see [Noise](noise.md#idle-noise)). Gate matrices and angle conventions
+are Qiskit's: `rz(θ) = diag(e^{-iθ/2}, e^{iθ/2})`. More gates (`u`, `ccx`, `cswap`,
+controlled and inverted gates, …) are available through
+[OpenQASM 3 import](qasm.md), which lowers them to this set.
+
+## Seeds and reproducibility
+
+All randomness comes from one seeded generator: the same circuit, shots, seed and
+options give the same counts on every machine and thread count, for a given Q-Core
+version. `seed` defaults to 0, so leaving it out is reproducible too; vary it to get
+independent samples.
+
+<!-- example: bindings/python/examples/reproducibility.py -->
+```python
+"""Seeds make every run repeatable."""
+
+import qcore
+
+c = qcore.Circuit(3, 3)
+for q in range(3):
+    c.h(q)
+c.measure_all()
+
+a = qcore.run(c, 100, seed=42)
+b = qcore.run(c, 100, seed=42)
+other = qcore.run(c, 100, seed=43)
+print("same seed, same counts:", a == b)
+print("other seed, same counts:", a == other)
+print("total shots:", sum(a.values()))
+```
+
+<!-- output: bindings/python/examples/reproducibility.py -->
+```text
+same seed, same counts: True
+other seed, same counts: False
+total shots: 100
+```
+
+A later Q-Core version may change the counts for a seed; the
+[changelog](../../CHANGELOG.md) says when.
+
+## Parameters
+
+A `Param(i)` stands for `values[i]` until `bind(values)` returns a concrete copy, so
+an ansatz is built once and bound per evaluation. Parameters scale (`0.5 * Param(1)`,
+`-Param(0)`); every rotation, `p`, `rzz` and `cp` takes them. Running or simulating a
+circuit with unbound parameters raises `ValueError`.
+
+<!-- example: bindings/python/examples/parameters.py -->
+```python
+"""Parametric circuits: build once, bind many times."""
+
+import math
+
+import qcore
+
+theta = qcore.Param(0)  # the angle values[0] once bound
+c = qcore.Circuit(1)
+c.ry(theta, 0)
+c.rz(-0.5 * qcore.Param(1), 0)  # a scaled parameter: -0.5 * values[1]
+print("parameters:", c.num_params)
+
+for value in (0.0, math.pi / 2, math.pi):
+    bound = c.bind([value, 0.3])
+    p1 = qcore.expectation(bound, [("I", 0.5), ("Z", -0.5)])  # P(1) = (1 - <Z>) / 2
+    print(f"theta = {value:.4f}: P(1) = {p1:.4f}")
+```
+
+<!-- output: bindings/python/examples/parameters.py -->
+```text
+parameters: 2
+theta = 0.0000: P(1) = 0.0000
+theta = 1.5708: P(1) = 0.5000
+theta = 3.1416: P(1) = 1.0000
+```
+
+Next: [choosing a backend](backends.md).

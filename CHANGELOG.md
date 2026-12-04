@@ -7,6 +7,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- **User guide.** `docs/guide/` walks a new user through installing Q-Core and
+  using each feature from Python (circuits and seeds, every backend and
+  `method="auto"`, exact and shot-based expectation values, noise, `Session`,
+  OpenQASM 3 and Qiskit interop) and briefly from Rust, plus its limitations.
+  Every code block is a copy of an example in `bindings/python/examples/` or
+  `crates/{qcore-rt,qcore-qasm}/examples/`; `bindings/python/tests/test_examples.py`
+  checks blocks and shown outputs against the files (`tools/sync_guide.py` rewrites
+  them), and the crates' `tests/examples.rs` run the Rust examples. The README's
+  long usage sections moved into the guide; CI also runs on changes to
+  `docs/guide/`. ([#105](https://github.com/itopall/Q-Core/issues/105))
+
 ## [0.4.0] — 2026-12-04
 
 Adds the `delay` op with idle (thermal-relaxation) noise matching Qiskit Aer,

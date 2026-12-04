@@ -1,0 +1,31 @@
+# Q-Core user guide
+
+Q-Core is a classical quantum-circuit simulator with a Python module (`qcore`) and a
+Rust library. This guide shows how to use it; the design decisions behind it are in
+[docs/DESIGN.md](../DESIGN.md).
+
+1. [Install](install.md) — the Python wheel, or a build from source
+2. [Circuits, counts and seeds](circuits.md) — build a circuit, sample it, read the
+   results, parameters, reproducibility
+3. [Choosing a backend](backends.md) — state vector, stabilizer, matrix-product
+   state, density matrix, `method="auto"`
+4. [Expectation values](expectation.md) — exact values and the shot-based estimator
+5. [Noise](noise.md) — gate, readout and idle errors, as in Qiskit Aer
+6. [Interactive sessions](sessions.md) — step-by-step programs and games
+7. [OpenQASM 3 and Qiskit](qasm.md) — import, export, the supported subset
+8. [Rust](rust.md) — the same features from the Rust crates
+9. [Limitations](limitations.md) — what Q-Core does not do
+
+Every code block in this guide is a copy of a file in
+[`bindings/python/examples/`](../../bindings/python/examples) or a crate's
+`examples/` folder, and every output shown is what that file prints.
+`bindings/python/tests/test_examples.py` and the crates' `tests/examples.rs` run
+them, so the guide cannot drift from the code. After changing an example, rewrite
+the blocks with `.venv-fixtures/bin/python -I tools/sync_guide.py`.
+
+Run an example from the repository root:
+
+```bash
+python bindings/python/examples/first_circuit.py
+cargo run -p qcore-rt --example bell
+```
