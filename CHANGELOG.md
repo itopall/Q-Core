@@ -9,6 +9,18 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- **Mapped `Session.apply`.** `Session.apply(circuit, qubits=[...])` in Python and
+  `Session::apply_on(&circuit, &qubits)` in Rust apply a circuit narrower than the
+  session: circuit qubit `i` acts on session qubit `qubits[i]`. A one-gate correction
+  on a 49-qubit code no longer needs a 49-qubit circuit. The call is `apply` of the
+  full-width circuit with every op moved, so it gives the same outcomes per seed on
+  every backend, and noise rules that name qubits name session qubits. The returned
+  bits are still the circuit's own clbits (no `clbits=` map: a session has no
+  classical register). A map of the wrong length, a repeated qubit or one out of
+  range is an error that leaves the session unchanged (new `SimError` variants
+  `QubitMapSizeMismatch` and `DuplicateQubit`). Calls without `qubits` are unchanged.
+  The error-correction examples use it. ([#116](https://github.com/itopall/Q-Core/issues/116),
+  [#120](https://github.com/itopall/Q-Core/pull/120))
 - **`Circuit.id(q)` in Python, the idle-noise hook.** The identity gate was in the IR
   and in the noise model's gate names (`"id"`) but had no Python method; the only
   idle hook was a zero-length `delay`. `Circuit.id(q)` is now exposed (and

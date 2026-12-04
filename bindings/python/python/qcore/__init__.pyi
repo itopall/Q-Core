@@ -261,8 +261,13 @@ class Session:
     @property
     def num_qubits(self) -> int:
         """The number of qubits."""
-    def apply(self, circuit: Circuit) -> list[bool]:
-        """Applies a bound circuit on the session's qubits; returns its classical bits."""
+    def apply(self, circuit: Circuit, qubits: Optional[list[int]] = None) -> list[bool]:
+        """Applies a bound circuit on the session's qubits; returns its classical bits
+        (`False` where nothing measured into them).
+
+        With `qubits`, the circuit may be narrower than the session: its qubit `i` acts
+        on session qubit `qubits[i]` (distinct, one per circuit qubit), and noise rules
+        name session qubits."""
     def measure(self, qubit: int) -> bool:
         """Measures `qubit` (collapses the state); returns the outcome."""
     def reset(self, qubit: int) -> None:

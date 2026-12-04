@@ -5,8 +5,13 @@ that a program drives step by step — a game turn, a measurement whose outcome 
 the next move, a tutorial that shows the state between gates.
 
 - `apply(circuit)` queues a bound circuit on the session's qubits and returns its
-  classical bits (the circuit may measure). Queued gates run at the next peek or
-  measurement, so many small `apply` calls cost little.
+  classical bits (the circuit may measure; bits it never writes come back `False`).
+  Queued gates run at the next peek or measurement, so many small `apply` calls cost
+  little.
+- `apply(circuit, qubits=[...])` applies a circuit narrower than the session: its
+  qubit `i` acts on session qubit `qubits[i]`. It gives the same outcomes per seed as
+  the full-width circuit with the gates moved there, and noise rules that name qubits
+  name session qubits.
 - **Peeks** never collapse the state: `probabilities()`, `probability(q)` (of reading
   1), `statevector()`, `density_matrix()`, `expectation(terms)`,
   `expectation_values(terms)` (one value per term) and `sample(shots)` (basis-state
@@ -147,8 +152,9 @@ ValueError: op 0 is not a Clifford operation; use the state-vector backend
 Mid-circuit measurement and reset make a stabilizer session a natural home for an
 error-correction loop: each round's `apply` resets the ancillas, entangles them with
 the data and returns the measured syndrome, and the program decides the next gate from
-it. Noise that should strike idle data qubits can hang on an `id` gate
-(`Circuit.id(q)`, `gates=["id"]`), and `expectation` peeks at a check without measuring it.
+it — a one-qubit circuit placed with `qubits=[q]`. Noise that should strike idle data
+qubits can hang on an `id` gate (`Circuit.id(q)`, `gates=["id"]`), and `expectation`
+peeks at a check without measuring it.
 
 <!-- example: bindings/python/examples/qec_repetition.py -->
 ```python
@@ -171,9 +177,9 @@ for clbit, (a, b, anc) in enumerate([(0, 1, 3), (1, 2, 4)]):
     syndrome_round.cx(b, anc)
     syndrome_round.measure(anc, clbit)
 
-flip = qcore.Circuit(5)
-flip.x(1)  # the player's move: flip the middle data qubit
-s.apply(flip)
+x = qcore.Circuit(1)  # one X gate, placed on any session qubit by `apply(..., qubits=)`
+x.x(0)
+s.apply(x, qubits=[1])  # the player's move: flip the middle data qubit
 
 # Peek: which checks fire? <Z0 Z1> and <Z1 Z2> are exact, and the state does not move.
 print("<Z0 Z1>, <Z1 Z2> =", s.expectation([("IIIZZ", 1.0)]), s.expectation([("IIZZI", 1.0)]))
@@ -183,9 +189,7 @@ for r in range(6):
     syndrome = tuple(int(b) for b in s.apply(syndrome_round))
     culprit = culprit_of.get(syndrome)
     if culprit is not None:
-        fix = qcore.Circuit(5)
-        fix.x(culprit)
-        s.apply(fix)
+        s.apply(x, qubits=[culprit])
     print(f"round {r}: syndrome {syndrome} -> fix", "nothing" if culprit is None else culprit)
 print("data reads", [int(s.measure(q)) for q in range(3)])
 ```

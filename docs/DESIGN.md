@@ -109,6 +109,18 @@ First consumer: **algorithms**, because their results are mathematically checkab
    rounding. Errors (circuit size, unbound parameters, qubit range) are returned at
    the call and leave the session unchanged, generator included.
 
+   `apply` takes a circuit of the session's width and returns that circuit's clbits,
+   `false` where nothing measured into them. `apply_on(circuit, qubits)` (Python
+   `apply(circuit, qubits=[...])`, #116) takes a narrower circuit: circuit qubit `i`
+   acts on session qubit `qubits[i]`. It is `apply` of the full-width circuit with
+   every op moved (O(ops + n), the state is not touched), so it gives the same
+   outcomes per seed as that circuit and noise rules name session qubits. There is no
+   clbit map: a session has no classical register, so the result stays the circuit's
+   own clbits. A map whose length is not the circuit's width
+   (`QubitMapSizeMismatch`), with a repeated qubit (`DuplicateQubit`) or one out of
+   range is an error like the others. Narrower circuits are never placed on qubits
+   `0..k−1` implicitly.
+
    `Session::with_noise` (Python `Session(n, seed, noise=model)`) runs a session
    under a `NoiseModel` (decision 11). The session is one trajectory, sampled like one
    shot of the noisy state-vector backend through the public
