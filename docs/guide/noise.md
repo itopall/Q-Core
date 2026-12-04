@@ -61,7 +61,7 @@ Every gate-error method takes `gates` and `qubits`, with Qiskit Aer's meaning
 (`add_all_qubit_quantum_error` / `add_quantum_error`):
 
 - `gates=[...]` names the ops the error follows: Aer's gate names (`"h"`, `"cx"`,
-  `"rx"`, `"mcphase"` for `mcz`, …) plus `"measure"`, `"reset"` and `"delay"`. An
+  `"rx"`, `"mcphase"` for `mcz`, …; `"id"` for `Circuit.id`) plus `"measure"`, `"reset"` and `"delay"`. An
   error on `measure` acts just before the measurement.
 - `qubits=[...]` limits it to exactly those qubits; there it **replaces** the errors
   given without `qubits`.
@@ -112,6 +112,10 @@ Two-qubit Kraus operators use Qiskit's index order, `x0 + 2*x1` with `x0` the ga
 first qubit, as `qiskit_aer.noise.kraus_error`.
 
 ## Idle noise
+
+`Circuit.id(q)` is the identity on qubit `q` and the simplest idle hook: it changes no
+state on any backend, and an error rule naming `"id"` (`gates=["id"]`) strikes it, as
+in Aer. Put one on every idle qubit where a step of noise should act.
 
 `Circuit.delay(duration, q, unit="dt")` makes qubit `q` wait (`unit` is `"dt"`,
 `"ns"`, `"us"`, `"ms"` or `"s"`). Without errors it is the identity on every backend.

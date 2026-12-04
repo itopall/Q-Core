@@ -150,8 +150,8 @@ Mid-circuit measurement and reset make a stabilizer session a natural home for a
 error-correction loop: each round's `apply` resets the ancillas, entangles them with
 the data and returns the measured syndrome, and the program decides the next gate from
 it — a one-qubit circuit placed with `qubits=[q]`. Noise that should strike idle data
-qubits can hang on a zero-length `delay` (`gates=["delay"]`), and `expectation` peeks
-at a check without measuring it.
+qubits can hang on an `id` gate (`Circuit.id(q)`, `gates=["id"]`), and `expectation`
+peeks at a check without measuring it.
 
 <!-- example: bindings/python/examples/qec_repetition.py -->
 ```python
@@ -162,12 +162,12 @@ import qcore
 
 # Data qubits 0-2, ancillas 3 (checks Z0 Z1) and 4 (checks Z1 Z2).
 noise = qcore.NoiseModel()
-noise.add_pauli([("X", 0.05)], gates=["delay"])  # idle bit flips, struck at each `delay`
+noise.add_pauli([("X", 0.05)], gates=["id"])  # idle bit flips, struck at each `id`
 s = qcore.Session(5, seed=4, method="stabilizer", noise=noise)
 
 syndrome_round = qcore.Circuit(5, 2)
 for q in range(3):
-    syndrome_round.delay(0, q)  # a zero-length idle: where the noise acts
+    syndrome_round.id(q)  # an idle step: where the noise acts
 for clbit, (a, b, anc) in enumerate([(0, 1, 3), (1, 2, 4)]):
     syndrome_round.reset(anc)
     syndrome_round.cx(a, anc)

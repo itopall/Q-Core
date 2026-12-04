@@ -21,6 +21,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `QubitMapSizeMismatch` and `DuplicateQubit`). Calls without `qubits` are unchanged.
   The error-correction examples use it. ([#116](https://github.com/itopall/Q-Core/issues/116),
   [#120](https://github.com/itopall/Q-Core/pull/120))
+- **`Circuit.id(q)` in Python, the idle-noise hook.** The identity gate was in the IR
+  and in the noise model's gate names (`"id"`) but had no Python method; the only
+  idle hook was a zero-length `delay`. `Circuit.id(q)` is now exposed (and
+  `Circuit::id` in Rust); a rule with `gates=["id"]` adds its errors there on every
+  backend and `Session`, matching Aer, and `id` round-trips through OpenQASM. The QEC
+  example uses it instead of `delay(0, q)`. ([#115](https://github.com/itopall/Q-Core/issues/115))
 - **Error-correction example.** `bindings/python/examples/qec/qec_game.py` plays
   the repetition code and the rotated surface code (d = 3, 5, …) on a stabilizer
   `Session`: the player and a Pauli noise model flip qubits between syndrome rounds

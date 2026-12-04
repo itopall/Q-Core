@@ -170,10 +170,10 @@ def pauli_label(n, ops):
 
 
 def append_round(circuit, code, clbit_offset):
-    """One syndrome round: every data qubit idles (a `delay`, where noise strikes), then
+    """One syndrome round: every data qubit idles (an `id`, where noise strikes), then
     each Z check and each X check is measured into its own ancilla and clbit."""
     for q in range(code.num_data):
-        circuit.delay(0, q)
+        circuit.id(q)
     for i, check in enumerate(code.z_checks):
         a = code.z_ancilla(i)
         circuit.reset(a)
@@ -229,9 +229,9 @@ def noise_model(code, p, p_meas=None):
     noise = qcore.NoiseModel()
     if p > 0:
         if code.name == "repetition":
-            noise.add_pauli([("X", p)], gates=["delay"])
+            noise.add_pauli([("X", p)], gates=["id"])
         else:
-            noise.add_pauli([("X", p / 3), ("Y", p / 3), ("Z", p / 3)], gates=["delay"])
+            noise.add_pauli([("X", p / 3), ("Y", p / 3), ("Z", p / 3)], gates=["id"])
     p_meas = p if p_meas is None else p_meas
     if p_meas > 0:
         noise.add_readout(p_meas, p_meas)
