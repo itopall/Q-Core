@@ -450,6 +450,16 @@ class GameResult:
     won: bool
 
 
+def _one_qubit(pauli):
+    c = qcore.Circuit(1)
+    {"X": c.x, "Y": c.y, "Z": c.z}[pauli](0)
+    return c
+
+
+# One-qubit Pauli circuits, applied to any session qubit with `apply(..., qubits=[q])`.
+PAULI = {pauli: _one_qubit(pauli) for pauli in "XYZ"}
+
+
 def play(code, flips=(), rounds=3, logical=0, p=0.0, seed=0, decoder="matching", out=print):
     """Plays one game and returns a `GameResult`; `out` receives the narration."""
     check_code(code)
@@ -472,10 +482,8 @@ def play(code, flips=(), rounds=3, logical=0, p=0.0, seed=0, decoder="matching",
     for r in range(rounds):
         injected = by_round.get(r, [])
         if injected:
-            c = qcore.Circuit(n)
             for pauli, q in injected:
-                {"X": c.x, "Y": c.y, "Z": c.z}[pauli](q)
-            s.apply(c)
+                s.apply(PAULI[pauli], qubits=[q])
             out(f"  round {r}: player flips " + ", ".join(f"{pa}{q}" for pa, q in injected))
         # Exact peek before measuring: which checks would fire (<S> = -1)? Round 0's
         # X checks are still random (<S> = 0) because |0...0> is not their eigenstate.
@@ -512,12 +520,10 @@ def play(code, flips=(), rounds=3, logical=0, p=0.0, seed=0, decoder="matching",
         out(grid(code, flips, corr_x, corr_z))
 
     before = sign * s.expectation([(zl_label, 1.0)])
-    fix = qcore.Circuit(n)
     for q in sorted(corr_x):
-        fix.x(q)
+        s.apply(PAULI["X"], qubits=[q])
     for q in sorted(corr_z):
-        fix.z(q)
-    s.apply(fix)
+        s.apply(PAULI["Z"], qubits=[q])
     after = sign * s.expectation([(zl_label, 1.0)])
     # Z checks should read +1 again; X checks their (random) round-0 values.
     reference = [1] * nz + [-1 if b else 1 for b in x_hist[0]]

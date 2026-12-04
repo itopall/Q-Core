@@ -215,7 +215,7 @@ impl Session {
     /// A purely unitary circuit is queued; a circuit with measure or reset runs at
     /// once, after the queue. On error nothing is applied or queued; a stabilizer
     /// session returns [`SimError::NotClifford`] for a circuit with an op that is not
-    /// Clifford.
+    /// Clifford. [`Session::apply_on`] applies a narrower circuit to chosen qubits.
     pub fn apply(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
         if circuit.num_qubits() != self.num_qubits() {
             return Err(SimError::CircuitSizeMismatch {
@@ -243,6 +243,40 @@ impl Session {
             }
         }
         Ok(vec![false; circuit.num_clbits()])
+    }
+
+    /// Applies a bound circuit narrower than (or as wide as) the session with its qubit
+    /// `i` on session qubit `qubits[i]`, and returns its classical register as
+    /// [`Session::apply`] does: one bit per clbit of `circuit`, `false` where nothing
+    /// measured into it.
+    ///
+    /// The call is [`Session::apply`] of the full-width circuit with every op moved to
+    /// the mapped qubits, so it gives the same outcomes per seed, and the noise model's
+    /// qubit rules name session qubits. `qubits` must list `circuit.num_qubits()`
+    /// distinct session qubits ([`SimError::QubitMapSizeMismatch`],
+    /// [`SimError::DuplicateQubit`], [`SimError::QubitOutOfRange`]); on any error nothing
+    /// is applied or queued.
+    pub fn apply_on(&mut self, circuit: &Circuit, qubits: &[usize]) -> Result<Vec<bool>, SimError> {
+        if qubits.len() != circuit.num_qubits() {
+            return Err(SimError::QubitMapSizeMismatch {
+                circuit: circuit.num_qubits(),
+                qubits: qubits.len(),
+            });
+        }
+        let mut used = vec![false; self.num_qubits()];
+        for &q in qubits {
+            self.check(q)?;
+            if std::mem::replace(&mut used[q], true) {
+                return Err(SimError::DuplicateQubit { qubit: q });
+            }
+        }
+        let mut mapped = Circuit::new(self.num_qubits(), circuit.num_clbits());
+        for op in circuit.ops() {
+            mapped.push(map_op(op, qubits)).expect(
+                "distinct in-range qubits and the circuit's own clbits keep every op valid",
+            );
+        }
+        self.apply(&mapped)
     }
 
     /// Measures `qubit` in the Z basis, collapsing the state.
@@ -496,6 +530,41 @@ impl Session {
                 out
             }
         }
+    }
+}
+
+/// `op` with circuit qubit `i` moved to `qubits[i]`; clbits, angles and durations
+/// unchanged.
+fn map_op(op: &Op, qubits: &[usize]) -> Op {
+    let m = |q: usize| qubits[q];
+    match *op {
+        Op::Gate { gate, target } => Op::Gate {
+            gate,
+            target: m(target),
+        },
+        Op::Cx { control, target } => Op::Cx {
+            control: m(control),
+            target: m(target),
+        },
+        Op::Cz { a, b } => Op::Cz { a: m(a), b: m(b) },
+        Op::Swap { a, b } => Op::Swap { a: m(a), b: m(b) },
+        Op::Mcp {
+            qubits: ref qs,
+            lambda,
+        } => Op::Mcp {
+            qubits: qs.iter().map(|&q| m(q)).collect(),
+            lambda,
+        },
+        Op::Measure { qubit, clbit } => Op::Measure {
+            qubit: m(qubit),
+            clbit,
+        },
+        Op::Reset { qubit } => Op::Reset { qubit: m(qubit) },
+        Op::Delay { qubit, duration } => Op::Delay {
+            qubit: m(qubit),
+            duration,
+        },
+        Op::Barrier => Op::Barrier,
     }
 }
 

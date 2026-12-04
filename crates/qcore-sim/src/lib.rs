@@ -63,6 +63,16 @@ pub enum SimError {
         qubit: usize,
         num_qubits: usize,
     },
+    /// A qubit map for a narrower circuit lists a different number of qubits than the
+    /// circuit has.
+    QubitMapSizeMismatch {
+        circuit: usize,
+        qubits: usize,
+    },
+    /// A qubit map lists the same qubit twice.
+    DuplicateQubit {
+        qubit: usize,
+    },
     /// The stabilizer backend got an op that is not Clifford (`index` in `ops()`).
     NotClifford {
         index: usize,
@@ -116,6 +126,13 @@ impl fmt::Display for SimError {
             }
             SimError::QubitOutOfRange { qubit, num_qubits } => {
                 write!(f, "qubit {qubit} out of range for {num_qubits} qubits")
+            }
+            SimError::QubitMapSizeMismatch { circuit, qubits } => write!(
+                f,
+                "circuit has {circuit} qubits, qubit map lists {qubits}"
+            ),
+            SimError::DuplicateQubit { qubit } => {
+                write!(f, "qubit {qubit} appears twice in the qubit map")
             }
             SimError::NotClifford { index } => write!(
                 f,

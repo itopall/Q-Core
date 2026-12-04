@@ -879,6 +879,78 @@ def runtime_signature(obj):
             if p.name != "self"]
 
 
+class MappedApplyTests(unittest.TestCase):
+    """`Session.apply(circuit, qubits=...)` on every method."""
+
+    METHODS = ("statevector", "stabilizer", "mps", "density_matrix")
+    MAP = [4, 2, 5]  # no circuit qubit keeps its index
+
+    @staticmethod
+    def build(c, q):
+        c.h(q[0])
+        c.cx(q[0], q[2])
+        c.s(q[1])
+        c.swap(q[1], q[0])
+        c.measure(q[1], 0)
+        c.reset(q[2])
+        c.h(q[2])
+        c.cz(q[2], q[0])
+        c.measure(q[0], 2)
+        c.measure(q[2], 1)
+
+    @staticmethod
+    def noise():
+        model = qcore.NoiseModel()
+        model.add_pauli([("X", 0.2)], gates=["h", "s"], qubits=[5])
+        model.add_depolarizing(0.1, num_qubits=2, gates=["cx", "cz", "swap"], qubits=[2, 4])
+        model.add_readout(0.2, 0.1, qubits=[4])
+        return model
+
+    def test_mapped_apply_matches_the_full_width_circuit(self):
+        narrow, wide = qcore.Circuit(3, 4), qcore.Circuit(6, 4)
+        self.build(narrow, [0, 1, 2])
+        self.build(wide, self.MAP)
+        for method in self.METHODS:
+            for noise in (None, self.noise()):
+                mapped = qcore.Session(6, seed=5, noise=noise, method=method)
+                full = qcore.Session(6, seed=5, noise=noise, method=method)
+                for _ in range(20):
+                    bits = mapped.apply(narrow, qubits=self.MAP)
+                    self.assertEqual(len(bits), 4)
+                    self.assertFalse(bits[3])  # never measured into
+                    self.assertEqual(bits, full.apply(wide), method)
+                np.testing.assert_array_equal(mapped.probabilities(), full.probabilities())
+                np.testing.assert_array_equal(mapped.sample(32), full.sample(32))
+
+    def test_noise_rules_name_session_qubits(self):
+        model = qcore.NoiseModel()
+        model.add_pauli([("X", 1.0)], gates=["x"], qubits=[3])
+        flip = qcore.Circuit(1)
+        flip.x(0)
+        for method in self.METHODS:
+            s = qcore.Session(4, noise=model, method=method)
+            s.apply(flip, qubits=[3])  # undone by the certain error on session qubit 3
+            s.apply(flip, qubits=[0])  # circuit qubit 0 has no rule of its own
+            self.assertEqual(s.probability(3), 0.0, method)
+            self.assertEqual(s.probability(0), 1.0, method)
+
+    def test_bad_qubit_maps_raise_and_change_nothing(self):
+        bell = qcore.Circuit(2, 2)
+        bell.h(0)
+        bell.cx(0, 1)
+        bell.measure_all()
+        for method in self.METHODS:
+            s, fresh = (qcore.Session(4, seed=2, method=method) for _ in range(2))
+            for qubits, message in (([1], "lists 1"), ([0, 1, 2], "lists 3"),
+                                    ([2, 2], "twice"), ([0, 4], "out of range")):
+                with self.assertRaisesRegex(ValueError, message):
+                    s.apply(bell, qubits=qubits)
+            with self.assertRaises(OverflowError):
+                s.apply(bell, qubits=[-1, 0])
+            for _ in range(10):
+                self.assertEqual(s.apply(bell, qubits=[3, 1]), fresh.apply(bell, qubits=[3, 1]))
+
+
 class StubTests(unittest.TestCase):
     """`qcore/__init__.pyi` names every runtime class, function, method and parameter, and no more."""
 

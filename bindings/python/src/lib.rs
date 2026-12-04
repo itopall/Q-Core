@@ -961,9 +961,19 @@ impl PySession {
         self.inner.num_qubits()
     }
 
-    /// Applies a bound circuit on the session's qubits; returns its classical bits.
-    fn apply(&mut self, circuit: &PyCircuit) -> PyResult<Vec<bool>> {
-        self.inner.apply(&circuit.inner).map_err(value_error)
+    /// Applies a bound circuit on the session's qubits; returns its classical bits
+    /// (`False` where nothing measured into them).
+    ///
+    /// With `qubits`, the circuit may be narrower than the session: its qubit `i` acts
+    /// on session qubit `qubits[i]` (distinct, one per circuit qubit), and noise rules
+    /// name session qubits.
+    #[pyo3(signature = (circuit, qubits = None))]
+    fn apply(&mut self, circuit: &PyCircuit, qubits: Option<Vec<usize>>) -> PyResult<Vec<bool>> {
+        match qubits {
+            None => self.inner.apply(&circuit.inner),
+            Some(qubits) => self.inner.apply_on(&circuit.inner, &qubits),
+        }
+        .map_err(value_error)
     }
 
     /// Measures `qubit` (collapses the state); returns the outcome.
