@@ -139,4 +139,69 @@ amplitudes: [(0.707+0j), 0j, 0j, 0.707j]
 ValueError: op 0 is not a Clifford operation; use the state-vector backend
 ```
 
+## Error correction: syndrome rounds on a session
+
+Mid-circuit measurement and reset make a stabilizer session a natural home for an
+error-correction loop: each round's `apply` resets the ancillas, entangles them with
+the data and returns the measured syndrome, and the program decides the next gate from
+it. Noise that should strike idle data qubits can hang on a zero-length `delay`
+(`gates=["delay"]`), and `expectation` peeks at a check without measuring it.
+
+<!-- example: bindings/python/examples/qec_repetition.py -->
+```python
+"""A distance-3 bit-flip code on a stabilizer session: each round resets and measures
+two ancillas mid-circuit, a lookup table names the flipped qubit, and a gate fixes it."""
+
+import qcore
+
+# Data qubits 0-2, ancillas 3 (checks Z0 Z1) and 4 (checks Z1 Z2).
+noise = qcore.NoiseModel()
+noise.add_pauli([("X", 0.05)], gates=["delay"])  # idle bit flips, struck at each `delay`
+s = qcore.Session(5, seed=4, method="stabilizer", noise=noise)
+
+syndrome_round = qcore.Circuit(5, 2)
+for q in range(3):
+    syndrome_round.delay(0, q)  # a zero-length idle: where the noise acts
+for clbit, (a, b, anc) in enumerate([(0, 1, 3), (1, 2, 4)]):
+    syndrome_round.reset(anc)
+    syndrome_round.cx(a, anc)
+    syndrome_round.cx(b, anc)
+    syndrome_round.measure(anc, clbit)
+
+flip = qcore.Circuit(5)
+flip.x(1)  # the player's move: flip the middle data qubit
+s.apply(flip)
+
+# Peek: which checks fire? <Z0 Z1> and <Z1 Z2> are exact, and the state does not move.
+print("<Z0 Z1>, <Z1 Z2> =", s.expectation([("IIIZZ", 1.0)]), s.expectation([("IIZZI", 1.0)]))
+
+culprit_of = {(1, 0): 0, (1, 1): 1, (0, 1): 2}  # syndrome -> the one flip that explains it
+for r in range(6):
+    syndrome = tuple(int(b) for b in s.apply(syndrome_round))
+    culprit = culprit_of.get(syndrome)
+    if culprit is not None:
+        fix = qcore.Circuit(5)
+        fix.x(culprit)
+        s.apply(fix)
+    print(f"round {r}: syndrome {syndrome} -> fix", "nothing" if culprit is None else culprit)
+print("data reads", [int(s.measure(q)) for q in range(3)])
+```
+
+<!-- output: bindings/python/examples/qec_repetition.py -->
+```text
+<Z0 Z1>, <Z1 Z2> = -1.0 -1.0
+round 0: syndrome (1, 1) -> fix 1
+round 1: syndrome (0, 0) -> fix nothing
+round 2: syndrome (0, 1) -> fix 2
+round 3: syndrome (1, 1) -> fix 1
+round 4: syndrome (0, 0) -> fix nothing
+round 5: syndrome (0, 0) -> fix nothing
+data reads [0, 0, 0]
+```
+
+A fuller game — repetition and rotated surface codes with X and Z checks over several
+rounds, a matching decoder, and a Monte Carlo table of logical against physical error
+rates sampled with `run(..., method="stabilizer")` — is in
+`bindings/python/examples/qec/qec_game.py` (`python qec_game.py --help`).
+
 Next: [OpenQASM 3 and Qiskit](qasm.md).

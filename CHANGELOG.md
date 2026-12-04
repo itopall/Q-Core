@@ -7,6 +7,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Error-correction example.** `bindings/python/examples/qec/qec_game.py` plays
+  the repetition code and the rotated surface code (d = 3, 5, …) on a stabilizer
+  `Session`: the player and a Pauli noise model flip qubits between syndrome rounds
+  (ancillas reset and measured mid-circuit), exact peeks show which checks fire, a
+  lookup or space-time matching decoder (plain Python) proposes the correction, and a
+  peek of the logical operator shows whether it survived. A Monte Carlo mode samples
+  whole memory experiments with `run(..., method="stabilizer")` and prints logical
+  against physical error rates. The user guide's sessions page shows a short
+  repetition-code loop (`examples/qec_repetition.py`); `tests/test_qec_game.py` is a
+  one-second smoke test. No library change. ([#113](https://github.com/itopall/Q-Core/issues/113))
+
 ## [0.5.0] — 2026-12-04
 
 Adds stabilizer sessions, so Clifford game loops run on up to 10 000 qubits with
