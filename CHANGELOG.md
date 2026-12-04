@@ -7,6 +7,20 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-04
+
+Grew out of an error-correction game built on stabilizer sessions: the example
+itself, and the four API gaps it hit — `Circuit.id` as the idle-noise hook, sparse
+Pauli terms, a narrower circuit applied to chosen session qubits, and every shot's
+bits from `run`. Like 0.5.0, it ships as prebuilt wheels and the sdist attached to the
+GitHub release; nothing is published to crates.io or PyPI.
+
+**Reproducibility.** Counts per seed are unchanged for every circuit, noise model,
+backend and session that worked in 0.5.0; every change adds a call or an argument.
+Rust code that matches `SimError` or `IrError` exhaustively needs arms for the new
+variants (`QubitMapSizeMismatch`, `DuplicateQubit`, `SparsePauliLengthMismatch`,
+`DuplicatePauliQubit`).
+
 ### Added
 
 - **Every shot's bits: `run(..., memory=True)`.** In Python it returns
@@ -17,7 +31,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   (`shot(s)`, `iter()`, `as_slice()`, `counts()`). The shots are the ones the counts
   tally, so counts per seed are unchanged with or without memory; calls without
   `memory` return the dict as before. A decoder no longer parses reversed bitstrings
-  and keeps the shot order. ([#121](https://github.com/itopall/Q-Core/issues/121))
+  and keeps the shot order. ([#121](https://github.com/itopall/Q-Core/issues/121),
+  [#122](https://github.com/itopall/Q-Core/pull/122))
 - **Mapped `Session.apply`.** `Session.apply(circuit, qubits=[...])` in Python and
   `Session::apply_on(&circuit, &qubits)` in Rust apply a circuit narrower than the
   session: circuit qubit `i` acts on session qubit `qubits[i]`. A one-gate correction
@@ -35,7 +50,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   idle hook was a zero-length `delay`. `Circuit.id(q)` is now exposed (and
   `Circuit::id` in Rust); a rule with `gates=["id"]` adds its errors there on every
   backend and `Session`, matching Aer, and `id` round-trips through OpenQASM. The QEC
-  example uses it instead of `delay(0, q)`. ([#115](https://github.com/itopall/Q-Core/issues/115))
+  example uses it instead of `delay(0, q)`. ([#115](https://github.com/itopall/Q-Core/issues/115),
+  [#118](https://github.com/itopall/Q-Core/pull/118))
 - **Sparse Pauli terms.** Observables take `(letters, qubits, coeff)` terms next to
   dense `(label, coeff)` pairs, as Qiskit's `SparsePauliOp.from_sparse_list`: the
   `k`-th letter acts on `qubits[k]`, so `("ZZZZ", [1, 2, 4, 5], 1.0)` is a weight-4
@@ -60,6 +76,24 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   repetition-code loop (`examples/qec_repetition.py`); `tests/test_qec_game.py` is a
   one-second smoke test. No library change. ([#113](https://github.com/itopall/Q-Core/issues/113),
   [#114](https://github.com/itopall/Q-Core/pull/114))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: stabilizer
+sessions refuse every op that is not Clifford, and their `probabilities` and
+`statevector` stop at 30 qubits like the other engines'; sparse Pauli terms reach any
+width only on the stabilizer, the other engines keep the 64-qubit observable limit;
+`Session.apply` maps qubits but not clbits, and reports a clbit nothing measured into
+as `False` (`run`'s memory as 0); noise inserts no idle errors by itself (only on
+explicit `id` and `delay` ops, as Aer; gate durations and scheduling are not
+modelled), has no Kraus channels on three or more qubits and no correlated readout
+errors; shot sharing does not cover gate-error trajectories on the state vector and
+stabilizer (idle relaxation on `delay` included) or MPS; the Python docstrings live
+in `src/lib.rs` and the type stub, kept equal by a test rather than generated from
+one source; the OpenQASM subset takes `pow(k) @` only for a constant integer k and
+`delay` only with a literal duration, and lowers controlled gates to phases and
+one-qubit gates, so `to_qasm3` and noise models see the lowered ops; Qiskit 2.6
+mis-exports an `mcphase` whose angle is a parameter expression.
 
 ## [0.5.0] — 2026-12-04
 
@@ -502,7 +536,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/itopall/Q-Core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/itopall/Q-Core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/itopall/Q-Core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/itopall/Q-Core/releases/tag/v0.3.0
