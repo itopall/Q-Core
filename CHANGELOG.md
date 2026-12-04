@@ -7,6 +7,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-04
+
+Adds the `delay` op with idle (thermal-relaxation) noise matching Qiskit Aer,
+OpenQASM `u1`/`u2`/`u3`, and shares work across shots for circuits with
+mid-circuit measurement or reset. Like 0.3.0, it ships as prebuilt wheels and the
+sdist attached to the GitHub release; nothing is published to crates.io or PyPI.
+
 **Reproducibility.** Counts per seed are unchanged for every circuit and noise model
 that worked in 0.3.0; only models with errors on `delay` or delay relaxation are new.
 A model with delay relaxation counts as a Kraus model on every circuit, so it takes
@@ -20,7 +27,8 @@ shot-by-shot path, shot by shot.
   (`u3 = U`, `u2(φ, λ) = U(π/2, φ, λ)`, `u1 = p`, no extra global phase), also under
   `ctrl @`, `negctrl @`, `inv @`, `pow(k) @` and inside `gate` definitions; their
   controlled forms match Qiskit's `cu1`/`cu2`/`ccu3` against Aer. No IR change.
-  ([#97](https://github.com/itopall/Q-Core/issues/97))
+  ([#97](https://github.com/itopall/Q-Core/issues/97),
+  [#99](https://github.com/itopall/Q-Core/pull/99))
 - **`delay` and idle noise.** A new IR op `Op::Delay { qubit, duration }`
   (`Circuit::delay`, Python `Circuit.delay(duration, q, unit="dt")`), with durations
   in `dt`, `ns`, `us`, `ms` or `s` (an integer for `dt`, as Qiskit). Without errors a
@@ -38,7 +46,7 @@ shot-by-shot path, shot by shot.
   ([#98](https://github.com/itopall/Q-Core/issues/98),
   [#101](https://github.com/itopall/Q-Core/pull/101))
 
-### Changed
+### Performance
 
 - **Faster many-shot runs of circuits with mid-circuit measurement or reset.**
   `run_shots` keeps an outcome tree across shots: the work up to each
@@ -48,7 +56,21 @@ shot-by-shot path, shot by shot.
   any noise model. Measured 4.8–1250× on the state vector, 45–155× on the stabilizer
   and 2.6–23× on the density matrix (`docs/benchmarks/branch-sharing.md`).
   Gate-error trajectories on the state vector and stabilizer, and MPS, still run
-  shot by shot. ([#100](https://github.com/itopall/Q-Core/issues/100))
+  shot by shot. Counts per seed are bitwise unchanged.
+  ([#100](https://github.com/itopall/Q-Core/issues/100),
+  [#102](https://github.com/itopall/Q-Core/pull/102))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: noise
+inserts no idle errors by itself (only on explicit `delay` ops, as Aer; gate
+durations and scheduling are not modelled), has no Kraus channels on three or more
+qubits and no correlated readout errors; shot sharing does not cover gate-error
+trajectories on the state vector and stabilizer (idle relaxation on `delay`
+included) or MPS; the OpenQASM subset takes `pow(k) @` only for a constant integer
+k and `delay` only with a literal duration, and lowers controlled gates to phases
+and one-qubit gates, so `to_qasm3` and noise models see the lowered ops; Qiskit
+2.6 mis-exports an `mcphase` whose angle is a parameter expression.
 
 ## [0.3.0] — 2026-12-03
 
@@ -362,7 +384,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/itopall/Q-Core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/itopall/Q-Core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/itopall/Q-Core/releases/tag/v0.2.0
 [0.1.0]: https://github.com/itopall/Q-Core/releases/tag/v0.1.0
