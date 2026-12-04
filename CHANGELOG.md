@@ -9,6 +9,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- **Every shot's bits: `run(..., memory=True)`.** In Python it returns
+  `(counts, bits)`: the usual counts, and a `(shots, num_clbits)` `uint8` NumPy array
+  whose row `s` is shot `s` in draw order and whose column `i` is clbit `i` (not
+  reversed as in the keys; an unwritten clbit reads 0). Works with every `method`,
+  `"auto"` included. In Rust, `run_memory_on` and `run_auto_memory` return a `Memory`
+  (`shot(s)`, `iter()`, `as_slice()`, `counts()`). The shots are the ones the counts
+  tally, so counts per seed are unchanged with or without memory; calls without
+  `memory` return the dict as before. A decoder no longer parses reversed bitstrings
+  and keeps the shot order. ([#121](https://github.com/itopall/Q-Core/issues/121))
 - **Mapped `Session.apply`.** `Session.apply(circuit, qubits=[...])` in Python and
   `Session::apply_on(&circuit, &qubits)` in Rust apply a circuit narrower than the
   session: circuit qubit `i` acts on session qubit `qubits[i]`. A one-gate correction

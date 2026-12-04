@@ -61,6 +61,79 @@ impl Counts {
     }
 }
 
+/// Every shot's classical register, in the order the shots were drawn.
+///
+/// Shot `s`, clbit `i` is `shot(s)[i]` (clbit order, not reversed as in [`Counts`]
+/// keys). [`Memory::counts`] gives the histogram [`run_on`] returns for the same run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Memory {
+    num_clbits: usize,
+    shots: usize,
+    bits: Vec<bool>,
+}
+
+impl Memory {
+    fn new(num_clbits: usize, shots: usize) -> Self {
+        Memory {
+            num_clbits,
+            shots: 0,
+            bits: Vec::with_capacity(num_clbits.saturating_mul(shots)),
+        }
+    }
+
+    pub fn shots(&self) -> usize {
+        self.shots
+    }
+
+    pub fn num_clbits(&self) -> usize {
+        self.num_clbits
+    }
+
+    /// The register of shot `s` (clbit `i` at index `i`), or `None` past the last shot.
+    pub fn shot(&self, s: usize) -> Option<&[bool]> {
+        (s < self.shots).then(|| &self.bits[s * self.num_clbits..(s + 1) * self.num_clbits])
+    }
+
+    /// The registers in shot order.
+    pub fn iter(&self) -> impl Iterator<Item = &[bool]> {
+        (0..self.shots).map(|s| &self.bits[s * self.num_clbits..(s + 1) * self.num_clbits])
+    }
+
+    /// All registers back to back, shot-major: shot `s`, clbit `i` at
+    /// `s * num_clbits() + i`.
+    pub fn as_slice(&self) -> &[bool] {
+        &self.bits
+    }
+
+    /// The histogram of the shots, as [`run_on`] returns it.
+    pub fn counts(&self) -> Counts {
+        let mut counts = Counts::default();
+        for clbits in self.iter() {
+            counts.record(clbits);
+        }
+        counts
+    }
+}
+
+/// Where a run puts each shot's register: a histogram or the full memory.
+trait Recorder {
+    fn record(&mut self, clbits: &[bool]);
+}
+
+impl Recorder for Counts {
+    fn record(&mut self, clbits: &[bool]) {
+        Counts::record(self, clbits);
+    }
+}
+
+impl Recorder for Memory {
+    fn record(&mut self, clbits: &[bool]) {
+        debug_assert_eq!(clbits.len(), self.num_clbits);
+        self.bits.extend_from_slice(clbits);
+        self.shots += 1;
+    }
+}
+
 /// Runs `circuit` for `shots` shots on the default state-vector backend.
 ///
 /// The same `seed` always yields the same counts (for a given Q-Core version). A
@@ -92,12 +165,36 @@ pub fn run_on(
     shots: usize,
     seed: u64,
 ) -> Result<Counts, SimError> {
+    record_on(backend, circuit, shots, seed, Counts::default())
+}
+
+/// As [`run_on`], keeping every shot's register in draw order instead of a histogram.
+/// The same seed draws the same shots: `run_memory_on(..).counts()` equals `run_on(..)`.
+pub fn run_memory_on(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+) -> Result<Memory, SimError> {
+    record_on(
+        backend,
+        circuit,
+        shots,
+        seed,
+        Memory::new(circuit.num_clbits(), shots),
+    )
+}
+
+fn record_on<R: Recorder>(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+    mut out: R,
+) -> Result<R, SimError> {
     let mut rng = SeededRng::new(seed);
-    let mut counts = Counts::default();
-    backend.run_shots(circuit, shots, &mut rng, &mut |clbits| {
-        counts.record(clbits)
-    })?;
-    Ok(counts)
+    backend.run_shots(circuit, shots, &mut rng, &mut |clbits| out.record(clbits))?;
+    Ok(out)
 }
 
 /// Runs `circuit` for `shots` shots on the matrix-product-state `backend`, drawing
@@ -109,12 +206,20 @@ pub fn run_mps(
     shots: usize,
     seed: u64,
 ) -> Result<(Counts, TruncationReport), SimError> {
+    record_mps(backend, circuit, shots, seed, Counts::default())
+}
+
+fn record_mps<R: Recorder>(
+    backend: &MpsBackend,
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+    mut out: R,
+) -> Result<(R, TruncationReport), SimError> {
     let mut rng = SeededRng::new(seed);
-    let mut counts = Counts::default();
-    let report = backend.run_shots_with_report(circuit, shots, &mut rng, &mut |clbits| {
-        counts.record(clbits)
-    })?;
-    Ok((counts, report))
+    let report = backend
+        .run_shots_with_report(circuit, shots, &mut rng, &mut |clbits| out.record(clbits))?;
+    Ok((out, report))
 }
 
 /// The result of [`run_auto`]: the counts and the backend that produced them.
@@ -125,6 +230,16 @@ pub struct AutoRun {
     /// default options and the same seed and noise, gives the same counts.
     pub method: Method,
     /// The MPS truncation report (as from [`run_mps`]) when `method` is [`Method::Mps`].
+    pub report: Option<TruncationReport>,
+}
+
+/// The result of [`run_auto_memory`]: as [`AutoRun`], with every shot's register.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoMemory {
+    pub memory: Memory,
+    /// The backend that drew these shots, as [`AutoRun::method`].
+    pub method: Method,
+    /// The MPS truncation report when `method` is [`Method::Mps`].
     pub report: Option<TruncationReport>,
 }
 
@@ -146,17 +261,48 @@ pub fn run_auto(
     seed: u64,
     noise: Option<&NoiseModel>,
 ) -> Result<AutoRun, SimError> {
+    record_auto(circuit, shots, seed, noise, Counts::default).map(|(counts, method, report)| {
+        AutoRun {
+            counts,
+            method,
+            report,
+        }
+    })
+}
+
+/// As [`run_auto`], keeping every shot's register in draw order: the same backend
+/// choice and the same shots, so `memory.counts()` equals [`run_auto`]'s counts.
+pub fn run_auto_memory(
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&NoiseModel>,
+) -> Result<AutoMemory, SimError> {
+    let empty = || Memory::new(circuit.num_clbits(), shots);
+    record_auto(circuit, shots, seed, noise, empty).map(|(memory, method, report)| AutoMemory {
+        memory,
+        method,
+        report,
+    })
+}
+
+type Recorded<R> = (R, Method, Option<TruncationReport>);
+
+fn record_auto<R: Recorder>(
+    circuit: &Circuit,
+    shots: usize,
+    seed: u64,
+    noise: Option<&NoiseModel>,
+    empty: impl Fn() -> R,
+) -> Result<Recorded<R>, SimError> {
     let mps = |options: MpsOptions| {
         let backend = MpsBackend::default().with_options(options);
         let backend = match noise {
             Some(m) => backend.with_noise(m.clone()),
             None => backend,
         };
-        run_mps(&backend, circuit, shots, seed).map(|(counts, report)| AutoRun {
-            counts,
-            method: Method::Mps,
-            report: Some(report),
-        })
+        record_mps(&backend, circuit, shots, seed, empty())
+            .map(|(out, report)| (out, Method::Mps, Some(report)))
     };
     let state_vector = || {
         let backend = StateVectorBackend::default();
@@ -164,11 +310,8 @@ pub fn run_auto(
             Some(m) => backend.with_noise(m.clone()),
             None => backend,
         };
-        run_on(&backend, circuit, shots, seed).map(|counts| AutoRun {
-            counts,
-            method: Method::StateVector,
-            report: None,
-        })
+        record_on(&backend, circuit, shots, seed, empty())
+            .map(|out| (out, Method::StateVector, None))
     };
     match auto::plan(circuit, noise) {
         Plan::Stabilizer => {
@@ -177,11 +320,8 @@ pub fn run_auto(
                 Some(m) => backend.with_noise(m.clone()),
                 None => backend,
             };
-            run_on(&backend, circuit, shots, seed).map(|counts| AutoRun {
-                counts,
-                method: Method::Stabilizer,
-                report: None,
-            })
+            record_on(&backend, circuit, shots, seed, empty())
+                .map(|out| (out, Method::Stabilizer, None))
         }
         Plan::StateVector => state_vector(),
         Plan::CappedMps { max_bond } => match mps(MpsOptions {
