@@ -1,0 +1,174 @@
+"""Keeps the code in the user guide identical to the example files it shows.
+
+Guide pages (`docs/guide/*.md` and `README.md`) never hold hand-typed Python or Rust.
+Each such code block follows a marker naming its source, and each shown output
+follows a marker naming the example that prints it:
+
+    <!-- example: bindings/python/examples/first_circuit.py -->
+    ```python
+    ...the file, verbatim...
+    ```
+
+    <!-- output: bindings/python/examples/first_circuit.py -->
+    ```text
+    ...what the example prints...
+    ```
+
+`bindings/python/tests/test_examples.py` fails when a block differs from its file or
+output, when a page holds an unmarked Python or Rust block, or when an example is
+shown on no page. To rewrite the blocks after changing an example (after
+`maturin develop`, see README.md):
+
+    .venv-fixtures/bin/python -I tools/sync_guide.py
+"""
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON_EXAMPLES = ROOT / "bindings" / "python" / "examples"
+RUST_EXAMPLES = [ROOT / "crates" / name / "examples" for name in ("qcore-rt", "qcore-qasm")]
+MARKER = re.compile(r"^<!-- (example|output): (\S+) -->$")
+FENCE = re.compile(r"^```(\w*)$")
+CHECKED_LANGUAGES = ("python", "rust")
+
+
+def pages():
+    """The files whose code blocks are checked."""
+    return sorted((ROOT / "docs" / "guide").glob("*.md")) + [ROOT / "README.md"]
+
+
+def examples():
+    """Every example the guide must show."""
+    rust = [path for folder in RUST_EXAMPLES for path in sorted(folder.glob("*.rs"))]
+    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust
+
+
+def display(path):
+    """`path` relative to the repository root when it is inside it."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def run_example(path):
+    """Runs a Python example as a user would and returns its standard output."""
+    result = subprocess.run(
+        [sys.executable, "-I", "-W", "error::DeprecationWarning", str(path)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"{display(path)} failed:\n{result.stderr}")
+    return result.stdout
+
+
+def parse(page):
+    """Splits a page into lines and its fenced blocks.
+
+    Returns `(lines, blocks)`; each block is a dict with `lang`, `start` and `end`
+    (line indices of the body, end exclusive) and, when the nearest preceding
+    non-blank line is a marker, `kind` (`"example"` or `"output"`) and `source`.
+    """
+    lines = page.read_text(encoding="utf-8").split("\n")
+    blocks = []
+    i = 0
+    while i < len(lines):
+        fence = FENCE.match(lines[i])
+        if not fence:
+            i += 1
+            continue
+        end = i + 1
+        while end < len(lines) and lines[end] != "```":
+            end += 1
+        if end == len(lines):
+            raise ValueError(f"{display(page)}:{i + 1}: unclosed code block")
+        block = {"lang": fence.group(1), "start": i + 1, "end": end, "line": i + 1}
+        j = i - 1
+        while j >= 0 and not lines[j].strip():
+            j -= 1
+        marker = MARKER.match(lines[j]) if j >= 0 else None
+        if marker:
+            block["kind"], block["source"] = marker.group(1), marker.group(2)
+        blocks.append(block)
+        i = end + 1
+    return lines, blocks
+
+
+def expected_body(block, outputs):
+    """The text a marked block must hold, without its trailing newline."""
+    path = ROOT / block["source"]
+    if block["kind"] == "example":
+        text = path.read_text(encoding="utf-8")
+    else:
+        if block["source"] not in outputs:
+            outputs[block["source"]] = run_example(path)
+        text = outputs[block["source"]]
+    return text[:-1] if text.endswith("\n") else text
+
+
+def problems(outputs=None):
+    """Every mismatch between the pages and the examples, as readable strings."""
+    outputs = {} if outputs is None else outputs
+    found = []
+    shown = set()
+    for page in pages():
+        name = display(page)
+        lines, blocks = parse(page)
+        for block in blocks:
+            where = f"{name}:{block['line']}"
+            if "kind" not in block:
+                if block["lang"] in CHECKED_LANGUAGES:
+                    found.append(f"{where}: {block['lang']} block without an example marker")
+                continue
+            path = ROOT / block["source"]
+            if not path.is_file():
+                found.append(f"{where}: {block['source']} does not exist")
+                continue
+            if block["kind"] == "example":
+                shown.add(path)
+            elif path.suffix != ".py":
+                found.append(f"{where}: only Python examples have checked output")
+                continue
+            body = "\n".join(lines[block["start"] : block["end"]])
+            if body != expected_body(block, outputs):
+                found.append(f"{where}: differs from {block['kind']} of {block['source']}")
+    for path in examples():
+        if path not in shown:
+            found.append(f"{display(path)} is shown on no guide page")
+    return found
+
+
+def sync():
+    """Rewrites every marked block from its file or output; returns the pages changed."""
+    outputs = {}
+    changed = []
+    for page in pages():
+        lines, blocks = parse(page)
+        for block in reversed(blocks):
+            if "kind" in block and (ROOT / block["source"]).is_file():
+                body = expected_body(block, outputs).split("\n")
+                lines[block["start"] : block["end"]] = body
+        text = "\n".join(lines)
+        if text != page.read_text(encoding="utf-8"):
+            page.write_text(text, encoding="utf-8")
+            changed.append(display(page))
+    return changed
+
+
+def main():
+    for page in sync():
+        print(f"updated {page}")
+    remaining = problems()
+    for problem in remaining:
+        print(problem, file=sys.stderr)
+    return 1 if remaining else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
