@@ -32,8 +32,9 @@ _TruncationReport = dict[str, Union[float, int]]
 """MPS truncation: `discarded_weight`, `fidelity_lower_bound` (floats), `max_bond`,
 `truncations` (ints)."""
 
-_Estimate = dict[str, Union[float, int]]
-"""A shot-based estimate: `value`, `std_error` (floats), `groups`, `shots` (ints)."""
+_Estimate = dict[str, Union[float, int, list[int]]]
+"""A shot-based estimate: `value`, `std_error` (floats), `groups`, `shots` (ints),
+`group_shots` (list of ints)."""
 
 @final
 class Param:
@@ -407,17 +408,24 @@ def estimate(
     method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
+    allocation: Literal["equal", "weighted", "variance"] = "equal",
+    grouping: Literal["term_order", "largest_first"] = "term_order",
 ) -> _Estimate:
     """Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense
     `(label, coeff)` or sparse `(letters, qubits, coeff)`.
 
-    The terms are split into qubit-wise commuting groups (greedy, in term order); each
-    group runs `shots` shots of the circuit followed by a basis change (`h` for X,
-    `sdg` then `h` for Y) and a measurement of its qubits. Returns a dict with `value`,
-    `std_error` (from the per-group sample variances), `groups` and `shots` (per group).
-    With `noise`, the basis-change gates get gate errors and the measured bits readout
-    errors. `method`, `max_bond` and `truncation_threshold` are as in `run`. The circuit
-    must have no measurement or reset; `shots` must be at least 2."""
+    The terms are split into qubit-wise commuting groups (greedy, in term order, or by
+    decreasing `|coeff|` with `grouping="largest_first"`); each group runs the circuit
+    followed by a basis change (`h` for X, `sdg` then `h` for Y) and a measurement of
+    its qubits. With `allocation="equal"` (the default) every group runs `shots` shots.
+    With `"weighted"` or `"variance"`, `shots` is the total, at least 2 per group, split
+    in proportion to each group's `Σ |coeff|` or to its standard deviation from a pilot
+    round (a tenth of the shots, at least 2 per group). Returns a dict with `value`,
+    `std_error` (from the per-group sample variances), `groups`, `shots` (as given) and
+    `group_shots` (the shots each group ran). With `noise`, the basis-change gates get
+    gate errors and the measured bits readout errors. `method`, `max_bond` and
+    `truncation_threshold` are as in `run`. The circuit must have no measurement or
+    reset; `shots` must be at least 2."""
 
 def qaoa_maxcut(n: int, edges: list[_Edge], reps: int) -> Circuit:
     """QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`."""

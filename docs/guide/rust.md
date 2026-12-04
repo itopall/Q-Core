@@ -6,7 +6,7 @@ The Python module wraps five crates; Rust programs use them directly.
 |---|---|
 | `qcore-ir` | `Circuit` and its ops, `Angle` (numbers and parameters), `Observable` |
 | `qcore-sim` | the backends (`StateVectorBackend`, `StabilizerBackend`, `MpsBackend`, `DensityMatrixBackend`), `NoiseModel`, `SeededRng` |
-| `qcore-rt` | `run`, `run_with_noise`, `run_on(backend, …)`, `run_mps`, `run_auto`, `expectation`, `estimate`, `Session` |
+| `qcore-rt` | `run`, `run_with_noise`, `run_on(backend, …)`, `run_mps`, `run_auto`, `expectation`, `estimate`, `estimate_with_options`, `Session` |
 | `qcore-algo` | reference algorithms: Bell, GHZ, Deutsch–Jozsa, Bernstein–Vazirani, QFT, Grover, QAOA MaxCut |
 | `qcore-qasm` | `parse` and `to_qasm3` |
 
