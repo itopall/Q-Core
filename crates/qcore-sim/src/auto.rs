@@ -4,13 +4,19 @@
 //! 1. Stabilizer, when every op is Clifford and the noise model has no Kraus channel.
 //! 2. State vector, up to [`STATEVECTOR_ONLY_QUBITS`] qubits.
 //! 3. Up to the default state-vector limit: MPS capped at [`auto_bond_cap`] with
-//!    `fail_on_truncation`, then the state vector if the cap binds.
+//!    `fail_on_truncation` ([`run_capped_mps`]), then the state vector if the cap
+//!    binds. Under gate errors, a cap that first binds after the first shot keeps
+//!    the shots run so far: that shot and the rest run at twice the cap, unless they
+//!    bind there or more than [`RAISED_SHARE`] of the shots need it (#127).
 //! 4. Above it: MPS with default options.
 //!
 //! The rule looks at the circuit and the noise model only, so it is deterministic.
 
 use crate::noise::NoiseModel;
-use crate::{stabilizer, Backend, StabilizerBackend, StateVectorBackend};
+use crate::{
+    stabilizer, Backend, MpsBackend, MpsOptions, SeededRng, SimError, StabilizerBackend,
+    StateVectorBackend, TruncationReport,
+};
 use qcore_ir::Circuit;
 use std::fmt;
 
@@ -48,7 +54,8 @@ impl fmt::Display for Method {
 pub enum Plan {
     Stabilizer,
     StateVector,
-    /// MPS with `max_bond` and `fail_on_truncation`; the state vector if the cap binds.
+    /// MPS with `max_bond` and `fail_on_truncation` ([`run_capped_mps`]); the state
+    /// vector if the cap binds.
     CappedMps {
         max_bond: usize,
     },
@@ -86,10 +93,101 @@ pub fn plan(circuit: &Circuit, noise: Option<&NoiseModel>) -> Plan {
     }
 }
 
+/// The largest share of shots that may need more than the cap once it is raised
+/// (#127). A shot at twice the cap costs about 2³ = 8 shots at the cap, and the cap
+/// sits at 0.55–0.7 of the break-even χ, where an MPS shot costs at most about a third
+/// of a state-vector shot; with a quarter of the shots raised MPS stays below the state
+/// vector per shot, with more it can lose (2× measured with half of them raised).
+pub const RAISED_SHARE: (usize, usize) = (1, 4);
+
+/// The share of [`RAISED_SHARE`] is taken over at least this many shots, so that a
+/// raise at the second shot does not stop the run on its own.
+pub const RAISED_GRACE: usize = 8;
+
+/// The capped MPS trial of [`Plan::CappedMps`]: runs `shots` shots of `circuit` on
+/// MPS with `max_bond` and `fail_on_truncation`, recording each finished shot, and
+/// returns the truncation report, or `None` when the cap bound and the state vector
+/// should run instead (the shots recorded so far are then not the result).
+///
+/// Under gate errors, where both MPS and the state vector run the circuit once per
+/// shot, a cap that first binds at a later shot than the first keeps the earlier
+/// shots: that shot reruns from its own generator state at `2 · max_bond`, and so do
+/// the remaining shots. That returns `None` too on a bind at the first shot, at twice
+/// the cap, or once more than [`RAISED_SHARE`] of the shots so far (counted over at
+/// least [`RAISED_GRACE`] shots) needed more than `max_bond`. Without gate errors any bind returns `None`: the gates run once for
+/// all shots, or (mid-circuit measurement) the state vector shares work across shots
+/// in its outcome tree, which per-shot MPS does not (#127). A cap that never binds
+/// keeps the same singular values as no cap, so in every `Some` case the shots and
+/// the report equal those of `MpsBackend::default()` (with `noise`) from the same
+/// generator state.
+pub fn run_capped_mps(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+    max_bond: usize,
+    shots: usize,
+    rng: &mut SeededRng,
+    record: &mut dyn FnMut(&[bool]),
+) -> Result<Option<TruncationReport>, SimError> {
+    let capped = |cap: usize| {
+        let backend = MpsBackend::default().with_options(MpsOptions {
+            max_bond: Some(cap),
+            fail_on_truncation: true,
+            ..MpsOptions::default()
+        });
+        match noise {
+            Some(m) => backend.with_noise(m.clone()),
+            None => backend,
+        }
+    };
+    let bound = |result: Result<TruncationReport, SimError>| match result {
+        Ok(report) => Ok(Some(report)),
+        Err(SimError::TruncationRequired { .. }) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let first = capped(max_bond);
+    if !noise.is_some_and(NoiseModel::has_gate_errors) {
+        return bound(first.run_shots_with_report(circuit, shots, rng, record));
+    }
+    // Gate errors: one shot is one `shot` call, as in `run_shots_with_report`.
+    let raised = capped(max_bond.saturating_mul(2));
+    let mut backend = &first;
+    let mut at_first_cap = true;
+    let mut report = TruncationReport::exact();
+    let mut shot = 0;
+    let mut over = 0;
+    let (num, den) = RAISED_SHARE;
+    while shot < shots {
+        let before = rng.clone();
+        match backend.shot(circuit, rng) {
+            Ok((clbits, r)) => {
+                shot += 1;
+                if r.max_bond > max_bond {
+                    over += 1;
+                    if over * den > num * shot.max(RAISED_GRACE) {
+                        return Ok(None);
+                    }
+                }
+                report.worst(&r);
+                record(&clbits);
+            }
+            Err(SimError::TruncationRequired { .. }) if shot > 0 && at_first_cap => {
+                // Up to here the cap changed nothing; redo this shot at the raised cap.
+                *rng = before;
+                backend = &raised;
+                at_first_cap = false;
+            }
+            Err(SimError::TruncationRequired { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{KrausChannel, PauliChannel};
+    use std::f64::consts::PI;
 
     fn line(n: usize) -> Circuit {
         let mut c = Circuit::new(n, 0);
@@ -136,6 +234,217 @@ mod tests {
         assert_eq!(plan(&with_t(21), None), Plan::CappedMps { max_bond: 32 });
         assert_eq!(plan(&with_t(24), None), Plan::CappedMps { max_bond: 128 });
         assert_eq!(plan(&with_t(25), None), Plan::Mps);
+    }
+
+    /// Qubit 0 is measured in superposition; on outcome 1 a brickwork of `cz` (as
+    /// `mcp` controlled by qubit 0) entangles the other qubits up to χ = 8, on
+    /// outcome 0 they stay a product state.
+    fn switched(n: usize) -> Circuit {
+        let mut c = Circuit::new(n, n + 1);
+        c.h(0).unwrap();
+        c.measure(0, n).unwrap();
+        for q in 1..n {
+            c.h(q).unwrap();
+        }
+        for layer in 0..5 {
+            for q in (1 + layer % 2..n - 1).step_by(2) {
+                c.mcp(PI, &[0, q, q + 1]).unwrap();
+            }
+            for q in 1..n {
+                c.ry(0.7, q).unwrap();
+            }
+        }
+        for q in 0..n {
+            c.measure(q, q).unwrap();
+        }
+        c
+    }
+
+    fn noisy_ising(n: usize, steps: usize) -> Circuit {
+        let mut c = Circuit::new(n, n);
+        for _ in 0..steps {
+            for q in 0..n - 1 {
+                c.rzz(0.6, q, q + 1).unwrap();
+            }
+            for q in 0..n {
+                c.rx(0.5, q).unwrap();
+            }
+        }
+        c.measure_all().unwrap();
+        c
+    }
+
+    fn depolarizing() -> NoiseModel {
+        NoiseModel::new()
+            .with_one_qubit_error(PauliChannel::depolarizing(1, 0.02).unwrap())
+            .unwrap()
+            .with_two_qubit_error(PauliChannel::depolarizing(2, 0.05).unwrap())
+            .unwrap()
+    }
+
+    type Shots = Vec<Vec<bool>>;
+
+    fn trial(
+        c: &Circuit,
+        noise: Option<&NoiseModel>,
+        cap: usize,
+        shots: usize,
+        seed: u64,
+    ) -> Option<(Shots, TruncationReport)> {
+        let mut out = Vec::new();
+        let mut rng = SeededRng::new(seed);
+        run_capped_mps(c, noise, cap, shots, &mut rng, &mut |b| {
+            out.push(b.to_vec())
+        })
+        .unwrap()
+        .map(|report| (out, report))
+    }
+
+    fn explicit(
+        c: &Circuit,
+        noise: Option<&NoiseModel>,
+        shots: usize,
+        seed: u64,
+    ) -> (Shots, TruncationReport) {
+        let backend = match noise {
+            Some(m) => MpsBackend::default().with_noise(m.clone()),
+            None => MpsBackend::default(),
+        };
+        let mut out = Vec::new();
+        let report = backend
+            .run_shots_with_report(c, shots, &mut SeededRng::new(seed), &mut |b| {
+                out.push(b.to_vec())
+            })
+            .unwrap();
+        (out, report)
+    }
+
+    /// Gate errors too rare to occur in a test, so that a shot's χ follows its
+    /// measurement outcome alone while MPS still runs per shot with error draws.
+    fn rare_errors() -> NoiseModel {
+        NoiseModel::new()
+            .with_one_qubit_error(PauliChannel::bit_flip(1e-12).unwrap())
+            .unwrap()
+    }
+
+    /// Each shot's χ on uncapped MPS, from `seed`.
+    fn chis(c: &Circuit, noise: Option<&NoiseModel>, shots: usize, seed: u64) -> Vec<usize> {
+        let backend = match noise {
+            Some(m) => MpsBackend::default().with_noise(m.clone()),
+            None => MpsBackend::default(),
+        };
+        let mut rng = SeededRng::new(seed);
+        (0..shots)
+            .map(|_| {
+                let (_, report) = backend.shot(c, &mut rng).unwrap();
+                report.max_bond
+            })
+            .collect()
+    }
+
+    /// The first seed whose shots satisfy `premise`.
+    fn seed_where(
+        c: &Circuit,
+        noise: Option<&NoiseModel>,
+        premise: impl Fn(&[usize]) -> bool,
+    ) -> u64 {
+        (0..512)
+            .find(|&seed| premise(&chis(c, noise, 12, seed)))
+            .expect("some seed satisfies the premise")
+    }
+
+    fn late(chis: &[usize]) -> bool {
+        chis[0] == 1 && chis.contains(&8)
+    }
+
+    /// The rule on each shot's uncapped χ: the shots stay on MPS when the first fits
+    /// `cap`, none needs more than twice it, and the share above `cap` stays in bounds.
+    fn keeps(chis: &[usize], cap: usize) -> bool {
+        chis[0] <= cap && within_share(chis, cap)
+    }
+
+    /// No shot needs more than twice `cap`, and the share above `cap` stays in bounds.
+    fn within_share(chis: &[usize], cap: usize) -> bool {
+        let (num, den) = RAISED_SHARE;
+        let mut over = 0;
+        chis.iter().enumerate().all(|(k, &chi)| {
+            over += usize::from(chi > cap);
+            chi <= 2 * cap && over * den <= num * (k + 1).max(RAISED_GRACE)
+        })
+    }
+
+    fn raised(chis: &[usize], cap: usize) -> bool {
+        chis.iter().any(|&chi| chi > cap)
+    }
+
+    #[test]
+    fn under_gate_errors_a_late_bind_keeps_the_shots_and_raises_the_cap() {
+        let noise = rare_errors();
+        let c = switched(7);
+        let seed = seed_where(&c, Some(&noise), |chis| keeps(chis, 4) && raised(chis, 4));
+        let (shots, report) =
+            trial(&c, Some(&noise), 4, 12, seed).expect("χ = 8 fits twice the cap");
+        assert_eq!((shots, report), explicit(&c, Some(&noise), 12, seed));
+        assert_eq!(report.max_bond, 8);
+
+        // A raise at the second shot is one raised shot in two, within the grace.
+        let second = seed_where(&c, Some(&noise), |chis| {
+            chis[0] == 1 && chis[1] == 8 && keeps(chis, 4)
+        });
+        let (shots, _) = trial(&c, Some(&noise), 4, 12, second).expect("within the grace");
+        assert_eq!(shots, explicit(&c, Some(&noise), 12, second).0);
+
+        // Depolarizing errors: χ varies from shot to shot around the cap of 15.
+        let noise = depolarizing();
+        let c = noisy_ising(8, 6);
+        let seed = seed_where(&c, Some(&noise), |chis| keeps(chis, 15) && raised(chis, 15));
+        let (shots, report) =
+            trial(&c, Some(&noise), 15, 12, seed).expect("χ ≤ 30 fits twice the cap");
+        assert_eq!((shots, report), explicit(&c, Some(&noise), 12, seed));
+        assert!(report.max_bond > 15);
+    }
+
+    #[test]
+    fn a_first_shot_bind_a_bind_at_twice_the_cap_or_many_raised_shots_fall_back() {
+        let noise = rare_errors();
+        let c = switched(7);
+        // Outcome 1 at the first shot and rarely after: a raise there would keep them.
+        let first = seed_where(&c, Some(&noise), |chis| {
+            chis[0] == 8 && within_share(chis, 4)
+        });
+        assert_eq!(trial(&c, Some(&noise), 4, 12, first), None);
+        let seed = seed_where(&c, Some(&noise), late);
+        assert_eq!(trial(&c, Some(&noise), 2, 12, seed), None);
+        // Outcome 1 on more than a quarter of the first eight shots.
+        let many = seed_where(&c, Some(&noise), |chis| {
+            chis[0] == 1 && chis[..8].iter().filter(|&&chi| chi == 8).count() > 2
+        });
+        assert_eq!(trial(&c, Some(&noise), 4, 12, many), None);
+    }
+
+    #[test]
+    fn without_gate_errors_any_bind_falls_back() {
+        // Mid-circuit measurement: the state vector shares work across shots.
+        let c = switched(7);
+        let seed = seed_where(&c, None, |chis| keeps(chis, 4) && raised(chis, 4));
+        assert_eq!(trial(&c, None, 4, 12, seed), None);
+        let (shots, report) = trial(&c, None, 8, 12, seed).unwrap();
+        assert_eq!((shots, report), explicit(&c, None, 12, seed));
+        // Terminal measurements: the gates run once for all shots.
+        let c = noisy_ising(8, 6);
+        let chi = explicit(&c, None, 1, 0).1.max_bond;
+        assert_eq!(chi, 14);
+        assert_eq!(trial(&c, None, chi - 1, 10, 0), None);
+        let (shots, report) = trial(&c, None, chi, 10, 0).unwrap();
+        assert_eq!((shots, report), explicit(&c, None, 10, 0));
+    }
+
+    #[test]
+    fn zero_shots_report_an_exact_run() {
+        let c = switched(7);
+        let (shots, report) = trial(&c, None, 1, 0, 0).unwrap();
+        assert!(shots.is_empty());
+        assert_eq!(report, explicit(&c, None, 0, 0).1);
     }
 
     #[test]

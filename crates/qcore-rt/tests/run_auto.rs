@@ -2,7 +2,7 @@
 //! chosen backend, and counts equal to an explicit run on it with the same seed.
 
 use qcore_ir::Circuit;
-use qcore_rt::{run, run_auto, run_mps, run_on, Method};
+use qcore_rt::{run, run_auto, run_auto_memory, run_mps, run_on, Method};
 use qcore_sim::{
     KrausChannel, MpsBackend, NoiseModel, PauliChannel, StabilizerBackend, StateVectorBackend,
 };
@@ -155,6 +155,57 @@ fn qft_falls_back_to_the_state_vector() {
     assert_eq!(auto.method, Method::StateVector);
     assert_eq!(auto.report, None);
     assert_eq!(auto.counts, run(&c, 300, 4).unwrap());
+}
+
+/// Qubit 0 is measured in superposition; on outcome 1 a brickwork of `cz` (as `mcp`
+/// controlled by qubit 0) entangles qubits 1–16 up to χ = 64, on outcome 0 they stay
+/// a product state. Per-shot MPS reaches the cap only on the shots that draw outcome 1.
+fn switched(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, n + 1);
+    c.h(0).unwrap();
+    c.measure(0, n).unwrap();
+    for q in 1..n {
+        c.h(q).unwrap();
+    }
+    for layer in 0..11 {
+        for q in (1 + layer % 2..16).step_by(2) {
+            c.mcp(PI, &[0, q, q + 1]).unwrap();
+        }
+        for q in 1..=16 {
+            c.ry(0.7, q).unwrap();
+        }
+    }
+    measured_into_first(c)
+}
+
+fn measured_into_first(mut c: Circuit) -> Circuit {
+    for q in 0..c.num_qubits() {
+        c.measure(q, q).unwrap();
+    }
+    c
+}
+
+#[test]
+fn under_gate_noise_a_late_bind_stays_on_mps() {
+    // Bit flips too rare to occur make MPS run per shot. Seed 2 draws outcomes 0, 1,
+    // 0, 0, so the cap (32 at n = 21) first binds at the second shot; that shot and the
+    // rest run at 64, which χ = 64 fits (#127).
+    let noise = NoiseModel::new()
+        .with_one_qubit_error(PauliChannel::bit_flip(1e-12).unwrap())
+        .unwrap();
+    let c = switched(21);
+    let auto = run_auto(&c, 4, 2, Some(&noise)).unwrap();
+    assert_eq!(auto.method, Method::Mps);
+    let backend = MpsBackend::default().with_noise(noise.clone());
+    let (counts, report) = run_mps(&backend, &c, 4, 2).unwrap();
+    assert_eq!(report.max_bond, 64);
+    assert_eq!(auto.counts, counts);
+    assert_eq!(auto.report, Some(report));
+    let memory = run_auto_memory(&c, 4, 2, Some(&noise)).unwrap();
+    assert_eq!(memory.method, Method::Mps);
+    assert_eq!(memory.memory.counts(), counts);
+    let outcomes: Vec<bool> = memory.memory.iter().map(|shot| shot[21]).collect();
+    assert_eq!(outcomes, [false, true, false, false]);
 }
 
 #[test]

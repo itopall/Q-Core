@@ -7,6 +7,22 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+**Reproducibility.** `run_auto` / `method="auto"` changes counts per seed for one
+case: 21–24 qubits under gate noise, when the MPS bond cap first binds after the
+first shot. 0.6.0 then returned state-vector counts; now it returns MPS counts and
+reports `mps`, and an explicit `method="mps"` run still reproduces them. Every other
+circuit, noise model and method gives the same counts as in 0.6.0.
+
+### Changed
+
+- **`method="auto"` keeps the MPS shots when the cap binds late under gate noise.**
+  The shot that first needs more than the cap `2^(⌊n/2⌋ − 5)` reruns from its own
+  generator state at twice the cap, and so do the remaining shots; only a bind at the
+  first shot or at twice the cap falls back to the state vector. On Ising circuits
+  with depolarizing noise near the cap this is up to 6× faster than the old fallback
+  (`docs/benchmarks/auto-backend.md`, "Late binds"). Without gate noise the rule is
+  unchanged. Rust: `qcore_sim::auto::run_capped_mps`. (#127)
+
 ## [0.6.0] — 2026-12-04
 
 Grew out of an error-correction game built on stabilizer sessions: the example

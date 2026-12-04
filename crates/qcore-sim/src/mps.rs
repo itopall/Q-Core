@@ -182,7 +182,7 @@ pub struct TruncationReport {
 }
 
 impl TruncationReport {
-    fn exact() -> Self {
+    pub(crate) fn exact() -> Self {
         Self {
             discarded_weight: 0.0,
             fidelity_lower_bound: 1.0,
@@ -192,7 +192,7 @@ impl TruncationReport {
     }
 
     /// Keeps the worse value of each field (for reports over several shots).
-    fn worst(&mut self, other: &Self) {
+    pub(crate) fn worst(&mut self, other: &Self) {
         self.discarded_weight = self.discarded_weight.max(other.discarded_weight);
         self.fidelity_lower_bound = self.fidelity_lower_bound.min(other.fidelity_lower_bound);
         self.max_bond = self.max_bond.max(other.max_bond);
@@ -1292,7 +1292,9 @@ impl MpsBackend {
         self.noise.as_ref().filter(|n| n.has_gate_errors())
     }
 
-    fn shot(
+    /// One shot on a fresh state: the classical register and the shot's truncation.
+    /// With gate errors, [`MpsBackend::run_shots_with_report`] is a loop of these.
+    pub(crate) fn shot(
         &self,
         circuit: &Circuit,
         rng: &mut dyn RandomSource,

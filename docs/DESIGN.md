@@ -89,6 +89,21 @@ First consumer: **algorithms**, because their results are mathematically checkab
      - A cap that does not bind keeps the same singular values, so the counts always
        equal an explicit run with the reported method and seed. A later version may
        choose differently; the reported method keeps results reproducible.
+     - Under gate noise both backends run the circuit once per shot, and a cap that
+       first binds after the first shot no longer discards the shots run so far
+       (#127): that shot reruns from its own generator state at twice the cap, and so
+       do the remaining shots; a bind at the first shot or at twice the cap, or more
+       than a quarter of the shots (counted over at least 8) needing more than the
+       cap, still falls back to the state vector. A shot at twice the cap costs about
+       8 at the cap, so with more raised shots MPS loses (2.1× measured with half of
+       them raised). The earlier shots ran under a cap that did not
+       bind, so the counts still equal an explicit `method="mps"` run. **This changes
+       counts per seed** for exactly those runs: 0.6.0 returned state-vector counts,
+       now MPS counts (reported as `mps`). Without gate noise nothing changes: with
+       terminal measurements the gates run once, and under mid-circuit measurement the
+       state vector shares work across shots in its outcome tree while MPS pays per
+       shot, so raising the cap there was measured slower (2.8× on a circuit with one
+       mid-circuit measurement, `docs/benchmarks/auto-backend.md`, "Late binds").
      - Kraus noise rules out the stabilizer only. Sessions and `estimate` take no
        `"auto"`: a session cannot see its future gates.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
@@ -517,8 +532,10 @@ Known follow-ups:
   change ρ by rounding (and possibly counts per seed) and needs a decision.
 
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
-  benchmark families; under gate noise or mid-circuit measurement a binding cap can
-  stop the MPS run after some shots, and that work is lost. MPS
+  benchmark families. Under gate noise a cap that first binds after the first shot
+  now keeps the MPS shots and doubles (#127); under mid-circuit measurement without
+  gate noise a late bind still discards them, at most the MPS time of the shots before
+  it (measured below 25 % of the run on the benchmark circuits). MPS
   sessions take observables of at most 64 qubits (the `PauliString` limit), labels
   included: `Session::expectation_labels` reaches larger observables only on the
   stabilizer, and an MPS needs its own label-based contraction for them.
