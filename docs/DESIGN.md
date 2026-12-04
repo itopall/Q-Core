@@ -146,8 +146,9 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - `probability(q)` is `(1 − ⟨Z_q⟩)/2` and `expectation` sums ±1/0 per Pauli term:
      exact, O(n²) per term, no draws. `Session::expectation_labels` takes
      `(label, coeff)` pairs, so observables on more than 64 qubits (the `PauliString`
-     limit) work here; on the other engines it builds an `Observable`. Python
-     `expectation` goes through it on every engine;
+     limit) work here; on the other engines it builds an `Observable`.
+     `Session::expectation_sparse` expands sparse terms to labels and calls it. Python
+     `expectation` and `expectation_values` go through it on every engine;
    - `probabilities` and `amplitudes` (n ≤ 30) walk the support `x0 ⊕ span(X parts of
      the stabilizers)` in Gray-code order, each basis state carrying 2^−k and a phase
      in {±1, ±i} from the generator that reaches it; no draws. A tableau has no global
@@ -251,9 +252,22 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - all groups draw from one `SeededRng` in group order, so a seed reproduces the
      estimate. `fixtures/aer/estimator.json` holds each group's exact mean and
      per-shot variance from Aer's density matrix under the same noise.
+
+   Terms may also be **sparse** (#117): `(letters, qubits, coeff)` with the `k`-th
+   letter on `qubits[k]`, Qiskit's `SparsePauliOp.from_sparse_list` order (the list's
+   order, not the reversed dense order). `qcore_ir::sparse_label` expands one to the
+   dense label, so a sparse term gives exactly the dense term's value, estimate and
+   draws. It is stricter than Qiskit, which zips letters and qubits and takes
+   negative Python indices: a length mismatch, a qubit out of range, a repeated or
+   negative qubit are errors. `PauliString::from_sparse` / `Observable::from_sparse`
+   keep the 64-qubit limit; `Session::expectation_sparse` goes through
+   `expectation_labels`, so stabilizer sessions take sparse terms at any width.
+   Python takes both forms, mixed, wherever terms are taken, and
+   `Session.expectation_values` returns one value per term.
 9. **Python bindings live outside the Cargo workspace** (`bindings/python`, built
    with maturin) so `cargo test --workspace` never links libpython. Observables
-   cross the boundary as `(label, coeff)` lists. The distribution is named
+   cross the boundary as lists of `(label, coeff)` or sparse `(letters, qubits,
+   coeff)` terms. The distribution is named
    `qcore-sim` because `qcore` is taken on PyPI by an unrelated project; the
    import name stays `qcore`, so the two cannot share an environment. The package
    uses maturin's mixed layout (`python/qcore/`: re-exporting `__init__.py`,

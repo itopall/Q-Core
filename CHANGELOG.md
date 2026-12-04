@@ -15,6 +15,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `Circuit::id` in Rust); a rule with `gates=["id"]` adds its errors there on every
   backend and `Session`, matching Aer, and `id` round-trips through OpenQASM. The QEC
   example uses it instead of `delay(0, q)`. ([#115](https://github.com/itopall/Q-Core/issues/115))
+- **Sparse Pauli terms.** Observables take `(letters, qubits, coeff)` terms next to
+  dense `(label, coeff)` pairs, as Qiskit's `SparsePauliOp.from_sparse_list`: the
+  `k`-th letter acts on `qubits[k]`, so `("ZZZZ", [1, 2, 4, 5], 1.0)` is a weight-4
+  check without a full-width label. Python `expectation`, `estimate`,
+  `Session.expectation` and the new `Session.expectation_values` (one value per term)
+  take both forms, mixed; Rust adds `qcore_ir::sparse_label`,
+  `PauliString::from_sparse`, `Observable::from_sparse` and
+  `Session::expectation_sparse`. Stabilizer sessions take sparse terms at any width;
+  the other engines keep the 64-qubit limit. Unlike Qiskit, a letter/qubit count
+  mismatch and repeated, negative or out-of-range qubits are errors (new `IrError`
+  variants `SparsePauliLengthMismatch` and `DuplicatePauliQubit`). The error-correction
+  example drops its label helper. ([#117](https://github.com/itopall/Q-Core/issues/117),
+  [#119](https://github.com/itopall/Q-Core/pull/119))
 - **Error-correction example.** `bindings/python/examples/qec/qec_game.py` plays
   the repetition code and the rotated surface code (d = 3, 5, …) on a stabilizer
   `Session`: the player and a Pauli noise model flip qubits between syndrome rounds

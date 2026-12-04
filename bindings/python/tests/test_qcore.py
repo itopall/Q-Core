@@ -537,6 +537,108 @@ class BasicTests(unittest.TestCase):
             self.assertAlmostEqual(qcore.expectation(ours, [(label, 1.0)]), want, places=10)
 
 
+class SparseTermTests(unittest.TestCase):
+    """Sparse `(letters, qubits, coeff)` terms: Qiskit's `from_sparse_list` order, the
+    same values as the dense labels on every method, and errors for bad terms."""
+
+    SPARSE = [("XZ", [1, 4], 0.7), ("YY", [3, 0], -1.2), ("Z", [2], 0.4), ("", [], 0.3)]
+    METHODS = ["statevector", "mps", "density_matrix", "stabilizer"]
+
+    @staticmethod
+    def dense(n, terms):
+        """The dense labels, written out apart from qcore: qubit q is character n-1-q."""
+        out = []
+        for letters, qubits, coeff in terms:
+            chars = ["I"] * n
+            for ch, q in zip(letters, qubits):
+                chars[n - 1 - q] = ch
+            out.append(("".join(chars), coeff))
+        return out
+
+    @staticmethod
+    def clifford(n):
+        c = qcore.Circuit(n)
+        for q in range(n):
+            c.h(q)
+            if q % 2:
+                c.s(q)
+        for q in range(n - 1):
+            c.cx(q, q + 1)
+        c.cz(0, n - 1)
+        return c
+
+    def test_label_order_matches_qiskit_from_sparse_list(self):
+        theirs = SparsePauliOp.from_sparse_list(self.SPARSE, num_qubits=5)
+        dense = self.dense(5, self.SPARSE)
+        self.assertEqual([str(p) for p in theirs.paulis], [label for label, _ in dense])
+        c = qcore.Circuit(5)
+        for q, angle in enumerate([0.3, 1.1, -0.7, 2.0, 0.5]):
+            c.ry(angle, q)
+            c.rz(angle / 2, q)
+        for q in range(4):
+            c.cx(q, q + 1)
+        want = Statevector(qcore.statevector(c)).expectation_value(theirs).real
+        self.assertLess(abs(qcore.expectation(c, self.SPARSE) - want), TOLERANCE)
+
+    def test_sparse_terms_equal_dense_labels_on_every_method(self):
+        n = 5
+        c = self.clifford(n)
+        dense = self.dense(n, self.SPARSE)
+        mixed = self.SPARSE[:2] + dense[2:]
+        self.assertAlmostEqual(qcore.expectation(c, self.SPARSE), qcore.expectation(c, dense), delta=1e-12)
+        for method in self.METHODS:
+            s = qcore.Session(n, seed=1, method=method)
+            s.apply(c)
+            want = s.expectation(dense)
+            self.assertAlmostEqual(s.expectation(self.SPARSE), want, delta=1e-12, msg=method)
+            self.assertAlmostEqual(s.expectation(mixed), want, delta=1e-12, msg=method)
+            values = s.expectation_values(self.SPARSE)
+            self.assertEqual(values, [s.expectation([t]) for t in dense], method)
+            self.assertAlmostEqual(sum(values), want, delta=1e-12, msg=method)
+            e = qcore.estimate(c, self.SPARSE, 300, seed=2, method=method)
+            self.assertEqual(e, qcore.estimate(c, dense, 300, seed=2, method=method), method)
+        self.assertEqual(qcore.Session(2).expectation_values([]), [])
+
+    def test_wide_stabilizer_sessions_take_sparse_terms(self):
+        n = 200
+        s = qcore.Session(n, seed=4, method="stabilizer")
+        ghz = qcore.Circuit(n)
+        ghz.h(0)
+        for q in range(1, n):
+            ghz.cx(q - 1, q)
+        s.apply(ghz)
+        checks = [("ZZ", [q, q + 1], 1.0) for q in range(0, n - 1, 37)]
+        self.assertEqual(s.expectation_values(checks), [1.0] * len(checks))
+        self.assertEqual(s.expectation([("X" * n, range(n), 1.0), ("Z", [n - 1], 2.0)]), 1.0)
+        self.assertEqual(s.expectation([("ZZ", np.array([0, n - 1]), 1.0)]),
+                         s.expectation([("Z" + "I" * (n - 2) + "Z", 1.0)]))
+        mps = qcore.Session(n, method="mps")
+        with self.assertRaisesRegex(ValueError, "at most 64 qubits"):
+            mps.expectation([("Z", [0], 1.0)])
+
+    def test_bad_sparse_terms_are_errors(self):
+        def bad(n):
+            return {
+                "2 letters but 1 qubits": ("ZZ", [0], 1.0),
+                f"qubit {n} out of range for {n} qubits": ("Z", [n], 1.0),
+                "qubit 1 appears twice": ("ZX", [1, 1], 1.0),
+                "qubit -1 in a sparse Pauli term is negative": ("Z", [-1], 1.0),
+                "may only contain I, X, Y, Z": ("Q", [0], 1.0),
+            }
+
+        c = qcore.Circuit(3)
+        calls = [(3, lambda t: qcore.expectation(c, t)), (3, lambda t: qcore.estimate(c, t, 10))]
+        for n, method in [(3, "statevector"), (3, "stabilizer"), (70, "stabilizer")]:
+            s = qcore.Session(n, method=method)
+            calls += [(n, s.expectation), (n, s.expectation_values)]
+        for n, call in calls:
+            for message, term in bad(n).items():
+                with self.assertRaisesRegex(ValueError, message):
+                    call([term])
+        with self.assertRaises(TypeError):
+            qcore.expectation(c, [("Z", "0", 1.0)])
+
+
 class EstimateTests(unittest.TestCase):
     TERMS = [("ZI", 0.8), ("IX", -0.6), ("YZ", 1.3), ("II", 0.25)]
 
