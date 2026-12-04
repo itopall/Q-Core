@@ -91,22 +91,25 @@ First consumer: **algorithms**, because their results are mathematically checkab
        choose differently; the reported method keeps results reproducible.
      - Under gate noise both backends run the circuit once per shot, and a cap that
        first binds after the first shot no longer discards the shots run so far
-       (#127): that shot reruns from its own generator state at twice the cap, and so
-       do the remaining shots; a bind at the first shot or at twice the cap still
+       (#127): that shot reruns from its own generator state at 1.5 × the cap, and
+       so do the remaining shots; a bind at the first shot or at the raised cap still
        falls back to the state vector, and so does a run whose shots cost on average
-       more than three shots at the cap (`Σ (χ / cap)³` over the shots so far, at
-       least 8 counted). A shot at the cap costs at most about a third of a
-       state-vector shot, so below that mean MPS stays cheaper; a share-of-shots
-       limit was tried first and dropped: it stopped Ising runs whose shots sit just
-       above the cap (χ 33–37 at a cap of 32) and lost their 6× gain. The earlier shots
-       ran under a cap that did not bind, so the counts still equal an explicit
-       `method="mps"` run. **This changes
+       more than two shots at the cap (`Σ (χ / cap)³` over the shots so far). Late
+       binds on the benchmark circuits peak at 1.04–1.25 × the cap, and a shot near
+       the cap measured 0.16–0.52 of a noisy state-vector shot, so below that mean MPS
+       stays cheaper. Two looser variants were measured and dropped: a raise to twice
+       the cap lost 1.86× at n = 24 on a circuit whose shots need twice the cap (one
+       such shot costs more than many state-vector shots), and a share-of-shots limit
+       stopped Ising runs whose shots sit just above the cap (χ 33–37 at a cap of 32)
+       and lost their 6× gain. The earlier shots ran under a cap that did not bind,
+       so the counts still equal an explicit `method="mps"` run. **This changes
        counts per seed** for exactly those runs: 0.6.0 returned state-vector counts,
        now MPS counts (reported as `mps`). Without gate noise nothing changes: with
        terminal measurements the gates run once, and under mid-circuit measurement the
        state vector shares work across shots in its outcome tree while MPS pays per
        shot, so raising the cap there was measured slower (2.8× on a circuit with one
-       mid-circuit measurement, `docs/benchmarks/auto-backend.md`, "Late binds").
+       mid-circuit measurement; `docs/benchmarks/auto-backend.md`, "Late binds under
+       noise and mid-circuit measurement").
      - Kraus noise rules out the stabilizer only. Sessions and `estimate` take no
        `"auto"`: a session cannot see its future gates.
 4. **Determinism:** every random choice goes through a seeded RNG; the same
@@ -561,9 +564,9 @@ Known follow-ups:
 
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families. Under gate noise a cap that first binds after the first shot
-  now keeps the MPS shots and doubles (#127); under mid-circuit measurement without
+  now keeps the MPS shots and grows by half (#127); under mid-circuit measurement without
   gate noise a late bind still discards them, at most the MPS time of the shots before
-  it (measured below 25 % of the run on the benchmark circuits).
+  it (4–7 % of the run on the benchmark circuits).
 - After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. Next
   candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
   for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the

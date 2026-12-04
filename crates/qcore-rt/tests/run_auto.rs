@@ -157,17 +157,17 @@ fn qft_falls_back_to_the_state_vector() {
     assert_eq!(auto.counts, run(&c, 300, 4).unwrap());
 }
 
-/// Qubit 0 is measured in superposition; on outcome 1 a brickwork of `cz` (as `mcp`
-/// controlled by qubit 0) entangles qubits 1–16 up to χ = 64, on outcome 0 they stay
-/// a product state. Per-shot MPS reaches the cap only on the shots that draw outcome 1.
-fn switched(n: usize) -> Circuit {
+/// Qubit 0 is measured in superposition; on outcome 1 `layers` layers of a `cz`
+/// brickwork (as `mcp` controlled by qubit 0) entangle qubits 1–16 (χ = 32 after 9
+/// layers, 64 after 11), on outcome 0 they stay a product state.
+fn switched(n: usize, layers: usize) -> Circuit {
     let mut c = Circuit::new(n, n + 1);
     c.h(0).unwrap();
     c.measure(0, n).unwrap();
     for q in 1..n {
         c.h(q).unwrap();
     }
-    for layer in 0..11 {
+    for layer in 0..layers {
         for q in (1 + layer % 2..16).step_by(2) {
             c.mcp(PI, &[0, q, q + 1]).unwrap();
         }
@@ -185,27 +185,43 @@ fn measured_into_first(mut c: Circuit) -> Circuit {
     c
 }
 
-#[test]
-fn under_gate_noise_a_late_bind_stays_on_mps() {
-    // Bit flips too rare to occur make MPS run per shot. Seed 2 draws outcomes 0, 1,
-    // 0, 0, so the cap (32 at n = 21) first binds at the second shot; that shot and the
-    // rest run at 64, which χ = 64 fits (#127).
-    let noise = NoiseModel::new()
+/// Bit flips too rare to occur: MPS and the state vector run per shot.
+fn rare_bit_flips() -> NoiseModel {
+    NoiseModel::new()
         .with_one_qubit_error(PauliChannel::bit_flip(1e-12).unwrap())
-        .unwrap();
-    let c = switched(21);
+        .unwrap()
+}
+
+#[test]
+fn under_gate_noise_mps_runs_per_shot_within_the_cap() {
+    let noise = rare_bit_flips();
+    let c = switched(21, 9);
     let auto = run_auto(&c, 4, 2, Some(&noise)).unwrap();
     assert_eq!(auto.method, Method::Mps);
     let backend = MpsBackend::default().with_noise(noise.clone());
     let (counts, report) = run_mps(&backend, &c, 4, 2).unwrap();
-    assert_eq!(report.max_bond, 64);
+    assert_eq!(report.max_bond, 32);
     assert_eq!(auto.counts, counts);
     assert_eq!(auto.report, Some(report));
     let memory = run_auto_memory(&c, 4, 2, Some(&noise)).unwrap();
     assert_eq!(memory.method, Method::Mps);
     assert_eq!(memory.memory.counts(), counts);
+    // Seed 2 draws outcome 1 at the last shot, which reaches χ = 32, the cap.
     let outcomes: Vec<bool> = memory.memory.iter().map(|shot| shot[21]).collect();
-    assert_eq!(outcomes, [false, true, false, false]);
+    assert_eq!(outcomes, [false, false, false, true]);
+}
+
+#[test]
+fn under_gate_noise_a_late_bind_beyond_the_raised_cap_falls_back() {
+    // Seed 2: the cap (32 at n = 21) first binds at the second shot; that shot reruns
+    // at the raised cap of 48, which χ = 64 exceeds, so the state vector runs (#127).
+    let noise = rare_bit_flips();
+    let c = switched(21, 11);
+    let auto = run_auto(&c, 4, 2, Some(&noise)).unwrap();
+    assert_eq!(auto.method, Method::StateVector);
+    assert_eq!(auto.report, None);
+    let backend = StateVectorBackend::default().with_noise(noise);
+    assert_eq!(auto.counts, run_on(&backend, &c, 4, 2).unwrap());
 }
 
 #[test]

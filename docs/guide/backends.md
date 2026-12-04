@@ -151,8 +151,8 @@ chain(60): mps, reproduced explicitly: True
 The rule: Clifford circuits without Kraus noise go to the stabilizer; up to 20
 qubits to the state vector; up to 24 qubits to MPS with a bond-dimension cap,
 falling back to the state vector if the cap is reached (under gate noise, a cap first
-reached after the first shot doubles instead and the shots already run are kept, as
-long as the shots stay cheaper than the state vector); above that to MPS. The
+reached after the first shot grows by half instead and the shots already run are
+kept, as long as they stay cheaper than the state vector); above that to MPS. The
 thresholds are measured in
 [docs/benchmarks/auto-backend.md](../benchmarks/auto-backend.md) and may change
 between versions. `auto` never picks the density matrix; `estimate` and `Session`

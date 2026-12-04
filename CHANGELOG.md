@@ -41,13 +41,12 @@ circuit, noise model and method gives the same counts as in 0.6.0.
   `EstimateError::TooFewShots` gains a `groups` field.
 - **`method="auto"` keeps the MPS shots when the cap binds late under gate noise.**
   The shot that first needs more than the cap `2^(⌊n/2⌋ − 5)` reruns from its own
-  generator state at twice the cap, and so do the remaining shots; a bind at the first
-  shot or at twice the cap, or shots that cost on average more than three shots at
-  the cap (`(χ / cap)³` each), still falls back to the state vector. On Ising
-  circuits with depolarizing noise near the cap this is up to 6× faster than the old
-  fallback
-  (`docs/benchmarks/auto-backend.md`, "Late binds"). Without gate noise the rule is
-  unchanged. Rust: `qcore_sim::auto::run_capped_mps`. (#127)
+  generator state at 1.5 × the cap, and so do the remaining shots; a bind at the
+  first shot or at the raised cap, or shots that cost on average more than two shots
+  at the cap (`(χ / cap)³` each), still falls back to the state vector. On Ising
+  circuits with depolarizing noise near the cap at 21–24 qubits, runs that used to
+  fall back now take 0.16–0.50× the time (`docs/benchmarks/auto-backend.md`, "Late
+  binds"). Without gate noise the rule is unchanged. Rust: `qcore_sim::auto::run_capped_mps`. (#127)
 
 ## [0.6.0] — 2026-12-04
 

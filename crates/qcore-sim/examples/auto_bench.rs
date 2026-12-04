@@ -3,7 +3,7 @@
 //!
 //!     cargo run --release -p qcore-sim --example auto_bench [cutover|chi|probe]
 //!     cargo run --release -p qcore-sim --example auto_bench shots [SHOTS]
-//!     cargo run --release -p qcore-sim --example auto_bench waste [SHOTS] [N,N,...] [REPS]
+//!     cargo run --release -p qcore-sim --example auto_bench waste [SHOTS] [N,N,...] [REPS] [WORD,...]
 //!
 //! Each cell is the median of 3 runs after one warm-up, as in `mps_bench`. The state
 //! vector uses its default options (all cores); the MPS backend is sequential.
@@ -307,6 +307,11 @@ fn waste() {
         None => vec![21, 22, 23, 24],
     };
     let reps: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(3);
+    // Only the rows whose name contains every comma-separated word of the filter.
+    let filter: Vec<String> = args
+        .get(5)
+        .map(|f| f.split(',').map(str::to_owned).collect())
+        .unwrap_or_default();
     let depol = NoiseModel::new()
         .with_one_qubit_error(PauliChannel::depolarizing(1, 1e-3).unwrap())
         .unwrap()
@@ -355,6 +360,9 @@ fn waste() {
             ),
         ];
         for (name, c, noise) in cases {
+            if !filter.iter().all(|word| name.contains(word.as_str())) {
+                continue;
+            }
             let unitary = {
                 let mut u = Circuit::new(n, 0);
                 for op in c.ops().iter().filter(|op| !op.is_non_unitary()) {
