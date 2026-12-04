@@ -500,9 +500,17 @@ fn backend_for(
 /// measurements sampled once from ρ) or `"auto"` (the stabilizer, the state vector or
 /// MPS, chosen from the circuit and the noise, see `run_auto`; never the density
 /// matrix).
+///
+/// With `memory=True` it returns `(counts, bits)` instead: the same counts, and every
+/// shot's register as a `(shots, num_clbits)` `uint8` array whose row `s` is shot `s`
+/// in the order it was drawn and whose column `i` is clbit `i` (not reversed as in the
+/// keys). A clbit no measurement wrote reads 0. The shots are the ones the counts tally,
+/// so the same seed gives the same counts with or without `memory`.
 #[pyfunction]
-#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None))]
-fn run(
+#[pyo3(signature = (circuit, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None, memory = false))]
+#[allow(clippy::too_many_arguments)] // mirrors the Python keyword arguments
+fn run<'py>(
+    py: Python<'py>,
     circuit: &PyCircuit,
     shots: usize,
     seed: u64,
@@ -510,15 +518,41 @@ fn run(
     method: &str,
     max_bond: Option<usize>,
     truncation_threshold: Option<f64>,
-) -> PyResult<BTreeMap<String, usize>> {
-    if method == "auto" {
-        check_mps_only(method, max_bond, truncation_threshold)?;
-        return run_auto(circuit, shots, seed, noise).map(|(counts, _)| counts);
+    memory: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    if !memory {
+        let counts = if method == "auto" {
+            check_mps_only(method, max_bond, truncation_threshold)?;
+            run_auto(circuit, shots, seed, noise)?.0
+        } else {
+            let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
+            let counts = qcore_rt::run_on(backend.as_ref(), &circuit.inner, shots, seed)
+                .map_err(value_error)?;
+            counts_dict(&counts)
+        };
+        return Ok(counts.into_pyobject(py)?.into_any());
     }
-    let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
-    let counts =
-        qcore_rt::run_on(backend.as_ref(), &circuit.inner, shots, seed).map_err(value_error)?;
-    Ok(counts.iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    let mem = if method == "auto" {
+        check_mps_only(method, max_bond, truncation_threshold)?;
+        qcore_rt::run_auto_memory(&circuit.inner, shots, seed, noise.map(|n| &n.inner))
+            .map_err(value_error)?
+            .memory
+    } else {
+        let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
+        qcore_rt::run_memory_on(backend.as_ref(), &circuit.inner, shots, seed)
+            .map_err(value_error)?
+    };
+    let bits: Vec<u8> = mem.as_slice().iter().map(|&b| u8::from(b)).collect();
+    let bits = bits
+        .into_pyarray(py)
+        .reshape([mem.shots(), mem.num_clbits()])?;
+    Ok((counts_dict(&mem.counts()), bits)
+        .into_pyobject(py)?
+        .into_any())
+}
+
+fn counts_dict(counts: &qcore_rt::Counts) -> BTreeMap<String, usize> {
+    counts.iter().map(|(k, v)| (k.to_owned(), v)).collect()
 }
 
 /// As `run(..., method="auto")`, and also returns the method that produced the counts

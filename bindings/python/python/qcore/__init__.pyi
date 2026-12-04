@@ -334,7 +334,8 @@ def run(
     method: Literal["statevector", "stabilizer", "mps", "density_matrix", "auto"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
-) -> dict[str, int]:
+    memory: bool = False,
+) -> Union[dict[str, int], tuple[dict[str, int], NDArray[np.uint8]]]:
     """Samples `shots` runs; keys are bitstrings with the highest clbit first. With
     `noise`, each shot samples its gate and readout errors (quantum trajectories).
     `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
@@ -344,7 +345,13 @@ def run(
     (any circuit, up to 12 qubits; gate errors applied exactly as channels, terminal
     measurements sampled once from ρ) or `"auto"` (the stabilizer, the state vector or
     MPS, chosen from the circuit and the noise, see `run_auto`; never the density
-    matrix)."""
+    matrix).
+
+    With `memory=True` it returns `(counts, bits)` instead: the same counts, and every
+    shot's register as a `(shots, num_clbits)` `uint8` array whose row `s` is shot `s`
+    in the order it was drawn and whose column `i` is clbit `i` (not reversed as in the
+    keys). A clbit no measurement wrote reads 0. The shots are the ones the counts tally,
+    so the same seed gives the same counts with or without `memory`."""
 
 def run_auto(
     circuit: Circuit,

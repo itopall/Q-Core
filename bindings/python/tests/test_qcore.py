@@ -1028,6 +1028,93 @@ def runtime_signature(obj):
             if p.name != "self"]
 
 
+class RunMemoryTests(unittest.TestCase):
+    """`run(..., memory=True)`: every shot's bits in clbit and draw order (#121)."""
+
+    METHODS = ("statevector", "stabilizer", "mps", "density_matrix", "auto")
+
+    @staticmethod
+    def mid_circuit():
+        c = qcore.Circuit(3, 4)  # clbit 3 never written
+        c.h(0)
+        c.cx(0, 1)
+        c.measure(1, 0)
+        c.reset(1)
+        c.x(1)
+        c.measure(0, 1)
+        c.measure(1, 2)
+        c.h(2)
+        c.measure(2, 0)
+        return c
+
+    @staticmethod
+    def noise():
+        n = qcore.NoiseModel()
+        n.add_pauli([("X", 0.2)], gates=["h", "x"])
+        n.add_readout(0.1, 0.05)
+        return n
+
+    @staticmethod
+    def histogram(bits):
+        out = {}
+        for row in bits:
+            key = "".join(str(int(b)) for b in reversed(row))
+            out[key] = out.get(key, 0) + 1
+        return out
+
+    def test_rows_tally_to_the_counts_on_every_method(self):
+        for method in self.METHODS:
+            for noise in (None, self.noise()):
+                with self.subTest(method=method, noisy=noise is not None):
+                    c = self.mid_circuit()
+                    plain = qcore.run(c, 300, seed=4, noise=noise, method=method)
+                    counts, bits = qcore.run(c, 300, seed=4, noise=noise, method=method, memory=True)
+                    self.assertEqual(counts, plain)
+                    self.assertEqual(self.histogram(bits), plain)
+                    self.assertGreater(len(plain), 1)
+                    self.assertEqual(bits.shape, (300, 4))
+                    self.assertEqual(bits.dtype, np.uint8)
+                    self.assertTrue(np.all(bits[:, 3] == 0))  # never written
+
+    def test_columns_are_clbits(self):
+        c = qcore.Circuit(3, 3)
+        c.x(2)
+        c.h(0)
+        c.measure_all()
+        _, bits = qcore.run(c, 40, seed=2, memory=True)
+        np.testing.assert_array_equal(bits[:, 2], 1)
+        np.testing.assert_array_equal(bits[:, 1], 0)
+        self.assertEqual(set(bits[:, 0].tolist()), {0, 1})
+
+    def test_rows_are_in_draw_order(self):
+        # With mid-circuit measurement every shot draws as if it ran alone on one stream,
+        # so the shots of a shorter run are the first rows of a longer one; reversed or
+        # sorted rows would keep the histogram but fail here. The Rust tests check the
+        # order against per-shot runs (crates/qcore-rt/tests/run_memory.rs).
+        c = self.mid_circuit()
+        for method in ("statevector", "stabilizer", "density_matrix"):
+            with self.subTest(method=method):
+                _, bits = qcore.run(c, 50, seed=8, noise=self.noise(), method=method, memory=True)
+                _, longer = qcore.run(c, 80, seed=8, noise=self.noise(), method=method, memory=True)
+                np.testing.assert_array_equal(longer[:50], bits)
+                self.assertGreater(len({r.tobytes() for r in bits[:10]}), 1)
+
+    def test_zero_shots_and_zero_clbits(self):
+        c = qcore.Circuit(2, 2)
+        c.measure_all()
+        counts, bits = qcore.run(c, 0, memory=True)
+        self.assertEqual((counts, bits.shape), ({}, (0, 2)))
+        d = qcore.Circuit(1)
+        d.h(0)
+        counts, bits = qcore.run(d, 3, memory=True)
+        self.assertEqual((counts, bits.shape), ({"": 3}, (3, 0)))
+
+    def test_without_memory_the_return_is_unchanged(self):
+        c = self.mid_circuit()
+        self.assertIsInstance(qcore.run(c, 10), dict)
+        self.assertIsInstance(qcore.run(c, 10, memory=False), dict)
+
+
 class MappedApplyTests(unittest.TestCase):
     """`Session.apply(circuit, qubits=...)` on every method."""
 
