@@ -116,10 +116,11 @@ pub const RAISED_MEAN_COST: u128 = 2;
 /// shot, a cap that first binds at a later shot than the first keeps the earlier
 /// shots: that shot reruns from its own generator state at [`raised_cap`], and so do
 /// the remaining shots. That returns `None` too on a bind at the first shot or at the
-/// raised cap, or once `Σ (χ / max_bond)³` over the shots so far, with χ each shot's bond
-/// dimension, exceeds [`RAISED_MEAN_COST`] times their number. Without gate errors any bind returns `None`: the gates run once for
-/// all shots, or (mid-circuit measurement) the state vector shares work across shots
-/// in its outcome tree, which per-shot MPS does not (#127). A cap that never binds
+/// raised cap, or once `Σ (χ / max_bond)³` over the shots so far, with χ each shot's
+/// bond dimension, exceeds [`RAISED_MEAN_COST`] times their number. Without gate
+/// errors any bind returns `None`: the gates run once for all shots, or (mid-circuit
+/// measurement) the state vector shares work across shots in its outcome tree, which
+/// per-shot MPS does not (#127). A cap that never binds
 /// keeps the same singular values as no cap, so in every `Some` case the shots and
 /// the report equal those of `MpsBackend::default()` (with `noise`) from the same
 /// generator state.
