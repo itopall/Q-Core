@@ -9,6 +9,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- Python: a test compares every public docstring of the module (`help()`) with the
+  type stub's, whitespace aside; every public method and property now has one (#106).
 - **User guide.** `docs/guide/` walks a new user through installing Q-Core and
   using each feature from Python (circuits and seeds, every backend and
   `method="auto"`, exact and shot-based expectation values, noise, `Session`,

@@ -846,6 +846,51 @@ class StubTests(unittest.TestCase):
                                  f"{node.name}.{name}")
 
 
+def normalise_doc(doc):
+    """Collapses every whitespace run (line wrapping, indentation) to one space; nothing else."""
+    return " ".join(doc.split()) if doc else None
+
+
+class DocstringTests(unittest.TestCase):
+    """The runtime `__doc__` (`help()`, from `src/lib.rs`) equals the stub docstring (IDEs).
+
+    Every public class, function, method and property needs a docstring on both sides.
+    The texts must agree word for word once whitespace is normalised.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        tree = ast.parse(STUB.read_text(encoding="utf-8"))
+        cls.pairs = []  # (name, stub docstring, runtime docstring)
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+                cls.pairs.append((node.name, ast.get_docstring(node),
+                                  getattr(qcore, node.name).__doc__))
+            elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+                runtime_cls = getattr(qcore, node.name)
+                cls.pairs.append((node.name, ast.get_docstring(node), runtime_cls.__doc__))
+                for fn in node.body:
+                    if isinstance(fn, ast.FunctionDef) and not fn.name.startswith("_"):
+                        cls.pairs.append((f"{node.name}.{fn.name}", ast.get_docstring(fn),
+                                          getattr(runtime_cls, fn.name).__doc__))
+
+    def test_every_public_item_is_covered(self):
+        names = {n for n, _, _ in self.pairs}
+        for public in qcore.__all__:
+            self.assertIn(public, names)
+        self.assertGreater(len(self.pairs), len(qcore.__all__))
+
+    def test_docstrings_exist_on_both_sides(self):
+        for name, stub_doc, runtime_doc in self.pairs:
+            self.assertTrue(stub_doc and stub_doc.strip(), f"{name}: no docstring in the stub")
+            self.assertTrue(runtime_doc and runtime_doc.strip(), f"{name}: no runtime docstring")
+
+    def test_docstrings_match(self):
+        for name, stub_doc, runtime_doc in self.pairs:
+            with self.subTest(name):
+                self.assertEqual(normalise_doc(runtime_doc), normalise_doc(stub_doc))
+
+
 class QaoaTests(unittest.TestCase):
     def check_against_aer(self, n, edges, reps, params):
         circuit = qcore.qaoa_maxcut(n, edges, reps)
