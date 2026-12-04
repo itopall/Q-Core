@@ -7,6 +7,11 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- Python: a test compares every public docstring of the module (`help()`) with the
+  type stub's, whitespace aside; every public method and property now has one (#106).
+
 ## [0.4.0] — 2026-12-04
 
 Adds the `delay` op with idle (thermal-relaxation) noise matching Qiskit Aer,

@@ -28,8 +28,10 @@ fn value_error(e: impl Display) -> PyErr {
 #[pyclass(name = "Param", module = "qcore", frozen)]
 #[derive(Clone, Copy)]
 struct PyParam {
+    /// The parameter's position in the `values` list given to `Circuit.bind`.
     #[pyo3(get)]
     index: usize,
+    /// The factor that multiplies the bound value.
     #[pyo3(get)]
     coeff: f64,
 }
@@ -102,16 +104,20 @@ impl PyCircuit {
         }
     }
 
+    /// The number of qubits.
     #[getter]
     fn num_qubits(&self) -> usize {
         self.inner.num_qubits()
     }
 
+    /// The number of classical bits.
     #[getter]
     fn num_clbits(&self) -> usize {
         self.inner.num_clbits()
     }
 
+    /// The number of parameters: one more than the largest `Param` index used, or 0
+    /// for a fully numeric circuit.
     #[getter]
     fn num_params(&self) -> usize {
         self.inner.num_params()
@@ -131,92 +137,118 @@ impl PyCircuit {
         )
     }
 
+    /// Pauli X (bit flip) on qubit `q`.
     fn x(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.x(q))
     }
 
+    /// Pauli Y on qubit `q`.
     fn y(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.y(q))
     }
 
+    /// Pauli Z (phase flip) on qubit `q`.
     fn z(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.z(q))
     }
 
+    /// Hadamard on qubit `q`.
     fn h(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.h(q))
     }
 
+    /// S gate, `diag(1, i)`, on qubit `q`.
     fn s(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.s(q))
     }
 
+    /// Inverse of `s`, `diag(1, -i)`, on qubit `q`.
     fn sdg(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.gate(Gate::Sdg, q))
     }
 
+    /// T gate, `diag(1, e^{iπ/4})`, on qubit `q`.
     fn t(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.t(q))
     }
 
+    /// Inverse of `t`, `diag(1, e^{-iπ/4})`, on qubit `q`.
     fn tdg(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.gate(Gate::Tdg, q))
     }
 
+    /// Rotation `exp(-iθX/2)` by `theta` (a number or a `Param`) on qubit `q`.
     fn rx(&mut self, theta: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
         let a = to_angle(theta)?;
         self.apply(|c| c.rx(a, q))
     }
 
+    /// Rotation `exp(-iθY/2)` by `theta` (a number or a `Param`) on qubit `q`.
     fn ry(&mut self, theta: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
         let a = to_angle(theta)?;
         self.apply(|c| c.ry(a, q))
     }
 
+    /// Rotation `Rz(θ) = diag(e^{-iθ/2}, e^{iθ/2})` by `theta` (a number or a `Param`)
+    /// on qubit `q`.
     fn rz(&mut self, theta: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
         let a = to_angle(theta)?;
         self.apply(|c| c.rz(a, q))
     }
 
+    /// Phase gate `diag(1, e^{iλ})` with angle `lam` (a number or a `Param`) on qubit `q`.
     fn p(&mut self, lam: &Bound<'_, PyAny>, q: usize) -> PyResult<()> {
         let a = to_angle(lam)?;
         self.apply(|c| c.p(a, q))
     }
 
+    /// Controlled-X (CNOT) with `control` and `target` qubits.
     fn cx(&mut self, control: usize, target: usize) -> PyResult<()> {
         self.apply(|c| c.cx(control, target))
     }
 
+    /// Controlled-Z on qubits `a` and `b` (symmetric).
     fn cz(&mut self, a: usize, b: usize) -> PyResult<()> {
         self.apply(|c| c.cz(a, b))
     }
 
+    /// Swaps qubits `a` and `b`.
     fn swap(&mut self, a: usize, b: usize) -> PyResult<()> {
         self.apply(|c| c.swap(a, b))
     }
 
+    /// Two-qubit rotation `exp(-iθ Z⊗Z/2)` by `theta` (a number or a `Param`) on qubits
+    /// `a` and `b`.
     fn rzz(&mut self, theta: &Bound<'_, PyAny>, a: usize, b: usize) -> PyResult<()> {
         let angle = to_angle(theta)?;
         self.apply(|c| c.rzz(angle, a, b))
     }
 
+    /// Controlled phase: multiplies the `|11⟩` amplitude of qubits `a` and `b` by `e^{iλ}`,
+    /// with `lam` a number or a `Param`.
     fn cp(&mut self, lam: &Bound<'_, PyAny>, a: usize, b: usize) -> PyResult<()> {
         let angle = to_angle(lam)?;
         self.apply(|c| c.cp(angle, a, b))
     }
 
+    /// Multi-controlled Z: flips the sign of the amplitudes where every qubit in
+    /// `qubits` is 1.
     fn mcz(&mut self, qubits: Vec<usize>) -> PyResult<()> {
         self.apply(|c| c.mcz(&qubits))
     }
 
+    /// Measures `qubit` into classical bit `clbit`.
     fn measure(&mut self, qubit: usize, clbit: usize) -> PyResult<()> {
         self.apply(|c| c.measure(qubit, clbit))
     }
 
+    /// Measures every qubit `i` into classical bit `i`; the circuit needs at least as many
+    /// classical bits as qubits.
     fn measure_all(&mut self) -> PyResult<()> {
         self.apply(|c| c.measure_all())
     }
 
+    /// Resets qubit `q` to |0⟩ (a mid-circuit operation, not a unitary).
     fn reset(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.reset(q))
     }
@@ -338,7 +370,8 @@ fn density_matrix<'py>(
     square(py, dm.matrix())
 }
 
-/// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the index).
+/// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the
+/// index), shape `(2**num_qubits,)`.
 #[pyfunction]
 #[pyo3(signature = (circuit, fuse = true, fuse_two_qubit = true, parallel = true, simd = true, block_qubits = None, remap = true))]
 // One argument per Python keyword argument; a struct would change the Python API.
@@ -528,7 +561,7 @@ fn run_mps<'py>(
     Ok((counts, report_dict(py, &report)?))
 }
 
-/// Gate and readout errors for `run(..., noise=model)`.
+/// Gate and readout errors for `run(..., noise=model)` and `Session(..., noise=model)`.
 ///
 /// Every `add_*` call adds an error, as Aer's `add_all_qubit_quantum_error` /
 /// `add_quantum_error`: without `gates` to every unitary gate with as many qubits as the
@@ -913,6 +946,7 @@ impl PySession {
         }
     }
 
+    /// The number of qubits.
     #[getter]
     fn num_qubits(&self) -> usize {
         self.inner.num_qubits()
@@ -933,14 +967,15 @@ impl PySession {
         self.inner.reset(qubit).map_err(value_error)
     }
 
-    /// Probability of each basis state (qubit 0 = bit 0 of the index).
+    /// Probability of each basis state (qubit 0 = bit 0 of the index), shape
+    /// `(2**num_qubits,)`.
     fn probabilities<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<f64>>> {
         let p = self.inner.probabilities().map_err(value_error)?;
         Ok(p.into_pyarray(py))
     }
 
-    /// The current amplitudes (qubit 0 = bit 0 of the index); `ValueError` on a
-    /// density-matrix session.
+    /// The current amplitudes (qubit 0 = bit 0 of the index), shape `(2**num_qubits,)`;
+    /// `ValueError` on a density-matrix session.
     fn statevector<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<Complex64>>> {
         let a = self.inner.amplitudes().map_err(value_error)?;
         Ok(PyArray1::from_slice(py, a))
@@ -967,7 +1002,7 @@ impl PySession {
         self.inner.expectation(&obs).map_err(value_error)
     }
 
-    /// Draws `shots` basis-state indices without collapsing the state.
+    /// Draws `shots` basis-state indices, shape `(shots,)`, without collapsing the state.
     ///
     /// Signed (`int64`) so the result works directly with `np.bincount` and indexing.
     fn sample<'py>(
