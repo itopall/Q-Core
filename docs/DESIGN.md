@@ -390,7 +390,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
 
 M0–M7 and the additions after them are released as v0.1.0 (#55); M8 and the
 additions after v0.1.0 as v0.2.0 (#88); M9 and the additions after v0.2.0 as
-v0.3.0 (#95). `CHANGELOG.md` lists them.
+v0.3.0 (#95); the additions after v0.3.0 as v0.4.0 (#103). `CHANGELOG.md` lists
+them.
 
 M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
 
