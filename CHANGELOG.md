@@ -18,7 +18,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   whole memory experiments with `run(..., method="stabilizer")` and prints logical
   against physical error rates. The user guide's sessions page shows a short
   repetition-code loop (`examples/qec_repetition.py`); `tests/test_qec_game.py` is a
-  one-second smoke test. No library change. ([#113](https://github.com/itopall/Q-Core/issues/113))
+  one-second smoke test. No library change. ([#113](https://github.com/itopall/Q-Core/issues/113),
+  [#114](https://github.com/itopall/Q-Core/pull/114))
 
 ## [0.5.0] — 2026-12-04
 
