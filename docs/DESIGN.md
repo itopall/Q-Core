@@ -102,7 +102,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
      circuit with measure or reset runs at once and returns its clbits;
    - `measure` and `reset` collapse the state;
    - peeks (`probabilities`, `amplitudes`, `probability(q)`, `expectation`,
-     `sample`) flush the queue but never collapse the state.
+     `expectation_labels`, `density_matrix`, `sample`) flush the queue but never collapse the state.
 
    A session has its own seeded generator. The same seed and the same call sequence
    give the same outcomes; where the queue is flushed changes results only by
@@ -135,6 +135,30 @@ First consumer: **algorithms**, because their results are mathematically checkab
 
    With `fail_on_truncation`, a call that would truncate fails and the session is
    restored, generator included. Queued gates that cannot run stay queued.
+
+   `Session::with_stabilizer` (Python `Session(n, seed, method="stabilizer")`) drives
+   a stabilizer tableau (decision 3), up to `StabilizerBackend::DEFAULT_MAX_QUBITS`
+   (10 000) qubits:
+   - `apply` returns `NotClifford` for a circuit with any op that is not Clifford,
+     before queueing it, so the session is unchanged; a model with Kraus channels is
+     `UnsupportedNoise` when the session is made; noisy calls draw like one shot of
+     `StabilizerBackend` (through the public `StabilizerState::run_circuit_with_noise`);
+   - `probability(q)` is `(1 − ⟨Z_q⟩)/2` and `expectation` sums ±1/0 per Pauli term:
+     exact, O(n²) per term, no draws. `Session::expectation_labels` takes
+     `(label, coeff)` pairs, so observables on more than 64 qubits (the `PauliString`
+     limit) work here; on the other engines it builds an `Observable`. Python
+     `expectation` goes through it on every engine;
+   - `probabilities` and `amplitudes` (n ≤ 30) walk the support `x0 ⊕ span(X parts of
+     the stabilizers)` in Gray-code order, each basis state carrying 2^−k and a phase
+     in {±1, ±i} from the generator that reaches it; no draws. A tableau has no global
+     phase, so the nonzero amplitude with the smallest index is made real and positive;
+     `density_matrix` (n ≤ 14) is |ψ⟩⟨ψ| and does not depend on that choice;
+   - `sample` (n ≤ 64) measures every qubit symbolically once and draws one
+     `next_f64() < 0.5` per shot for each qubit whose outcome is random given the ones
+     before it, the draws of measuring a copy qubit by qubit.
+
+   Peeks other than `sample` take no draws on any engine, so they never change later
+   outcomes per seed (`crates/qcore-rt/tests/session_peeks.rs`).
 
    In batch mode, a circuit whose measurements are all terminal (no reset, no op on a qubit
    after it is measured) is simulated once and sampled, with one RNG draw per shot
@@ -381,7 +405,7 @@ First consumer: **algorithms**, because their results are mathematically checkab
 | M1 | Algorithms: DJ, BV, QFT, Grover | State vectors match Qiskit Aer fixtures within 1e-10 | Done — #3, PR #4 |
 | M2 | Parametric gates, Pauli expectation values, PyO3 bindings | A small QAOA circuit runs from Python and matches Aer | Done — #7, PR #8 |
 | M3 | OpenQASM 3 subset parser, benchmark vs Aer | Circuits exported from Qiskit run on Q-Core | Done — #9; `input`, `gate`, `ctrl @` — #45; affine angles, `negctrl`/`inv`/`pow` — #73; controlled forms of every gate, Qiskit's `mcphase` definitions — #91 |
-| M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35; noise — #48 |
+| M4 | Session API: apply / measure / peek | A game-style loop runs from Python, reproducible per seed | Done — #35; noise — #48; stabilizer sessions — #109 |
 | M5 | Noise: Pauli and Kraus (T1/T2) channels after gates, readout error (trajectories) | Noisy counts match Aer's density-matrix probabilities within 5σ | Done — #37, #39 |
 | M6 | Stabilizer backend for Clifford circuits | Pauli expectations match Qiskit's `StabilizerState` exactly up to 60 qubits; agrees with the state vector | Done — #41 |
 | M7 | MPS backend (any gate, low-entanglement circuits beyond 30 qubits) | Agrees with the state vector within 1e-12 without truncation; matches Aer's `matrix_product_state` at larger n; reports discarded weight | Done — design #44, implementation #51 |
@@ -464,8 +488,9 @@ Known follow-ups:
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families; under gate noise or mid-circuit measurement a binding cap can
   stop the MPS run after some shots, and that work is lost. MPS
-  sessions take Observables of at most 64 qubits (the `PauliString` limit), so
-  larger ones need a label-based `expectation` there.
+  sessions take observables of at most 64 qubits (the `PauliString` limit), labels
+  included: `Session::expectation_labels` reaches larger observables only on the
+  stabilizer, and an MPS needs its own label-based contraction for them.
 - After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. Next
   candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
   for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the
@@ -476,8 +501,8 @@ Known follow-ups:
   at 11× the state-vector time).
 
 On the stabilizer backend, a `run_shots` with terminal measurements still costs one
-O(n³) symbolic measure-all before the first shot (#72); `Session` and Python peeks run on the state
-vector only; circuits with mid-circuit measurement or reset share work in an outcome
+O(n³) symbolic measure-all before the first shot (#72); stabilizer sessions refuse every op that is not Clifford,
+and their `probabilities` and `statevector` stop at 30 qubits like the other engines'; circuits with mid-circuit measurement or reset share work in an outcome
 tree (#100) except under gate-error trajectories (idle relaxation on `delay`
 included) and on MPS, and a measurement whose outcome is random still costs a
 probability and a projection pass the first time each branch reaches it, so a

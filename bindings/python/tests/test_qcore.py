@@ -692,9 +692,88 @@ class MpsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.sample(1)
         with self.assertRaises(ValueError):
-            qcore.Session(2, method="stabilizer")
+            qcore.Session(2, method="auto")
         with self.assertRaises(ValueError):
             qcore.Session(2, max_bond=4)
+        with self.assertRaises(ValueError):
+            qcore.Session(2, method="stabilizer", max_bond=4)
+
+
+class StabilizerSessionTests(unittest.TestCase):
+    @staticmethod
+    def clifford_layer(n):
+        c = qcore.Circuit(n)
+        for q in range(n):
+            c.h(q)
+            c.s(q) if q % 2 else c.sdg(q)
+        for q in range(n - 1):
+            c.cx(q, q + 1)
+        c.cz(0, n - 1)
+        c.ry(math.pi / 2, 1)
+        return c
+
+    def test_peeks_match_state_vector_sessions(self):
+        layer = self.clifford_layer(4)
+        sv, st = qcore.Session(4, seed=3), qcore.Session(4, seed=3, method="stabilizer")
+        for s in (sv, st):
+            s.apply(layer)
+        np.testing.assert_allclose(st.probabilities(), sv.probabilities(), atol=1e-12)
+        self.assertEqual(st.probabilities().dtype, np.float64)
+        psi = sv.statevector()
+        first = psi[np.flatnonzero(np.abs(psi) > 1e-9)[0]]
+        amps = st.statevector()
+        self.assertEqual(amps.dtype, np.complex128)
+        # Same state; the stabilizer makes its first nonzero amplitude real and positive.
+        np.testing.assert_allclose(amps, psi * np.conj(first) / abs(first), atol=1e-12)
+        np.testing.assert_allclose(st.density_matrix(), sv.density_matrix(), atol=1e-12)
+        for q in range(4):
+            self.assertAlmostEqual(st.probability(q), sv.probability(q), places=12)
+        terms = [("XZYI", 0.5), ("ZIZZ", -1.0), ("YYXX", 0.25)]
+        self.assertAlmostEqual(st.expectation(terms), sv.expectation(terms), places=12)
+        self.assertIsNone(st.truncation())
+        self.assertEqual(st.sample(5).dtype, np.int64)
+
+    def test_peeks_do_not_change_later_outcomes(self):
+        def play(peek):
+            s = qcore.Session(5, seed=9, method="stabilizer")
+            out = []
+            for _ in range(4):
+                s.apply(self.clifford_layer(5))
+                if peek:
+                    s.probabilities(), s.statevector(), s.probability(2)
+                    s.expectation([("XXXXX", 1.0)])
+                out += [s.measure(q) for q in range(5)]
+            return out
+
+        self.assertEqual(play(True), play(False))
+
+    def test_large_sessions_and_errors(self):
+        n = 500
+        s = qcore.Session(n, seed=4, method="stabilizer")
+        ghz = qcore.Circuit(n)
+        ghz.h(0)
+        for q in range(1, n):
+            ghz.cx(q - 1, q)
+        s.apply(ghz)
+        self.assertEqual(s.expectation([("X" * n, 1.0), ("Z" + "I" * (n - 2) + "Z", 2.0)]), 3.0)
+        self.assertEqual(s.probability(n - 1), 0.5)
+        with self.assertRaises(ValueError):
+            s.probabilities()
+        with self.assertRaises(ValueError):
+            s.sample(1)
+        with self.assertRaises(ValueError):
+            s.expectation([("Q" * n, 1.0)])
+        t = qcore.Circuit(n)
+        t.t(0)
+        with self.assertRaisesRegex(ValueError, "op 0 is not a Clifford operation"):
+            s.apply(t)
+        self.assertEqual(s.probability(0), 0.5)  # unchanged by the refused circuit
+        kraus = qcore.NoiseModel()
+        kraus.add_amplitude_damping(0.1)
+        with self.assertRaisesRegex(ValueError, "only Pauli gate errors and readout errors"):
+            qcore.Session(2, method="stabilizer", noise=kraus)
+        with self.assertRaises(ValueError):
+            qcore.Session(10_001, method="stabilizer")
 
 
 class DensityMatrixTests(unittest.TestCase):

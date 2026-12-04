@@ -3,8 +3,8 @@
 use num_complex::Complex64;
 use qcore_ir::{Circuit, Observable, Op};
 use qcore_sim::{
-    DensityMatrix, MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions, StateVector,
-    TruncationReport,
+    DensityMatrix, MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions,
+    StabilizerBackend, StabilizerState, StateVector, TruncationReport,
 };
 
 /// A live quantum state that a program drives step by step, e.g. a game.
@@ -53,13 +53,29 @@ use qcore_sim::{
 /// - peeks show ρ: `probabilities` is its diagonal, `expectation` is `Tr(ρO)`,
 ///   [`Session::density_matrix`] returns it, and [`Session::amplitudes`] returns
 ///   [`SimError::MixedState`] (a mixed state has no amplitude vector).
+///
+/// A session made with [`Session::with_stabilizer`] keeps a stabilizer tableau (at
+/// most 10 000 qubits) and runs Clifford gates only:
+/// - [`Session::apply`] returns [`SimError::NotClifford`] for a circuit with another
+///   op and leaves the session as it was; a noise model with Kraus channels is
+///   rejected when the session is made ([`SimError::UnsupportedNoise`]);
+/// - noisy calls draw like one shot of `StabilizerBackend`;
+/// - `probability`, `expectation` and [`Session::expectation_labels`] are exact (each
+///   Pauli term is +1, −1 or 0) and cost O(n²) per term at any size; peeks that
+///   return 2^n values (`probabilities`, `amplitudes`) need n ≤ 30, and `sample`
+///   n ≤ 64;
+/// - a tableau has no global phase, so [`Session::amplitudes`] fixes it: the nonzero
+///   amplitude with the smallest index is real and positive;
+/// - `sample` takes one draw per shot for each qubit whose outcome is random given the
+///   qubits before it.
 #[derive(Clone, Debug)]
 pub struct Session {
     state: Engine,
     pending: Circuit,
     rng: SeededRng,
     noise: Option<NoiseModel>,
-    /// Dense amplitudes of an MPS state, filled by [`Session::amplitudes`], or a pure
+    /// Dense amplitudes of an MPS or stabilizer state, filled by
+    /// [`Session::amplitudes`], or a pure
     /// state's density matrix, filled by [`Session::density_matrix`].
     dense: Vec<Complex64>,
 }
@@ -70,6 +86,7 @@ enum Engine {
     StateVector(StateVector),
     Mps(MpsState),
     DensityMatrix(DensityMatrix),
+    Stabilizer(StabilizerState),
 }
 
 impl Session {
@@ -127,6 +144,33 @@ impl Session {
         })
     }
 
+    /// A session on a stabilizer tableau (at most
+    /// [`StabilizerBackend::DEFAULT_MAX_QUBITS`] qubits), with the Pauli and readout
+    /// errors of `noise` when given; a model with Kraus channels returns
+    /// [`SimError::UnsupportedNoise`] (see the type's documentation).
+    pub fn with_stabilizer(
+        num_qubits: usize,
+        seed: u64,
+        noise: Option<NoiseModel>,
+    ) -> Result<Self, SimError> {
+        if num_qubits > StabilizerBackend::DEFAULT_MAX_QUBITS {
+            return Err(SimError::TooManyQubits {
+                requested: num_qubits,
+                max: StabilizerBackend::DEFAULT_MAX_QUBITS,
+            });
+        }
+        if noise.as_ref().is_some_and(NoiseModel::has_kraus) {
+            return Err(SimError::UnsupportedNoise);
+        }
+        Ok(Session {
+            state: Engine::Stabilizer(StabilizerState::zero(num_qubits)),
+            pending: Circuit::new(num_qubits, 0),
+            rng: SeededRng::new(seed),
+            noise,
+            dense: Vec::new(),
+        })
+    }
+
     /// A session whose gates and measurements carry the errors of `noise` (see the
     /// type's documentation). An empty model gives the same outcomes as
     /// [`Session::with_options`].
@@ -146,6 +190,7 @@ impl Session {
             Engine::StateVector(sv) => sv.num_qubits(),
             Engine::Mps(mps) => mps.num_qubits(),
             Engine::DensityMatrix(dm) => dm.num_qubits(),
+            Engine::Stabilizer(st) => st.num_qubits(),
         }
     }
 
@@ -154,7 +199,7 @@ impl Session {
     pub fn truncation(&mut self) -> Result<Option<TruncationReport>, SimError> {
         self.flush()?;
         Ok(match &self.state {
-            Engine::StateVector(_) | Engine::DensityMatrix(_) => None,
+            Engine::StateVector(_) | Engine::DensityMatrix(_) | Engine::Stabilizer(_) => None,
             Engine::Mps(mps) => Some(mps.report()),
         })
     }
@@ -168,7 +213,9 @@ impl Session {
     /// register (all `false` when it measures nothing).
     ///
     /// A purely unitary circuit is queued; a circuit with measure or reset runs at
-    /// once, after the queue. On error nothing is applied or queued.
+    /// once, after the queue. On error nothing is applied or queued; a stabilizer
+    /// session returns [`SimError::NotClifford`] for a circuit with an op that is not
+    /// Clifford.
     pub fn apply(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
         if circuit.num_qubits() != self.num_qubits() {
             return Err(SimError::CircuitSizeMismatch {
@@ -180,6 +227,9 @@ impl Session {
             return Err(SimError::UnboundParameters {
                 count: circuit.num_params(),
             });
+        }
+        if matches!(self.state, Engine::Stabilizer(_)) {
+            StabilizerState::check_clifford(circuit)?;
         }
         if circuit.has_non_unitary() {
             self.flush()?;
@@ -204,6 +254,7 @@ impl Session {
                 Engine::StateVector(sv) => sv.measure(qubit, &mut self.rng),
                 Engine::Mps(mps) => mps.measure(qubit, &mut self.rng),
                 Engine::DensityMatrix(dm) => dm.measure(qubit, &mut self.rng),
+                Engine::Stabilizer(st) => st.measure(qubit, &mut self.rng),
             });
         }
         let mut read = Circuit::new(self.num_qubits(), 1);
@@ -230,29 +281,44 @@ impl Session {
             Engine::StateVector(sv) => sv.reset(qubit, &mut self.rng),
             Engine::Mps(mps) => mps.reset(qubit, &mut self.rng),
             Engine::DensityMatrix(dm) => dm.reset(qubit),
+            Engine::Stabilizer(st) => {
+                let mut reset = Circuit::new(st.num_qubits(), 0);
+                reset
+                    .reset(qubit)
+                    .expect("the qubit was checked against the session's register");
+                st.run_circuit(&reset, &mut self.rng)?;
+            }
         }
         Ok(())
     }
 
-    /// Probability of each basis state, without collapsing. An MPS session needs at
-    /// most 30 qubits for this.
+    /// Probability of each basis state, without collapsing. An MPS or stabilizer
+    /// session needs at most 30 qubits for this.
     pub fn probabilities(&mut self) -> Result<Vec<f64>, SimError> {
         self.flush()?;
-        if let Engine::DensityMatrix(dm) = &mut self.state {
-            return Ok(dm.probabilities());
+        match &mut self.state {
+            Engine::DensityMatrix(dm) => return Ok(dm.probabilities()),
+            Engine::Stabilizer(st) => return st.probabilities(),
+            Engine::StateVector(_) | Engine::Mps(_) => {}
         }
         Ok(self.amplitudes()?.iter().map(|a| a.norm_sqr()).collect())
     }
 
     /// The state's amplitudes (qubit `q` is bit `q` of the index), without collapsing.
-    /// An MPS session needs at most 30 qubits for this; a density-matrix session has
-    /// no amplitudes ([`SimError::MixedState`]).
+    /// An MPS or stabilizer session needs at most 30 qubits for this (a stabilizer
+    /// session fixes the global phase: the nonzero amplitude with the smallest index
+    /// is real and positive); a density-matrix session has no amplitudes
+    /// ([`SimError::MixedState`]).
     pub fn amplitudes(&mut self) -> Result<&[Complex64], SimError> {
         self.flush()?;
         match &self.state {
             Engine::StateVector(sv) => Ok(sv.amplitudes()),
             Engine::Mps(mps) => {
                 self.dense = mps.amplitudes()?;
+                Ok(&self.dense)
+            }
+            Engine::Stabilizer(st) => {
+                self.dense = st.amplitudes()?;
                 Ok(&self.dense)
             }
             Engine::DensityMatrix(_) => Err(SimError::MixedState),
@@ -298,6 +364,7 @@ impl Session {
                 .sum(),
             Engine::Mps(mps) => mps.probability(qubit),
             Engine::DensityMatrix(dm) => dm.probability(qubit),
+            Engine::Stabilizer(st) => st.probability(qubit)?,
         })
     }
 
@@ -308,15 +375,50 @@ impl Session {
             Engine::StateVector(sv) => sv.expectation(observable),
             Engine::Mps(mps) => mps.expectation(observable),
             Engine::DensityMatrix(dm) => dm.expectation(observable),
+            Engine::Stabilizer(st) => st.expectation_of(observable),
         }
+    }
+
+    /// [`Session::expectation`] of `Σ coeff · Pauli(label)` given as `(label, coeff)`
+    /// pairs in Qiskit order (the rightmost character on qubit 0), without collapsing.
+    /// Invalid terms return [`SimError::InvalidObservable`] with the error
+    /// `Observable::from_labels` gives. A stabilizer session takes labels of any length;
+    /// the other sessions build an `Observable`, so at most 64 qubits.
+    pub fn expectation_labels(&mut self, terms: &[(&str, f64)]) -> Result<f64, SimError> {
+        let n = self.num_qubits();
+        if !matches!(self.state, Engine::Stabilizer(_)) || n <= 64 {
+            let observable = Observable::from_labels(terms).map_err(SimError::InvalidObservable)?;
+            return self.expectation(&observable);
+        }
+        check_long_labels(terms)?;
+        if terms[0].0.len() != n {
+            return Err(SimError::ObservableSizeMismatch {
+                state: n,
+                observable: terms[0].0.len(),
+            });
+        }
+        self.flush()?;
+        let Engine::Stabilizer(st) = &mut self.state else {
+            unreachable!("checked above");
+        };
+        let mut total = 0.0;
+        for &(label, coeff) in terms {
+            let value = st
+                .expectation(label)
+                .expect("labels were checked: IXYZ only, n characters each");
+            total += coeff * f64::from(value);
+        }
+        Ok(total)
     }
 
     /// Draws `shots` basis-state indices from the current state without collapsing it:
     /// one draw from the session's generator per shot, or one per qubit and shot for
-    /// an MPS session (which needs at most 64 qubits here, so indices fit).
+    /// an MPS session, or one per random qubit and shot for a stabilizer session (both
+    /// need at most 64 qubits here, so indices fit).
     pub fn sample(&mut self, shots: usize) -> Result<Vec<usize>, SimError> {
         let n = self.num_qubits();
-        if matches!(self.state, Engine::Mps(_)) && n > usize::BITS as usize {
+        if matches!(self.state, Engine::Mps(_) | Engine::Stabilizer(_)) && n > usize::BITS as usize
+        {
             return Err(SimError::TooManyQubits {
                 requested: n,
                 max: usize::BITS as usize,
@@ -326,16 +428,8 @@ impl Session {
         Ok(match &mut self.state {
             Engine::StateVector(sv) => sv.sample(shots, &mut self.rng),
             Engine::DensityMatrix(dm) => dm.sample(shots, &mut self.rng),
-            Engine::Mps(mps) => mps
-                .sample(shots, &mut self.rng)
-                .into_iter()
-                .map(|bits| {
-                    bits.iter()
-                        .enumerate()
-                        .map(|(q, &b)| usize::from(b) << q)
-                        .sum()
-                })
-                .collect(),
+            Engine::Mps(mps) => indices(mps.sample(shots, &mut self.rng)),
+            Engine::Stabilizer(st) => indices(st.sample(shots, &mut self.rng)),
         })
     }
 
@@ -381,6 +475,9 @@ impl Session {
                 dm.run_circuit_with_noise(circuit, noise, rng)
             }
             (Engine::DensityMatrix(dm), None) => dm.run_circuit(circuit, rng),
+            // Both check every op before touching the state or drawing.
+            (Engine::Stabilizer(st), Some(noise)) => st.run_circuit_with_noise(circuit, noise, rng),
+            (Engine::Stabilizer(st), None) => st.run_circuit(circuit, rng),
             (Engine::Mps(mps), noise) => {
                 // Only a run that may refuse to truncate can fail after touching the
                 // state, so only then is a snapshot worth its copy.
@@ -400,6 +497,47 @@ impl Session {
             }
         }
     }
+}
+
+/// Basis-state indices of sampled bits (bit `q` is qubit `q`); at most 64 qubits.
+fn indices(shots: Vec<Vec<bool>>) -> Vec<usize> {
+    shots
+        .into_iter()
+        .map(|bits| {
+            bits.iter()
+                .enumerate()
+                .map(|(q, &b)| usize::from(b) << q)
+                .sum()
+        })
+        .collect()
+}
+
+/// The checks of `Observable::from_labels` for labels longer than 64 qubits, which an
+/// `Observable` cannot hold, in the same order and with the same errors.
+fn check_long_labels(terms: &[(&str, f64)]) -> Result<(), SimError> {
+    let invalid = SimError::InvalidObservable;
+    for &(label, _) in terms {
+        if !label.chars().all(|c| matches!(c, 'I' | 'X' | 'Y' | 'Z')) {
+            return Err(invalid(qcore_ir::IrError::InvalidPauliLabel {
+                label: label.to_owned(),
+            }));
+        }
+    }
+    let first = terms
+        .first()
+        .ok_or(invalid(qcore_ir::IrError::EmptyObservable))?;
+    for &(label, coeff) in terms {
+        if !coeff.is_finite() {
+            return Err(invalid(qcore_ir::IrError::NonFiniteCoefficient));
+        }
+        if label.len() != first.0.len() {
+            return Err(invalid(qcore_ir::IrError::PauliSizeMismatch {
+                expected: first.0.len(),
+                got: label.len(),
+            }));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

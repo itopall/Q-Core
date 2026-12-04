@@ -85,6 +85,8 @@ pub enum SimError {
     MissingDt,
     /// A delay's duration in seconds is not finite, so its relaxation has no channel.
     InvalidDelayTime,
+    /// Observable terms given as labels do not form a valid observable.
+    InvalidObservable(qcore_ir::IrError),
 }
 
 impl fmt::Display for SimError {
@@ -138,6 +140,7 @@ impl fmt::Display for SimError {
             SimError::InvalidDelayTime => {
                 write!(f, "a delay's duration in seconds is not finite")
             }
+            SimError::InvalidObservable(e) => write!(f, "invalid observable: {e}"),
             SimError::UnsupportedNoise => {
                 write!(
                     f,
