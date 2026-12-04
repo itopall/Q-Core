@@ -13,12 +13,23 @@ first shot. 0.6.0 then returned state-vector counts; now it returns MPS counts a
 reports `mps`, and an explicit `method="mps"` run still reproduces them. Every other
 circuit, noise model and method gives the same counts as in 0.6.0.
 
+### Added
+
+- **MPS observables wider than 64 qubits.** MPS sessions take dense or sparse Pauli
+  terms of any width in `Session::expectation_labels` and `expectation_sparse`, and
+  Python `Session.expectation` and `expectation_values` (before, past 64 qubits only
+  stabilizer sessions did): each label is contracted site by site on the MPS, so
+  correlators and energies on chains of hundreds of sites work. Results of at most 64
+  qubits are bitwise unchanged. ([#126](https://github.com/itopall/Q-Core/issues/126),
+  [#130](https://github.com/itopall/Q-Core/pull/130))
+
 ### Changed
 
 - **`method="auto"` keeps the MPS shots when the cap binds late under gate noise.**
   The shot that first needs more than the cap `2^(⌊n/2⌋ − 5)` reruns from its own
-  generator state at twice the cap, and so do the remaining shots; only a bind at the
-  first shot or at twice the cap falls back to the state vector. On Ising circuits
+  generator state at twice the cap, and so do the remaining shots; a bind at the first
+  shot or at twice the cap, or more than a quarter of the shots needing more than the
+  cap, still falls back to the state vector. On Ising circuits
   with depolarizing noise near the cap this is up to 6× faster than the old fallback
   (`docs/benchmarks/auto-backend.md`, "Late binds"). Without gate noise the rule is
   unchanged. Rust: `qcore_sim::auto::run_capped_mps`. (#127)

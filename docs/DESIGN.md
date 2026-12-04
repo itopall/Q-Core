@@ -158,7 +158,15 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - `probabilities` and `amplitudes` need n ≤ 30, and `sample` needs n ≤ 64 (it
      returns indices);
    - `sample` takes one draw per qubit and shot;
-   - `truncation()` returns the state's `TruncationReport`.
+   - `truncation()` returns the state's `TruncationReport`;
+   - `Session::expectation_labels` (and `expectation_sparse`, Python `expectation`
+     and `expectation_values`) take labels of any width (#126): up to 64 qubits they
+     build an `Observable` as before; wider, each label goes to
+     `MpsState::expectation_label`, which applies the Pauli letters site by site
+     and contracts `⟨ψ|P|ψ⟩` with the same transfer-matrix routine and the same
+     term-by-term sum. Both paths give bitwise the same value on the same state
+     (`crates/qcore-rt/tests/session_peeks.rs`), so results of at most 64 qubits are
+     unchanged and the switch at 65 qubits has no rounding seam.
 
    With `fail_on_truncation`, a call that would truncate fails and the session is
    restored, generator included. Queued gates that cannot run stay queued.
@@ -173,7 +181,8 @@ First consumer: **algorithms**, because their results are mathematically checkab
    - `probability(q)` is `(1 − ⟨Z_q⟩)/2` and `expectation` sums ±1/0 per Pauli term:
      exact, O(n²) per term, no draws. `Session::expectation_labels` takes
      `(label, coeff)` pairs, so observables on more than 64 qubits (the `PauliString`
-     limit) work here; on the other engines it builds an `Observable`.
+     limit) work here and on MPS sessions; on the other engines it builds an
+     `Observable`.
      `Session::expectation_sparse` expands sparse terms to labels and calls it. Python
      `expectation` and `expectation_values` go through it on every engine;
    - `probabilities` and `amplitudes` (n ≤ 30) walk the support `x0 ⊕ span(X parts of
@@ -535,10 +544,7 @@ Known follow-ups:
   benchmark families. Under gate noise a cap that first binds after the first shot
   now keeps the MPS shots and doubles (#127); under mid-circuit measurement without
   gate noise a late bind still discards them, at most the MPS time of the shots before
-  it (measured below 25 % of the run on the benchmark circuits). MPS
-  sessions take observables of at most 64 qubits (the `PauliString` limit), labels
-  included: `Session::expectation_labels` reaches larger observables only on the
-  stabilizer, and an MPS needs its own label-based contraction for them.
+  it (measured below 25 % of the run on the benchmark circuits).
 - After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. Next
   candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
   for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the
