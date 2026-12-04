@@ -4,7 +4,10 @@
 mod estimate;
 mod session;
 
-pub use estimate::{estimate, estimate_on, estimate_with_noise, Estimate, EstimateError};
+pub use estimate::{
+    estimate, estimate_on, estimate_with_noise, estimate_with_options, Allocation, Estimate,
+    EstimateError, EstimateOptions, Grouping,
+};
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};

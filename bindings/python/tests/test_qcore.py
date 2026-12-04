@@ -663,8 +663,9 @@ class EstimateTests(unittest.TestCase):
         c = self.tilted()
         exact = qcore.expectation(c, self.TERMS)
         e = qcore.estimate(c, self.TERMS, 4000, seed=3)
-        self.assertEqual(set(e), {"value", "std_error", "groups", "shots"})
+        self.assertEqual(set(e), {"value", "std_error", "groups", "shots", "group_shots"})
         self.assertEqual((e["groups"], e["shots"]), (2, 4000))  # ZI+IX, then YZ
+        self.assertEqual(e["group_shots"], [4000, 4000])
         self.assertLess(abs(e["value"] - exact), 5 * e["std_error"])
         self.assertEqual(e, qcore.estimate(c, self.TERMS, 4000, seed=3))
         self.assertNotEqual(e, qcore.estimate(c, self.TERMS, 4000, seed=4))
@@ -682,10 +683,38 @@ class EstimateTests(unittest.TestCase):
             e = qcore.estimate(bell, [("XX", 1.0), ("ZZ", 1.0)], 10, method=method)
             self.assertEqual((e["value"], e["std_error"]), (2.0, 0.0), method)
 
+    def test_allocation_and_grouping(self):
+        c = self.tilted()
+        exact = qcore.expectation(c, self.TERMS)
+        default = qcore.estimate(c, self.TERMS, 500, seed=2)
+        explicit = qcore.estimate(c, self.TERMS, 500, seed=2, allocation="equal", grouping="term_order")
+        self.assertEqual(default, explicit)
+        for allocation in ("weighted", "variance"):
+            for grouping in ("term_order", "largest_first"):
+                e = qcore.estimate(c, self.TERMS, 4000, seed=5, allocation=allocation, grouping=grouping)
+                self.assertEqual(e["shots"], 4000)
+                self.assertEqual(sum(e["group_shots"]), 4000)  # the total, not per group
+                self.assertLess(abs(e["value"] - exact), 5 * e["std_error"])
+                again = qcore.estimate(c, self.TERMS, 4000, seed=5, allocation=allocation, grouping=grouping)
+                self.assertEqual(e, again)
+        # Σ|c|: ZI+IX 1.4, YZ 1.3; 3996 spare shots → 2072 + 1924, plus 2 each.
+        e = qcore.estimate(c, self.TERMS, 4000, seed=5, allocation="weighted")
+        self.assertEqual(e["group_shots"], [2074, 1926])
+        # By |c|: YZ first; ZI conflicts with it on qubit 1 and IX on qubit 0, so the
+        # groups are YZ, then ZI+IX.
+        e = qcore.estimate(c, self.TERMS, 4000, seed=5, allocation="weighted", grouping="largest_first")
+        self.assertEqual(e["group_shots"], [1926, 2074])
+
     def test_errors(self):
         c = self.tilted()
         with self.assertRaises(ValueError):
             qcore.estimate(c, self.TERMS, 1)
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, self.TERMS, 3, allocation="weighted")  # 2 groups need 4
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, self.TERMS, 100, allocation="optimal")
+        with self.assertRaises(ValueError):
+            qcore.estimate(c, self.TERMS, 100, grouping="colouring")
         with self.assertRaises(ValueError):
             qcore.estimate(c, [("Z", 1.0)], 10)
         with self.assertRaises(ValueError):

@@ -1,13 +1,20 @@
 //! Shot-based expectation values: measure a Pauli observable as hardware would.
 //!
-//! The observable's terms are split into qubit-wise commuting groups (greedy, in term
-//! order: each term joins the first group whose letters agree with it on every qubit
-//! both act on). Each group runs as one circuit: the input circuit, a basis change on
-//! every qubit the group acts on (`X`: `h`; `Y`: `sdg`, `h`; `Z`: nothing), and a
-//! measurement of those qubits. A shot's value is `Σ c_k (−1)^{parity_k}` over the
-//! group's terms; the group's estimate is the mean over its shots, and its variance the
-//! sample variance divided by the shot count. Groups are independent, so their means
-//! and variances add. Identity terms are added exactly.
+//! The observable's terms are split into qubit-wise commuting groups (greedy: each term
+//! joins the first group whose letters agree with it on every qubit both act on; terms
+//! are taken in term order, or by decreasing `|c|` with [`Grouping::LargestFirst`]).
+//! Each group runs as one circuit: the input circuit, a basis change on every qubit the
+//! group acts on (`X`: `h`; `Y`: `sdg`, `h`; `Z`: nothing), and a measurement of those
+//! qubits. A shot's value is `Σ c_k (−1)^{parity_k}` over the group's terms; the group's
+//! estimate is the mean over its shots, and its variance the sample variance divided by
+//! the shot count. Groups are independent, so their means and variances add. Identity
+//! terms are added exactly.
+//!
+//! [`Allocation`] decides how many shots each group gets: the same `shots` each (the
+//! default), or a total of `shots` split in proportion to `Σ |c_k|` or to each group's
+//! standard deviation estimated from a pilot round. The estimator's variance at a total
+//! of `N` shots is `Σ σ_g² / n_g`, smallest for `n_g ∝ σ_g`
+//! (`docs/benchmarks/estimator-allocation.md`).
 //!
 //! Basis-change gates are ordinary gates: under a [`NoiseModel`] they get its gate
 //! errors, and every measured bit gets its readout error, so the estimate carries the
@@ -19,24 +26,62 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// A shot-based estimate of `⟨O⟩`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Estimate {
     /// The estimated expectation value.
     pub value: f64,
-    /// Its standard error: `sqrt(Σ_groups sample_variance / shots)`.
+    /// Its standard error: `sqrt(Σ_groups sample_variance_g / shots_g)`.
     pub std_error: f64,
     /// Number of measured circuits (qubit-wise commuting groups); 0 when every term is
     /// the identity.
     pub groups: usize,
-    /// Shots per group.
+    /// The `shots` argument: shots per group under [`Allocation::Equal`], the total
+    /// otherwise.
     pub shots: usize,
+    /// The shots each group ran, in group order (pilot shots included).
+    pub group_shots: Vec<usize>,
+}
+
+/// How the shots are shared among the measured groups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Allocation {
+    /// Every group runs `shots` shots (the default; `shots × groups` in total).
+    #[default]
+    Equal,
+    /// `shots` in total, split in proportion to each group's `Σ |c_k|` (an upper bound
+    /// on its standard deviation), at least 2 per group. Needs no pilot, but near an
+    /// eigenstate it can do worse than [`Allocation::Equal`].
+    Weighted,
+    /// `shots` in total. A pilot round gives every group `p = max(2, shots / (10·groups))`
+    /// shots; the rest is split in proportion to each group's standard deviation from
+    /// the pilot, `sqrt((Σ (x − x̄)² + (Σ |c_k|)²) / p)`: the sample's sum of squares plus
+    /// one pseudo-shot at the bound, so a group whose few pilot shots all agreed still
+    /// gets a share. A group's mean and variance pool its pilot and main shots.
+    Variance,
+}
+
+/// The order in which terms are offered to the greedy qubit-wise grouping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grouping {
+    /// Term order (the default).
+    #[default]
+    TermOrder,
+    /// Decreasing `|c|` (stable for equal magnitudes), so the large terms share groups.
+    LargestFirst,
+}
+
+/// Options of [`estimate_with_options`]; the default is the plain [`estimate_on`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EstimateOptions {
+    pub allocation: Allocation,
+    pub grouping: Grouping,
 }
 
 /// Why an estimate could not be made.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EstimateError {
-    /// A standard error needs at least two shots per group.
-    TooFewShots { shots: usize },
+    /// A standard error needs at least two shots per group (`groups` of them).
+    TooFewShots { shots: usize, groups: usize },
     /// The circuit or a backend rejected the run.
     Sim(SimError),
 }
@@ -44,9 +89,10 @@ pub enum EstimateError {
 impl fmt::Display for EstimateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EstimateError::TooFewShots { shots } => write!(
+            EstimateError::TooFewShots { shots, groups } => write!(
                 f,
-                "{shots} shots requested; an estimate needs at least 2 per group"
+                "{shots} shots requested for {groups} groups; an estimate needs at least 2 \
+                 per group"
             ),
             EstimateError::Sim(e) => e.fmt(f),
         }
@@ -106,6 +152,29 @@ pub fn estimate_on(
     shots: usize,
     seed: u64,
 ) -> Result<Estimate, EstimateError> {
+    estimate_with_options(
+        backend,
+        circuit,
+        observable,
+        shots,
+        seed,
+        EstimateOptions::default(),
+    )
+}
+
+/// As [`estimate_on`], with a shot [`Allocation`] and a term [`Grouping`]. The default
+/// options give exactly [`estimate_on`]'s results. Under [`Allocation::Equal`] `shots`
+/// is per group; otherwise it is the total, at least 2 per group. Every round draws
+/// from one seeded stream in group order (the pilot round of [`Allocation::Variance`]
+/// first), so the same seed and options give the same estimate.
+pub fn estimate_with_options(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    observable: &Observable,
+    shots: usize,
+    seed: u64,
+    options: EstimateOptions,
+) -> Result<Estimate, EstimateError> {
     if circuit.has_non_unitary() {
         return Err(SimError::NonUnitaryCircuit.into());
     }
@@ -116,32 +185,120 @@ pub fn estimate_on(
         }
         .into());
     }
+    let (constant, groups) = qubit_wise_groups(observable, options.grouping);
+    let g = groups.len();
+    let too_few = EstimateError::TooFewShots { shots, groups: g };
     if shots < 2 {
-        return Err(EstimateError::TooFewShots { shots });
+        return Err(too_few);
     }
-    let (constant, groups) = qubit_wise_groups(observable);
+    let circuits: Vec<Circuit> = groups.iter().map(|gr| gr.circuit(circuit)).collect();
+    let mut outcomes: Vec<BTreeMap<u64, usize>> = vec![BTreeMap::new(); g];
+    let mut group_shots = vec![0usize; g];
     let mut rng = SeededRng::new(seed);
-    let (mut value, mut variance) = (constant, 0.0);
-    for group in &groups {
-        let measured = group.circuit(circuit);
-        let mut outcomes: BTreeMap<u64, usize> = BTreeMap::new();
-        backend.run_shots(&measured, shots, &mut rng, &mut |clbits| {
-            let bits = clbits
+    let mut round = |plan: &[usize],
+                     outcomes: &mut [BTreeMap<u64, usize>],
+                     group_shots: &mut [usize]|
+     -> Result<(), EstimateError> {
+        for (i, &n) in plan.iter().enumerate() {
+            if n > 0 {
+                sample(backend, &circuits[i], n, &mut rng, &mut outcomes[i])?;
+                group_shots[i] += n;
+            }
+        }
+        Ok(())
+    };
+    match options.allocation {
+        Allocation::Equal => round(&vec![shots; g], &mut outcomes, &mut group_shots)?,
+        Allocation::Weighted => {
+            if shots < 2 * g {
+                return Err(too_few);
+            }
+            let weights: Vec<f64> = groups.iter().map(Group::abs_weight).collect();
+            let plan = split(shots, 2, &weights);
+            round(&plan, &mut outcomes, &mut group_shots)?;
+        }
+        Allocation::Variance => {
+            if shots < 2 * g {
+                return Err(too_few);
+            }
+            let pilot = (shots / (10 * g.max(1))).max(2);
+            round(&vec![pilot; g], &mut outcomes, &mut group_shots)?;
+            // One pseudo-shot at the bound keeps a pilot that happened to see one value
+            // (likely when few shots meet a skewed group) from starving that group.
+            let sigmas: Vec<f64> = groups
                 .iter()
-                .enumerate()
-                .fold(0u64, |acc, (i, &b)| acc | (u64::from(b) << i));
-            *outcomes.entry(bits).or_insert(0) += 1;
-        })?;
-        let (mean, var) = group.mean_and_variance(&outcomes, shots);
+                .zip(&outcomes)
+                .map(|(gr, o)| {
+                    let ss = gr.mean_and_variance(o, pilot).1 * (pilot - 1) as f64;
+                    ((ss + gr.abs_weight().powi(2)) / pilot as f64).sqrt()
+                })
+                .collect();
+            let plan = split(shots - pilot * g, 0, &sigmas);
+            round(&plan, &mut outcomes, &mut group_shots)?;
+        }
+    }
+    let (mut value, mut variance) = (constant, 0.0);
+    for ((group, o), &n) in groups.iter().zip(&outcomes).zip(&group_shots) {
+        let (mean, var) = group.mean_and_variance(o, n);
         value += mean;
-        variance += var / shots as f64;
+        variance += var / n as f64;
     }
     Ok(Estimate {
         value,
         std_error: variance.sqrt(),
-        groups: groups.len(),
+        groups: g,
         shots,
+        group_shots,
     })
+}
+
+/// Runs `shots` shots of `measured` and tallies the measured bits (clbit `i` = bit `i`).
+fn sample(
+    backend: &dyn Backend,
+    measured: &Circuit,
+    shots: usize,
+    rng: &mut SeededRng,
+    outcomes: &mut BTreeMap<u64, usize>,
+) -> Result<(), SimError> {
+    backend.run_shots(measured, shots, rng, &mut |clbits| {
+        let bits = clbits
+            .iter()
+            .enumerate()
+            .fold(0u64, |acc, (i, &b)| acc | (u64::from(b) << i));
+        *outcomes.entry(bits).or_insert(0) += 1;
+    })
+}
+
+/// Splits `total` into `weights.len()` parts of at least `min`, the rest in proportion
+/// to `weights` by largest remainder (ties to the lower index). Evenly when the weights
+/// sum to zero or are not finite. Needs `total ≥ min · weights.len()`.
+fn split(total: usize, min: usize, weights: &[f64]) -> Vec<usize> {
+    let g = weights.len();
+    if g == 0 {
+        return Vec::new();
+    }
+    let rest = total - min * g;
+    let sum: f64 = weights.iter().sum();
+    let even = vec![1.0; g];
+    let w = if sum > 0.0 && sum.is_finite() {
+        weights
+    } else {
+        &even[..]
+    };
+    let sum: f64 = w.iter().sum();
+    let ideal: Vec<f64> = w.iter().map(|x| rest as f64 * x / sum).collect();
+    // `ideal` sums to `rest` up to rounding; flooring keeps the sum at most `rest`.
+    let mut parts: Vec<usize> = ideal.iter().map(|x| x.floor() as usize).collect();
+    let assigned: usize = parts.iter().sum();
+    let mut order: Vec<usize> = (0..g).collect();
+    order.sort_by(|&a, &b| {
+        let (fa, fb) = (ideal[a] - ideal[a].floor(), ideal[b] - ideal[b].floor());
+        fb.total_cmp(&fa).then(a.cmp(&b))
+    });
+    for &i in order.iter().cycle().take(rest.saturating_sub(assigned)) {
+        parts[i] += 1;
+    }
+    parts.iter().map(|p| p + min).collect()
 }
 
 /// Qubit-wise commuting terms measured together.
@@ -170,13 +327,18 @@ fn letter(p: &PauliString, q: usize) -> Option<Letter> {
 }
 
 /// Splits `observable` into its identity part and qubit-wise commuting groups.
-fn qubit_wise_groups(observable: &Observable) -> (f64, Vec<Group>) {
+fn qubit_wise_groups(observable: &Observable, grouping: Grouping) -> (f64, Vec<Group>) {
     let n = observable.num_qubits();
     let mut constant = 0.0;
     // Per group: the letter on each qubit (None = free) and its terms.
     let mut letters: Vec<Vec<Option<Letter>>> = Vec::new();
     let mut members: Vec<Vec<(f64, PauliString)>> = Vec::new();
-    for &(c, p) in observable.terms() {
+    let mut terms: Vec<(f64, PauliString)> = observable.terms().to_vec();
+    if grouping == Grouping::LargestFirst {
+        // Stable: equal magnitudes keep their term order.
+        terms.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+    }
+    for (c, p) in terms {
         if p.x_mask() | p.z_mask() == 0 {
             constant += c;
             continue;
@@ -230,6 +392,11 @@ fn qubit_wise_groups(observable: &Observable) -> (f64, Vec<Group>) {
 }
 
 impl Group {
+    /// `Σ |c_k|`: the largest a shot's value can be, so a bound on its standard deviation.
+    fn abs_weight(&self) -> f64 {
+        self.terms.iter().map(|(c, _)| c.abs()).sum()
+    }
+
     /// `circuit`, then this group's basis change and measurement.
     fn circuit(&self, circuit: &Circuit) -> Circuit {
         let mut c = Circuit::new(circuit.num_qubits(), self.basis.len());
@@ -328,7 +495,7 @@ mod tests {
             ("XI", -1.0),
             ("YY", 0.1),
         ]);
-        let (constant, groups) = qubit_wise_groups(&o);
+        let (constant, groups) = qubit_wise_groups(&o, Grouping::TermOrder);
         assert_eq!(constant, 3.0);
         assert_eq!(groups.len(), 3);
         assert_eq!(groups[0].basis, vec![(0, Letter::Z), (1, Letter::Z)]);
@@ -451,6 +618,199 @@ mod tests {
         }
     }
 
+    fn with(allocation: Allocation, grouping: Grouping) -> EstimateOptions {
+        EstimateOptions {
+            allocation,
+            grouping,
+        }
+    }
+
+    fn sv() -> StateVectorBackend {
+        StateVectorBackend::default()
+    }
+
+    #[test]
+    fn default_options_keep_the_0_6_0_results() {
+        // Bits printed by `qcore_rt::estimate` at v0.6.0 (main at afcc63c).
+        let mut c = Circuit::new(3, 0);
+        c.ry(0.7, 0).unwrap().rz(0.4, 0).unwrap();
+        c.rx(1.1, 1).unwrap().cx(0, 1).unwrap().ry(-0.3, 1).unwrap();
+        c.cx(1, 2).unwrap().ry(0.9, 2).unwrap();
+        let o = obs(&[
+            ("ZIZ", 0.8),
+            ("IXI", -0.6),
+            ("YZI", 1.3),
+            ("XYX", 0.4),
+            ("III", 0.25),
+            ("ZZI", -0.2),
+            ("IYY", 0.05),
+        ]);
+        let pinned = [
+            (0, 0x3fd65c91d14e3bcf_u64, 0x3fb2e20aa8d6c40b_u64),
+            (7, 0x3fd264c2f837b4a2, 0x3fb2d9dec71d7467),
+            (123, 0x3fd027525460aa64, 0x3fb2e328988c72c5),
+        ];
+        for (seed, value, std_error) in pinned {
+            let e = estimate(&c, &o, 500, seed).unwrap();
+            assert_eq!(
+                (e.value.to_bits(), e.std_error.to_bits()),
+                (value, std_error)
+            );
+            assert_eq!(e.group_shots, vec![500; 5]);
+            let d = estimate_with_options(&sv(), &c, &o, 500, seed, EstimateOptions::default());
+            assert_eq!(d.unwrap(), e);
+        }
+    }
+
+    #[test]
+    fn split_keeps_the_total_and_the_minimum() {
+        assert_eq!(split(10, 2, &[1.0, 1.0, 2.0]), vec![3, 3, 4]);
+        assert_eq!(split(100, 2, &[3.0, 1.0]), vec![74, 26]);
+        // Largest remainder: 7 · (1/3, 1/3, 1/3) = 2.33 each, the spare shot to group 0.
+        assert_eq!(split(7, 0, &[1.0, 1.0, 1.0]), vec![3, 2, 2]);
+        assert_eq!(split(9, 2, &[0.0, 0.0]), vec![5, 4]);
+        assert_eq!(split(4, 2, &[5.0, 0.0]), vec![2, 2]);
+        assert_eq!(split(6, 0, &[f64::NAN, 1.0]), vec![3, 3]);
+        assert_eq!(split(5, 0, &[]), Vec::<usize>::new());
+        for total in 6..60 {
+            let parts = split(total, 2, &[0.3, 1.7, 0.01]);
+            assert_eq!(parts.iter().sum::<usize>(), total);
+            assert!(parts.iter().all(|&p| p >= 2));
+        }
+    }
+
+    #[test]
+    fn largest_first_groups_the_large_terms_together() {
+        // Term order: ZZ, then XI joins nothing (X vs Z on qubit 1) … three groups. By
+        // |c|: XX and XI share a group, ZZ and IZ another.
+        let o = obs(&[("ZZ", 0.1), ("XI", 1.0), ("IZ", 0.5), ("XX", 2.0)]);
+        let (_, groups) = qubit_wise_groups(&o, Grouping::TermOrder);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].terms, vec![(0.1, 0b11), (0.5, 0b01)]);
+        let (_, groups) = qubit_wise_groups(&o, Grouping::LargestFirst);
+        assert_eq!(groups[0].basis, vec![(0, Letter::X), (1, Letter::X)]);
+        assert_eq!(groups[0].terms, vec![(2.0, 0b11), (1.0, 0b10)]);
+        assert_eq!(groups[1].terms, vec![(0.5, 0b01), (0.1, 0b11)]);
+        // Equal magnitudes keep term order.
+        let o = obs(&[("ZI", -1.0), ("XI", 1.0), ("IZ", 1.0)]);
+        let (_, groups) = qubit_wise_groups(&o, Grouping::LargestFirst);
+        assert_eq!(groups[0].terms, vec![(-1.0, 0b10), (1.0, 0b01)]);
+    }
+
+    #[test]
+    fn budgets_are_totals_split_by_weight_or_pilot_spread() {
+        // Bell state: ZZ and XX deterministic, YI a fair ±0.5.
+        let o = obs(&[("ZZ", 1.0), ("XX", 3.0), ("YI", 0.5)]);
+        let w = with(Allocation::Weighted, Grouping::TermOrder);
+        let e = estimate_with_options(&sv(), &bell(), &o, 902, 1, w).unwrap();
+        // 896 spare shots ∝ (1, 3, 0.5) = 199.1, 597.3, 99.6 → 199 + 1, 597, 100.
+        assert_eq!(e.group_shots, vec![201, 599, 102]);
+        assert_eq!((e.shots, e.groups), (902, 3));
+        let v = with(Allocation::Variance, Grouping::TermOrder);
+        let e = estimate_with_options(&sv(), &bell(), &o, 1000, 1, v).unwrap();
+        // Pilot: 1000 / 30 = 33 shots each. The deterministic groups keep only their
+        // pseudo-shot, σ = |c| / sqrt(33) = 0.17 and 0.52; YI's pilot spread is about
+        // 0.5. The other 901 shots split about 0.17 : 0.52 : 0.5.
+        assert_eq!(e.group_shots, vec![165, 430, 405]);
+        assert_eq!(e.shots, 1000);
+        assert!((e.value - 4.0).abs() < 5.0 * e.std_error, "{e:?}");
+        // Every pilot constant: the rest splits as Σ |c|, 90 ∝ (1, 3) = 22.5, 67.5.
+        let o = obs(&[("ZZ", 1.0), ("XX", 3.0)]);
+        let e = estimate_with_options(&sv(), &bell(), &o, 100, 1, v).unwrap();
+        assert_eq!(
+            (e.group_shots, e.value, e.std_error),
+            (vec![28, 72], 4.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn every_option_is_within_five_sigma_and_reproducible() {
+        let o = obs(&[
+            ("ZI", 0.8),
+            ("IX", -0.6),
+            ("YZ", 1.3),
+            ("XY", 0.04),
+            ("ZZ", 0.1),
+            ("II", 0.25),
+        ]);
+        let c = tilted();
+        let exact = expectation(&c, &o).unwrap();
+        for allocation in [
+            Allocation::Equal,
+            Allocation::Weighted,
+            Allocation::Variance,
+        ] {
+            for grouping in [Grouping::TermOrder, Grouping::LargestFirst] {
+                let opt = with(allocation, grouping);
+                for seed in 0..10 {
+                    let e = estimate_with_options(&sv(), &c, &o, 4000, seed, opt).unwrap();
+                    let z = (e.value - exact) / e.std_error;
+                    assert!(z.abs() < 5.0, "{opt:?} seed {seed}: z = {z}");
+                    let total: usize = e.group_shots.iter().sum();
+                    let expected = match allocation {
+                        Allocation::Equal => 4000 * e.groups,
+                        _ => 4000,
+                    };
+                    assert_eq!(total, expected, "{opt:?}");
+                    let again = estimate_with_options(&sv(), &c, &o, 4000, seed, opt);
+                    assert_eq!(again.unwrap(), e);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn allocation_lowers_the_spread_at_the_same_total() {
+        // Groups: XX (σ = 1.73), ZI + IY (σ = 0.05), YI (σ = 0.04). The equal split spends
+        // two thirds of the shots on the small groups.
+        let o = obs(&[("XX", 2.0), ("ZI", 0.05), ("YI", 0.05), ("IY", 0.05)]);
+        let c = tilted();
+        let spread = |allocation, shots| {
+            let opt = with(allocation, Grouping::TermOrder);
+            let v: Vec<f64> = (0..300)
+                .map(|s| {
+                    let e = estimate_with_options(&sv(), &c, &o, shots, s, opt).unwrap();
+                    e.value
+                })
+                .collect();
+            let m = v.iter().sum::<f64>() / v.len() as f64;
+            v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (v.len() - 1) as f64
+        };
+        let equal = spread(Allocation::Equal, 100);
+        let weighted = spread(Allocation::Weighted, 300);
+        let variance = spread(Allocation::Variance, 300);
+        // Analytic N·Var (tools/estimator_allocation.py): equal 9.00, weighted 3.33,
+        // optimal 3.31, so a ratio of 0.37; the sample variance of 300 runs is known to
+        // about 8 %.
+        assert!(
+            weighted < 0.6 * equal,
+            "weighted {weighted} vs equal {equal}"
+        );
+        assert!(
+            variance < 0.6 * equal,
+            "variance {variance} vs equal {equal}"
+        );
+    }
+
+    #[test]
+    fn budgets_need_two_shots_per_group() {
+        let o = obs(&[("ZZ", 1.0), ("XX", 1.0), ("YI", 1.0)]);
+        for allocation in [Allocation::Weighted, Allocation::Variance] {
+            let opt = with(allocation, Grouping::TermOrder);
+            assert_eq!(
+                estimate_with_options(&sv(), &bell(), &o, 5, 0, opt),
+                Err(EstimateError::TooFewShots {
+                    shots: 5,
+                    groups: 3
+                })
+            );
+            let e = estimate_with_options(&sv(), &bell(), &o, 6, 0, opt).unwrap();
+            assert_eq!(e.group_shots, vec![2, 2, 2]);
+            let e = estimate_with_options(&sv(), &bell(), &obs(&[("II", 2.0)]), 2, 0, opt);
+            assert_eq!(e.unwrap().value, 2.0);
+        }
+    }
+
     #[test]
     fn invalid_inputs_are_errors() {
         let mut m = Circuit::new(2, 2);
@@ -469,7 +829,10 @@ mod tests {
         );
         assert_eq!(
             estimate(&bell(), &zz, 1, 0),
-            Err(EstimateError::TooFewShots { shots: 1 })
+            Err(EstimateError::TooFewShots {
+                shots: 1,
+                groups: 1
+            })
         );
         let mut p = Circuit::new(1, 0);
         p.rx(qcore_ir::Angle::param(0), 0).unwrap();

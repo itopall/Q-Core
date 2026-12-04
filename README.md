@@ -17,7 +17,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
-| `tools/` | Aer fixture generator, Q-Core vs Aer benchmark |
+| `tools/` | Aer fixture generator, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
 The current release is **v0.6.0** (milestones M0–M9); see
 [CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
@@ -124,6 +124,7 @@ wheel is smoke-tested on its Python version and the full suite runs on 3.12.
 
 ```bash
 .venv-fixtures/bin/python -I tools/bench_vs_aer.py --out docs/benchmarks/m3-statevector.md
+.venv-fixtures/bin/python -I tools/estimator_allocation.py --out docs/benchmarks/estimator-allocation.md
 ```
 
 ## License
