@@ -481,6 +481,11 @@ impl Circuit {
         self.push(Op::Gate { gate, target })
     }
 
+    /// The identity on `q`: it changes no state, but a noise rule on `"id"` strikes it.
+    pub fn id(&mut self, q: Qubit) -> Result<&mut Self, IrError> {
+        self.gate(Gate::I, q)
+    }
+
     pub fn x(&mut self, q: Qubit) -> Result<&mut Self, IrError> {
         self.gate(Gate::X, q)
     }

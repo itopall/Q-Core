@@ -241,6 +241,53 @@ class BasicTests(unittest.TestCase):
                 self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9,
                                      (method, key))
 
+    def test_id_is_the_idle_noise_hook(self):
+        c = qcore.Circuit(1, 1)
+        c.x(0)
+        c.id(0)
+        c.x(0)
+        c.measure(0, 0)
+        self.assertIn("id q[0];", c.to_qasm3())
+        self.assertEqual(len(qcore.from_qasm3(c.to_qasm3())), 4)
+        with self.assertRaises(ValueError):
+            c.id(1)
+        flip = qcore.NoiseModel()
+        flip.add_pauli([("X", 1.0)], gates=["id"])
+        other = qcore.NoiseModel()
+        other.add_pauli([("X", 1.0)], gates=["x"])
+        for method in ("statevector", "stabilizer", "mps", "density_matrix"):
+            self.assertEqual(qcore.run(c, 20, seed=1, method=method), {"0": 20}, method)
+            self.assertEqual(qcore.run(c, 20, seed=1, method=method, noise=flip), {"1": 20}, method)
+            # An error on `x` composes on the two x gates only: X·X cancels, id stays clean.
+            self.assertEqual(qcore.run(c, 20, seed=1, method=method, noise=other), {"0": 20}, method)
+
+    def test_id_noise_matches_aer(self):
+        from qiskit import QuantumCircuit
+        from qiskit_aer import AerSimulator
+        from qiskit_aer.noise import NoiseModel, pauli_error
+
+        qc = QuantumCircuit(2)
+        qc.h(0)
+        qc.id(0)
+        qc.cx(0, 1)
+        qc.id(1)
+        qc.h(1)
+        qc.measure_all()
+        aer_noise = NoiseModel()
+        aer_noise.add_all_qubit_quantum_error(pauli_error([("X", 0.2), ("I", 0.8)]), "id")
+        shots = 20_000
+        aer = AerSimulator(noise_model=aer_noise).run(qc, shots=shots, seed_simulator=4).result().get_counts()
+        noise = qcore.NoiseModel()
+        noise.add_pauli([("X", 0.2)], gates=["id"])
+        circuit = qcore.from_qasm3(qasm3.dumps(qc))
+        for method in ("statevector", "mps", "density_matrix"):
+            ours = qcore.run(circuit, shots, seed=4, noise=noise, method=method)
+            for key in set(aer) | set(ours):
+                a, b = aer.get(key, 0) / shots, ours.get(key, 0) / shots
+                p = (a + b) / 2
+                self.assertLessEqual(abs(a - b), 6 * math.sqrt(2 * p * (1 - p) / shots) + 1e-9,
+                                     (method, key))
+
     def test_delay_is_the_identity_and_checks_its_arguments(self):
         c = qcore.Circuit(1, 1)
         c.x(0)

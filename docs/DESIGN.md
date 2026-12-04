@@ -190,6 +190,9 @@ First consumer: **algorithms**, because their results are mathematically checkab
      drawn per shot before the run, Kraus errors during it) and every MPS circuit
      with mid-circuit measurement keep the per-shot path. Errors on `delay` and
      delay relaxation count as gate errors there, so idle noise stays per shot.
+   - `id` is a unitary gate named `"id"` by the noise model (#115): errors on it are
+     ordinary gate errors, so it is also the cheap idle hook; Python exposes
+     `Circuit.id`.
    - A `delay` without errors is the identity on every path: the cursor skips it
      without flushing fused work, as `run_ops` did before. On the density matrix, a
      `delay` with errors applies its channel in the cursor, as in `run_ops`.

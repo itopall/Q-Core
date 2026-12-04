@@ -139,6 +139,12 @@ impl PyCircuit {
         )
     }
 
+    /// The identity on qubit `q`: it changes no state, but a noise rule naming `"id"` adds
+    /// its errors there (the idle-noise hook).
+    fn id(&mut self, q: usize) -> PyResult<()> {
+        self.apply(|c| c.id(q))
+    }
+
     /// Pauli X (bit flip) on qubit `q`.
     fn x(&mut self, q: usize) -> PyResult<()> {
         self.apply(|c| c.x(q))
