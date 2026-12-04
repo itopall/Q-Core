@@ -393,10 +393,15 @@ fn unsupported_combinations_return_the_documented_errors() {
     assert_eq!(wide.sample(1).unwrap_err(), too_many(65, 64));
 
     // Observables given as labels: the errors of `Observable::from_labels`, for long
-    // labels too.
+    // labels on stabilizer and MPS sessions too.
     let invalid = |e| Err(SimError::InvalidObservable(e));
-    for n in [3, 100] {
-        let mut s = session(Method::Stabilizer, n, 0, None);
+    for (method, n) in [
+        (Method::Stabilizer, 3),
+        (Method::Stabilizer, 100),
+        (Method::Mps, 3),
+        (Method::Mps, 100),
+    ] {
+        let mut s = session(method, n, 0, None);
         let good = "Z".repeat(n);
         let bad = format!("Q{}", "I".repeat(n - 1));
         assert_eq!(
@@ -458,4 +463,139 @@ fn peeks_do_not_depend_on_threads_or_simd() {
     let dm = |o| Session::with_density_matrix(7, 2, o, None).unwrap();
     assert_eq!(peeks(sv(serial)), peeks(sv(threaded)));
     assert_eq!(peeks(dm(serial)), peeks(dm(threaded)));
+}
+
+/// A label in Qiskit order (qubit 0 rightmost) with `letters[k]` on `qubits[k]`.
+fn label_on(n: usize, letters: &str, qubits: &[usize]) -> String {
+    let mut chars = vec!['I'; n];
+    for (ch, &q) in letters.chars().zip(qubits) {
+        chars[n - 1 - q] = ch;
+    }
+    chars.into_iter().collect()
+}
+
+#[test]
+fn mps_sessions_take_observables_wider_than_64_qubits() {
+    let mut rng = SeededRng::new(31);
+    for n in [65, 120] {
+        // Clifford circuits with gates at distance up to 4 (small bonds): every term
+        // agrees with a stabilizer session, which is exact (+1, −1 or 0).
+        let mut c = Circuit::new(n, 0);
+        for _ in 0..3 * n {
+            let q = pick(&mut rng, n);
+            let other = (q + 1 + pick(&mut rng, 4)).min(n - 1);
+            match pick(&mut rng, 6) {
+                0 => c.h(q),
+                1 => c.s(q),
+                2 => c.x(q),
+                3 if other != q => c.cx(q, other),
+                4 if other != q => c.cz(q, other),
+                5 if other != q => c.swap(other, q),
+                _ => c.h(q),
+            }
+            .unwrap();
+        }
+        let mut mps = session(Method::Mps, n, 0, None);
+        let mut tab = session(Method::Stabilizer, n, 0, None);
+        mps.apply(&c).unwrap();
+        tab.apply(&c).unwrap();
+        let terms: Vec<(String, f64)> = (0..150)
+            .map(|_| {
+                let mut label = vec!['I'; n];
+                let start = pick(&mut rng, n - 6);
+                for ch in label.iter_mut().skip(start).take(6) {
+                    *ch = ['I', 'X', 'Y', 'Z'][pick(&mut rng, 4)];
+                }
+                (label.into_iter().collect(), rng.next_f64() * 2.0 - 1.0)
+            })
+            .collect();
+        let mut nonzero = 0;
+        for (label, coeff) in &terms {
+            let want = tab.expectation_labels(&[(label, *coeff)]).unwrap();
+            let got = mps.expectation_labels(&[(label, *coeff)]).unwrap();
+            assert!(
+                (got - want).abs() < TOL,
+                "n = {n}, {label}: {got} vs {want}"
+            );
+            nonzero += usize::from(want != 0.0);
+        }
+        assert!(nonzero > 0, "n = {n}: some labels must be stabilizers");
+        let want = tab.expectation_labels(&refs(&terms)).unwrap();
+        let got = mps.expectation_labels(&refs(&terms)).unwrap();
+        assert!((got - want).abs() < TOL, "n = {n}: {got} vs {want}");
+
+        // GHZ: ⟨Z₀Z_{n−1}⟩ = ⟨X…X⟩ = 1, ⟨Y₀Y₁X…X⟩ = −1, ⟨Z₀⟩ = 0.
+        let mut ghz = Circuit::new(n, 0);
+        ghz.h(0).unwrap();
+        for q in 1..n {
+            ghz.cx(q - 1, q).unwrap();
+        }
+        let mut s = session(Method::Mps, n, 0, None);
+        s.apply(&ghz).unwrap();
+        let zz = label_on(n, "ZZ", &[0, n - 1]);
+        let xs = "X".repeat(n);
+        let yy = format!("{}YY", "X".repeat(n - 2));
+        let z0 = label_on(n, "Z", &[0]);
+        for (label, want) in [(&zz, 1.0), (&xs, 1.0), (&yy, -1.0), (&z0, 0.0)] {
+            let got = s.expectation_labels(&[(label, 1.0)]).unwrap();
+            assert!((got - want).abs() < TOL, "n = {n}, GHZ {label}: {got}");
+        }
+        let got = s
+            .expectation_labels(&[(&zz, 2.0), (&xs, 0.5), (&yy, 1.5), (&z0, 3.0)])
+            .unwrap();
+        assert!((got - 1.0).abs() < TOL, "n = {n}, GHZ sum: {got}");
+
+        // Product of Ry(θ_q)|0⟩ (not Clifford): ⟨X_q⟩ = sin θ_q, ⟨Z_q⟩ = cos θ_q, and
+        // a product observable gives the product of its factors. Sparse terms reach the
+        // same contraction as their dense labels.
+        let theta = |q: usize| 0.1 + 0.37 * q as f64;
+        let mut product = Circuit::new(n, 0);
+        for q in 0..n {
+            product.ry(theta(q), q).unwrap();
+        }
+        let mut s = session(Method::Mps, n, 0, None);
+        s.apply(&product).unwrap();
+        let qubits = [0, 33, n - 2, n - 1];
+        let want = theta(0).sin() * theta(33).cos() * theta(n - 2).cos() * theta(n - 1).sin();
+        let dense = label_on(n, "XZZX", &qubits);
+        let got = s.expectation_labels(&[(&dense, 1.0)]).unwrap();
+        assert!(
+            (got - want).abs() < TOL,
+            "n = {n}, product: {got} vs {want}"
+        );
+        assert_eq!(
+            s.expectation_sparse(&[("XZZX", &qubits, 1.0)]).unwrap(),
+            got
+        );
+        let y = label_on(n, "Y", &[n / 2]);
+        assert!(s.expectation_labels(&[(&y, 1.0)]).unwrap().abs() < TOL);
+    }
+}
+
+/// Up to 64 qubits an MPS session still builds an `Observable`; the label contraction
+/// used beyond that gives bitwise the same values on the same state (the same
+/// per-term contraction and summation order), so the switch at 65 qubits has no
+/// rounding seam.
+#[test]
+fn mps_label_contraction_matches_the_observable_path_bitwise() {
+    let mut rng = SeededRng::new(32);
+    for n in [6, 12] {
+        let c = random_circuit(n, 6 * n, false, &mut rng);
+        let terms = random_observable(n, 8, &mut rng);
+        let observable = Observable::from_labels(&refs(&terms)).unwrap();
+        let exact = MpsOptions {
+            truncation_threshold: 0.0,
+            ..MpsOptions::default()
+        };
+        let mut state = qcore_sim::MpsState::zero_with(n, exact).unwrap();
+        state.run_circuit(&c, &mut SeededRng::new(0)).unwrap();
+        let by_labels = terms.iter().fold(0.0, |acc, (label, coeff)| {
+            acc + coeff * state.expectation_label(label).unwrap()
+        });
+        assert_eq!(
+            by_labels,
+            state.expectation(&observable).unwrap(),
+            "n = {n}"
+        );
+    }
 }

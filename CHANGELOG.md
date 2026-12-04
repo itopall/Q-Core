@@ -7,6 +7,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- **MPS observables wider than 64 qubits.** MPS sessions take dense or sparse Pauli
+  terms of any width in `Session::expectation_labels` and `expectation_sparse`, and
+  Python `Session.expectation` and `expectation_values` (before, past 64 qubits only
+  stabilizer sessions did): each label is contracted site by site on the MPS, so
+  correlators and energies on chains of hundreds of sites work. Results of at most 64
+  qubits are bitwise unchanged. ([#126](https://github.com/itopall/Q-Core/issues/126))
+
 ## [0.6.0] — 2026-12-04
 
 Grew out of an error-correction game built on stabilizer sessions: the example

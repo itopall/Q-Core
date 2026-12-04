@@ -1,8 +1,8 @@
 //! Sparse Pauli terms (`("ZZ", [1, 2], c)`, the `k`-th letter on the `k`-th listed
 //! qubit, as Qiskit's `SparsePauliOp.from_sparse_list`) give the same values as the
 //! equivalent dense labels on every session engine, in `expectation` and in the
-//! shot-based estimator (the same estimate per seed), and on stabilizer sessions wider
-//! than the 64-qubit `PauliString` limit.
+//! shot-based estimator (the same estimate per seed), and on stabilizer and MPS sessions
+//! wider than the 64-qubit `PauliString` limit.
 
 use qcore_ir::{Circuit, IrError, Observable};
 use qcore_rt::Session;
@@ -173,7 +173,7 @@ fn sparse_terms_estimate_like_dense_labels_per_seed() {
 }
 
 #[test]
-fn sparse_terms_reach_wide_stabilizer_sessions() {
+fn sparse_terms_reach_wide_stabilizer_and_mps_sessions() {
     let n = 300;
     let mut ghz = Circuit::new(n, 0);
     ghz.h(0).unwrap();
@@ -203,13 +203,14 @@ fn sparse_terms_reach_wide_stabilizer_sessions() {
         s.expectation_sparse(&[("ZZ", &ends[..], 1.0)]).unwrap(),
         s.expectation_labels(&[(dense_zz.as_str(), 1.0)]).unwrap()
     );
-    // The other engines keep the 64-qubit `PauliString` limit.
+    // An MPS session contracts the same wide terms (#126).
     let mut mps = Session::with_mps(n, 3, MpsOptions::default(), None).unwrap();
+    mps.apply(&ghz).unwrap();
+    let got = mps.expectation_sparse(&terms).unwrap();
+    assert!((got - 2.25).abs() < 1e-12, "MPS: {got}");
     assert_eq!(
-        mps.expectation_sparse(&[("ZZ", &ends[..], 1.0)]),
-        Err(SimError::InvalidObservable(IrError::TooManyPauliQubits {
-            num_qubits: n
-        }))
+        mps.expectation_sparse(&[("ZZ", &ends[..], 1.0)]).unwrap(),
+        mps.expectation_labels(&[(dense_zz.as_str(), 1.0)]).unwrap()
     );
 }
 
