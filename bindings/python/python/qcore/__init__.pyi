@@ -1,7 +1,9 @@
 """Type stubs for the `qcore` extension module (built from `src/lib.rs`).
 
 Keep in step with `src/lib.rs`: `tests/test_qcore.py` checks that every public name,
-method and parameter here exists at runtime and the other way round.
+method and parameter here exists at runtime and the other way round, and that every
+public docstring here equals the runtime `__doc__` (whitespace aside). Edit a docstring in
+both places.
 """
 
 from typing import Literal, Optional, Sequence, Union, final
@@ -30,9 +32,11 @@ class Param:
     """A circuit parameter: the angle `coeff × values[index]` once bound."""
 
     @property
-    def index(self) -> int: ...
+    def index(self) -> int:
+        """The parameter's position in the `values` list given to `Circuit.bind`."""
     @property
-    def coeff(self) -> float: ...
+    def coeff(self) -> float:
+        """The factor that multiplies the bound value."""
     def __new__(cls, index: int, coeff: float = 1.0) -> Param: ...
     def __mul__(self, k: float) -> Param: ...
     def __rmul__(self, k: float) -> Param: ...
@@ -44,37 +48,67 @@ class Circuit:
 
     def __new__(cls, num_qubits: int, num_clbits: int = 0) -> Circuit: ...
     @property
-    def num_qubits(self) -> int: ...
+    def num_qubits(self) -> int:
+        """The number of qubits."""
     @property
-    def num_clbits(self) -> int: ...
+    def num_clbits(self) -> int:
+        """The number of classical bits."""
     @property
-    def num_params(self) -> int: ...
+    def num_params(self) -> int:
+        """The number of parameters: one more than the largest `Param` index used, or 0
+        for a fully numeric circuit."""
     def __len__(self) -> int: ...
-    def x(self, q: int) -> None: ...
-    def y(self, q: int) -> None: ...
-    def z(self, q: int) -> None: ...
-    def h(self, q: int) -> None: ...
-    def s(self, q: int) -> None: ...
-    def sdg(self, q: int) -> None: ...
-    def t(self, q: int) -> None: ...
-    def tdg(self, q: int) -> None: ...
-    def rx(self, theta: _Angle, q: int) -> None: ...
-    def ry(self, theta: _Angle, q: int) -> None: ...
-    def rz(self, theta: _Angle, q: int) -> None: ...
-    def p(self, lam: _Angle, q: int) -> None: ...
-    def cx(self, control: int, target: int) -> None: ...
-    def cz(self, a: int, b: int) -> None: ...
-    def swap(self, a: int, b: int) -> None: ...
-    def rzz(self, theta: _Angle, a: int, b: int) -> None: ...
-    def cp(self, lam: _Angle, a: int, b: int) -> None: ...
-    def mcz(self, qubits: list[int]) -> None: ...
-    def measure(self, qubit: int, clbit: int) -> None: ...
-    def measure_all(self) -> None: ...
-    def reset(self, q: int) -> None: ...
+    def x(self, q: int) -> None:
+        """Pauli X (bit flip) on qubit `q`."""
+    def y(self, q: int) -> None:
+        """Pauli Y on qubit `q`."""
+    def z(self, q: int) -> None:
+        """Pauli Z (phase flip) on qubit `q`."""
+    def h(self, q: int) -> None:
+        """Hadamard on qubit `q`."""
+    def s(self, q: int) -> None:
+        """S gate, `diag(1, i)`, on qubit `q`."""
+    def sdg(self, q: int) -> None:
+        """Inverse of `s`, `diag(1, -i)`, on qubit `q`."""
+    def t(self, q: int) -> None:
+        """T gate, `diag(1, e^{iπ/4})`, on qubit `q`."""
+    def tdg(self, q: int) -> None:
+        """Inverse of `t`, `diag(1, e^{-iπ/4})`, on qubit `q`."""
+    def rx(self, theta: _Angle, q: int) -> None:
+        """Rotation `exp(-iθX/2)` by `theta` (a number or a `Param`) on qubit `q`."""
+    def ry(self, theta: _Angle, q: int) -> None:
+        """Rotation `exp(-iθY/2)` by `theta` (a number or a `Param`) on qubit `q`."""
+    def rz(self, theta: _Angle, q: int) -> None:
+        """Rotation `Rz(θ) = diag(e^{-iθ/2}, e^{iθ/2})` by `theta` (a number or a `Param`)
+        on qubit `q`."""
+    def p(self, lam: _Angle, q: int) -> None:
+        """Phase gate `diag(1, e^{iλ})` with angle `lam` (a number or a `Param`) on qubit `q`."""
+    def cx(self, control: int, target: int) -> None:
+        """Controlled-X (CNOT) with `control` and `target` qubits."""
+    def cz(self, a: int, b: int) -> None:
+        """Controlled-Z on qubits `a` and `b` (symmetric)."""
+    def swap(self, a: int, b: int) -> None:
+        """Swaps qubits `a` and `b`."""
+    def rzz(self, theta: _Angle, a: int, b: int) -> None:
+        """Two-qubit rotation `exp(-iθ Z⊗Z/2)` by `theta` (a number or a `Param`) on qubits
+        `a` and `b`."""
+    def cp(self, lam: _Angle, a: int, b: int) -> None:
+        """Controlled phase: multiplies the `|11⟩` amplitude of qubits `a` and `b` by `e^{iλ}`,
+        with `lam` a number or a `Param`."""
+    def mcz(self, qubits: list[int]) -> None:
+        """Multi-controlled Z: flips the sign of the amplitudes where every qubit in
+        `qubits` is 1."""
+    def measure(self, qubit: int, clbit: int) -> None:
+        """Measures `qubit` into classical bit `clbit`."""
+    def measure_all(self) -> None:
+        """Measures every qubit `i` into classical bit `i`; the circuit needs at least as many
+        classical bits as qubits."""
+    def reset(self, q: int) -> None:
+        """Resets qubit `q` to |0⟩ (a mid-circuit operation, not a unitary)."""
     def delay(self, duration: float, q: int, unit: str = "dt") -> None:
-        """Waits `duration` in `unit` (`"dt"`, `"ns"`, `"us"`, `"ms"`, `"s"`; an integer
-        for `"dt"`) on qubit `q`: the identity unless a noise model attaches errors to
-        `"delay"` or relaxation over its duration."""
+        """Waits `duration` in `unit` (`"dt"`, `"ns"`, `"us"`, `"ms"` or `"s"`; an integer for
+        `"dt"`) on qubit `q`, as Qiskit's `delay`: the identity unless a noise model
+        attaches errors to `"delay"` or relaxation over its duration."""
     def bind(self, values: list[float]) -> Circuit:
         """A new circuit with every `Param(i)` replaced by `values[i]`."""
     def to_qasm3(self) -> str:
@@ -85,14 +119,16 @@ class NoiseModel:
     """Gate and readout errors for `run(..., noise=model)` and `Session(..., noise=model)`.
 
     Every `add_*` call adds an error, as Aer's `add_all_qubit_quantum_error` /
-    `add_quantum_error`: without `gates` to every unitary gate of the error's size
-    (`mcphase` for three or more qubits), with `gates` (Aer's names, plus `"measure"`,
-    `"reset"` and `"delay"`) to those, with `qubits` only on exactly those qubits, in
-    order. A `delay` takes errors only when named.
-    Errors on the same op compose in call order; errors with `qubits` replace, there,
-    the errors without. An error on `measure` acts before the measurement; ideal errors
-    are ignored, as in Aer.
-    """
+    `add_quantum_error`: without `gates` to every unitary gate with as many qubits as the
+    error (`cx`, `cz`, `swap`, `cp` for two; `mcphase`, a multi-controlled phase, for
+    three or more), with `gates` (Aer's names, e.g. `["h", "rz"]`, plus `"measure"`,
+    `"reset"` and `"delay"`) to those, and with `qubits` only where the op acts on exactly
+    those qubits, in order. A `delay` takes errors only when named, and thermal
+    relaxation over its duration from `add_delay_relaxation`. Errors on the same op compose in call order; errors with `qubits`
+    replace, on those qubits, the errors without. An error on `measure` acts before the
+    measurement. Ideal errors are ignored, as in Aer. Labels follow Qiskit: the rightmost
+    character acts on the gate's first qubit. A readout error flips measured bits, on
+    every qubit or on the qubits given."""
 
     def __new__(cls) -> NoiseModel: ...
     def add_depolarizing(
@@ -101,19 +137,28 @@ class NoiseModel:
         num_qubits: int = 1,
         gates: Optional[list[str]] = None,
         qubits: Optional[list[int]] = None,
-    ) -> None: ...
+    ) -> None:
+        """Depolarizing error with probability `p` (Qiskit's convention) on `num_qubits`
+        (1 to 8) qubits, after every gate of that size or the `gates` / `qubits` named."""
     def add_pauli(
         self,
         terms: list[tuple[str, float]],
         gates: Optional[list[str]] = None,
         qubits: Optional[list[int]] = None,
-    ) -> None: ...
+    ) -> None:
+        """Pauli error from `[(label, probability), ...]` (e.g. `[("X", 0.01), ("Z", 0.02)]`)
+        after every gate on as many qubits as the labels have characters, or after the
+        `gates` / `qubits` a rule names."""
     def add_amplitude_damping(
         self, gamma: float, gates: Optional[list[str]] = None, qubits: Optional[list[int]] = None
-    ) -> None: ...
+    ) -> None:
+        """Amplitude damping (T1 decay) with probability `gamma` after every one-qubit gate,
+        or after the `gates` / `qubits` a rule names."""
     def add_phase_damping(
         self, lam: float, gates: Optional[list[str]] = None, qubits: Optional[list[int]] = None
-    ) -> None: ...
+    ) -> None:
+        """Phase damping (pure dephasing) with parameter `lam` after every one-qubit gate, or
+        after the `gates` / `qubits` a rule names."""
     def add_thermal_relaxation(
         self,
         t1: float,
@@ -122,15 +167,21 @@ class NoiseModel:
         excited_state_population: float = 0.0,
         gates: Optional[list[str]] = None,
         qubits: Optional[list[int]] = None,
-    ) -> None: ...
+    ) -> None:
+        """Thermal relaxation over `time` with times `t1`, `t2` (same unit, `t2 <= 2*t1`)
+        towards an excited-state population `excited_state_population`, after every
+        one-qubit gate or the `gates` / `qubits` a rule names, as Qiskit's
+        `thermal_relaxation_error`."""
     def add_kraus(
         self,
         ops: Sequence[Union[NDArray[np.complex128], Sequence[Sequence[complex]]]],
         gates: Optional[list[str]] = None,
         qubits: Optional[list[int]] = None,
     ) -> None:
-        """2x2 operators for a one-qubit error, 4x4 (index `x0 + 2*x1`, `x0` the gate's
-        first qubit, as Qiskit's `kraus_error`) for a two-qubit one."""
+        """A Kraus channel from its operators: 2×2 for a one-qubit error, 4×4 for a
+        two-qubit one (index `x0 + 2*x1`, `x0` the gate's first qubit, as Qiskit's
+        `kraus_error`). Without `gates` / `qubits`, a one-qubit channel follows every
+        one-qubit gate and a two-qubit channel every two-qubit gate."""
     def add_delay_relaxation(
         self,
         t1: float,
@@ -138,32 +189,45 @@ class NoiseModel:
         excited_state_population: float = 0.0,
         qubits: Optional[list[int]] = None,
     ) -> None:
-        """Thermal relaxation after every `delay` over its duration (`t1`, `t2` in
-        seconds), as Aer's `RelaxationNoisePass`; after the errors named `"delay"`. A
-        later call replaces an earlier one on the qubits they share."""
+        """Thermal relaxation after every `delay` on `qubits` (all qubits when `None`) over
+        the delay's duration, with `t1`, `t2` in seconds (`t2 <= 2*t1`), as Aer's
+        `RelaxationNoisePass` on `Delay` (what `NoiseModel.from_backend` installs). It
+        acts after the errors added with `gates=["delay"]`; a later call replaces an
+        earlier one on the qubits they share. Delays in `dt` need `set_dt`."""
     def set_dt(self, dt: float) -> None:
-        """Seconds per `dt` sample, for delays measured in `dt`."""
+        """The duration of one `dt` sample in seconds, for delays measured in `dt`."""
     def add_readout(
         self, p1_given_0: float, p0_given_1: float, qubits: Optional[list[int]] = None
     ) -> None:
-        """On every qubit, or with `qubits=[q]` on qubit `q` only (replacing the
-        all-qubit error there); correlated readout errors are not supported."""
+        """Readout error: a true 0 is recorded as 1 with `p1_given_0`, a true 1 as 0 with
+        `p0_given_1`. Without `qubits` on every qubit (replacing an earlier all-qubit
+        error); with `qubits=[q]` on qubit `q` only, replacing the all-qubit error there,
+        as Aer's `add_readout_error(e, [q])`. Correlated (multi-qubit) readout errors are
+        not supported."""
 
 @final
 class Session:
     """A live quantum state driven step by step (for games and interactive programs).
 
-    With `noise`, every gate gets the model's error and readout errors flip the
-    reported bits (not the state); peeks show the current noisy trajectory.
+    `apply(circuit)` queues a unitary circuit, or runs a circuit with measurements at
+    once and returns its classical bits; `measure` and `reset` collapse the state;
+    `probabilities`, `statevector`, `probability`, `expectation` and `sample` peek
+    without collapsing. The same `seed` and the same calls give the same outcomes.
 
-    With `method="mps"` the state is a matrix-product state (hundreds of qubits while
-    entanglement stays low); `probabilities` and `statevector` then need at most 30
-    qubits and `sample` at most 64.
+    With `noise`, the session is one noisy trajectory: every gate it runs gets the
+    model's error, and readout errors flip the bits `measure` and `apply` report (not
+    the state). Peeks show the trajectory's current state.
 
-    With `method="density_matrix"` (at most 14 qubits) the state is the density matrix:
-    gate errors are exact channels, `reset` is a channel, `measure` projects, peeks
-    show ρ and `statevector` raises `ValueError`.
-    """
+    With `method="mps"` the state is a matrix-product state: sessions of hundreds of
+    qubits work while entanglement stays low. `probabilities` and `statevector` then
+    need at most 30 qubits, `sample` at most 64, and `truncation()` reports how far
+    truncation (`max_bond`, `truncation_threshold`, as in `run_mps`) moved the state.
+
+    With `method="density_matrix"` (at most 14 qubits) the state is the density matrix
+    ρ, the exact average over noisy trajectories: gate errors are channels and draw
+    nothing, `measure` draws an outcome and projects ρ, `reset` is a channel, peeks
+    show ρ (`expectation` is `Tr(ρO)`), `density_matrix()` returns it, and
+    `statevector()` raises `ValueError` (a mixed state has no amplitudes)."""
 
     def __new__(
         cls,
@@ -175,25 +239,34 @@ class Session:
         truncation_threshold: Optional[float] = None,
     ) -> Session: ...
     @property
-    def num_qubits(self) -> int: ...
+    def num_qubits(self) -> int:
+        """The number of qubits."""
     def apply(self, circuit: Circuit) -> list[bool]:
         """Applies a bound circuit on the session's qubits; returns its classical bits."""
     def measure(self, qubit: int) -> bool:
         """Measures `qubit` (collapses the state); returns the outcome."""
-    def reset(self, qubit: int) -> None: ...
+    def reset(self, qubit: int) -> None:
+        """Resets `qubit` to |0⟩."""
     def probabilities(self) -> NDArray[np.float64]:
-        """Probability of each basis state, shape `(2**num_qubits,)`."""
+        """Probability of each basis state (qubit 0 = bit 0 of the index), shape
+        `(2**num_qubits,)`."""
     def statevector(self) -> NDArray[np.complex128]:
-        """The current amplitudes, shape `(2**num_qubits,)`; `ValueError` on a
-        density-matrix session."""
+        """The current amplitudes (qubit 0 = bit 0 of the index), shape `(2**num_qubits,)`;
+        `ValueError` on a density-matrix session."""
     def density_matrix(self) -> NDArray[np.complex128]:
-        """ρ (or |ψ⟩⟨ψ|), shape `(2**num_qubits, 2**num_qubits)`; at most 14 qubits."""
-    def probability(self, qubit: int) -> float: ...
-    def expectation(self, terms: _PauliTerms) -> float: ...
+        """The density matrix as a `(2**n, 2**n)` array: ρ on a density-matrix session,
+        |ψ⟩⟨ψ| otherwise. At most 14 qubits."""
+    def probability(self, qubit: int) -> float:
+        """Probability that measuring `qubit` gives 1."""
+    def expectation(self, terms: _PauliTerms) -> float:
+        """Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli(label)`."""
     def sample(self, shots: int) -> NDArray[np.int64]:
-        """`shots` basis-state indices, shape `(shots,)`; the state does not collapse."""
+        """Draws `shots` basis-state indices, shape `(shots,)`, without collapsing the state.
+
+        Signed (`int64`) so the result works directly with `np.bincount` and indexing."""
     def truncation(self) -> Optional[_TruncationReport]:
-        """How much truncation an MPS session has needed; `None` for a state vector."""
+        """For an MPS session, how much truncation the state has needed so far (a dict as
+        returned by `run_mps`); `None` for a state-vector session."""
 
 def statevector(
     circuit: Circuit,
@@ -204,7 +277,8 @@ def statevector(
     block_qubits: Optional[int] = None,
     remap: bool = True,
 ) -> NDArray[np.complex128]:
-    """Final state vector of a bound circuit, shape `(2**num_qubits,)`."""
+    """Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the
+    index), shape `(2**num_qubits,)`."""
 
 def density_matrix(
     circuit: Circuit,
@@ -216,8 +290,10 @@ def density_matrix(
     block_qubits: Optional[int] = None,
     remap: bool = True,
 ) -> NDArray[np.complex128]:
-    """Density matrix of a bound circuit without measurements, with `noise`'s gate
-    errors applied exactly, shape `(2**num_qubits, 2**num_qubits)`; at most 14 qubits."""
+    """Density matrix of a bound circuit without measurements (resets are channels), as a
+    `(2**n, 2**n)` `complex128` array: `rho[r, c]` with qubit 0 = bit 0 of `r` and
+    `c`. With `noise`, every gate error is applied exactly as a channel (no
+    trajectories); readout errors do not change ρ. At most 14 qubits (4 GiB)."""
 
 def run(
     circuit: Circuit,
@@ -228,7 +304,16 @@ def run(
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> dict[str, int]:
-    """Counts per bitstring, highest clbit first."""
+    """Samples `shots` runs; keys are bitstrings with the highest clbit first. With
+    `noise`, each shot samples its gate and readout errors (quantum trajectories).
+    `method` is `"statevector"` (any circuit, up to 24 qubits), `"stabilizer"`
+    (Clifford circuits, up to 10 000 qubits; Pauli and readout noise only), `"mps"`
+    (any circuit, up to 1024 qubits, fast while entanglement stays low; `max_bond` and
+    `truncation_threshold` set its truncation, see `run_mps`), `"density_matrix"`
+    (any circuit, up to 12 qubits; gate errors applied exactly as channels, terminal
+    measurements sampled once from ρ) or `"auto"` (the stabilizer, the state vector or
+    MPS, chosen from the circuit and the noise, see `run_auto`; never the density
+    matrix)."""
 
 def run_auto(
     circuit: Circuit,
@@ -236,7 +321,14 @@ def run_auto(
     seed: int = 0,
     noise: Optional[NoiseModel] = None,
 ) -> tuple[dict[str, int], Literal["stabilizer", "statevector", "mps"]]:
-    """Counts as `run(..., method="auto")`, and the method that produced them."""
+    """As `run(..., method="auto")`, and also returns the method that produced the counts
+    (`"stabilizer"`, `"statevector"` or `"mps"`). Running with that method and the same
+    seed and noise gives the same counts.
+
+    The choice: the stabilizer when every gate is Clifford and the noise has no Kraus
+    channel; the state vector up to 20 qubits; up to 24 qubits, MPS with its bond
+    dimension capped at `2 ** (n // 2 - 5)`, or the state vector if the cap is reached;
+    above 24 qubits, MPS. A later Q-Core version may choose differently."""
 
 def run_mps(
     circuit: Circuit,
@@ -246,7 +338,14 @@ def run_mps(
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> tuple[dict[str, int], _TruncationReport]:
-    """Counts as `run(..., method="mps")`, and the worst truncation over the shots."""
+    """As `run(..., method="mps")`, and also returns how much truncation the run needed:
+    a dict with `discarded_weight` (summed over cuts), `fidelity_lower_bound`,
+    `max_bond` (largest bond dimension reached) and `truncations` (cuts that dropped
+    anything), each the worst over the shots.
+
+    Truncation follows Aer: after each split, singular values are dropped while their
+    squared sum stays within `truncation_threshold` (default 1e-16) of the split's
+    weight, then at most `max_bond` (default: no cap) are kept."""
 
 def expectation(
     circuit: Circuit,
@@ -258,7 +357,7 @@ def expectation(
     block_qubits: Optional[int] = None,
     remap: bool = True,
 ) -> float:
-    """Exact `<ψ|O|ψ>` with `O = Σ coeff · Pauli(label)`."""
+    """Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`."""
 
 def estimate(
     circuit: Circuit,
@@ -270,8 +369,15 @@ def estimate(
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> _Estimate:
-    """Shot-based `<ψ|O|ψ>`: `shots` shots per qubit-wise commuting group of terms, with
-    the standard error from the sample variances; reproducible per `seed`."""
+    """Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+
+    The terms are split into qubit-wise commuting groups (greedy, in term order); each
+    group runs `shots` shots of the circuit followed by a basis change (`h` for X,
+    `sdg` then `h` for Y) and a measurement of its qubits. Returns a dict with `value`,
+    `std_error` (from the per-group sample variances), `groups` and `shots` (per group).
+    With `noise`, the basis-change gates get gate errors and the measured bits readout
+    errors. `method`, `max_bond` and `truncation_threshold` are as in `run`. The circuit
+    must have no measurement or reset; `shots` must be at least 2."""
 
 def qaoa_maxcut(n: int, edges: list[_Edge], reps: int) -> Circuit:
     """QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`."""
@@ -280,4 +386,4 @@ def maxcut_observable(n: int, edges: list[_Edge]) -> _PauliTerms:
     """The cut-value observable `Σ w/2 (I − Z_i Z_j)` as `(label, coeff)` pairs."""
 
 def from_qasm3(text: str) -> Circuit:
-    """Parses OpenQASM 3 in Q-Core's subset."""
+    """Parses OpenQASM 3 in Q-Core's subset, e.g. the output of `qiskit.qasm3.dumps`."""
