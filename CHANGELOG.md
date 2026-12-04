@@ -19,7 +19,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   classical register). A map of the wrong length, a repeated qubit or one out of
   range is an error that leaves the session unchanged (new `SimError` variants
   `QubitMapSizeMismatch` and `DuplicateQubit`). Calls without `qubits` are unchanged.
-  The error-correction examples use it. ([#116](https://github.com/itopall/Q-Core/issues/116))
+  The error-correction examples use it. ([#116](https://github.com/itopall/Q-Core/issues/116),
+  [#120](https://github.com/itopall/Q-Core/pull/120))
 - **Error-correction example.** `bindings/python/examples/qec/qec_game.py` plays
   the repetition code and the rotated surface code (d = 3, 5, …) on a stabilizer
   `Session`: the player and a Pauli noise model flip qubits between syndrome rounds
