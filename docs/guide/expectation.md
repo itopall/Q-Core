@@ -4,6 +4,14 @@ An observable is a list of `(label, coefficient)` pairs, each label a Pauli stri
 over `I X Y Z` with the **rightmost character on qubit 0** (Qiskit's `SparsePauliOp`
 order): `[("ZI", 1.0)]` is Z on qubit 1.
 
+A term can also be **sparse**: `(letters, qubits, coefficient)`, the `k`-th letter on
+`qubits[k]`, as Qiskit's `SparsePauliOp.from_sparse_list`. Its letters follow the
+qubit list, not the reversed dense order: on five qubits `("XZ", [1, 4], 1.0)` is the
+dense `("ZIIXI", 1.0)`. Sparse terms need as many letters as qubits and distinct
+qubits in range (Qiskit silently zips the two and accepts negative indices; Q-Core
+raises `ValueError`), `("", [], c)` is `c` times the identity, and the two forms can be
+mixed in one list. Every function and method below takes both.
+
 - `expectation(circuit, terms)` is exact: ⟨ψ|O|ψ⟩ from the state vector, no shots.
 - `estimate(circuit, terms, shots, seed=...)` measures the observable as a device
   would: terms are grouped into qubit-wise commuting sets, each set is measured
@@ -46,6 +54,12 @@ The estimate returns a `dict` with `value`, `std_error`, `groups` (how many
 commuting sets were measured) and `shots` (per group). All MaxCut terms are diagonal,
 so they share one group. Every group gets the same number of shots; there is no
 allocation by variance.
+
+A `Session` peeks the same way: `expectation(terms)` sums the terms, and
+`expectation_values(terms)` returns one value (`coeff · ⟨P⟩`) per term, which reads a
+list of stabilizer checks in one call. Observables are limited to 64 qubits, except on
+a stabilizer session, which takes dense or sparse terms at any width (see
+[sessions](sessions.md)).
 
 For noisy exact values, use a density-matrix [`Session`](noise.md#exact-noisy-results-density-matrix)
 and its `expectation`.

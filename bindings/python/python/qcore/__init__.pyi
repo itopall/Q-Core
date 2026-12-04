@@ -14,8 +14,16 @@ from numpy.typing import NDArray
 _Angle = Union[float, "Param"]
 """A rotation angle: a number, or a `Param` bound later with `Circuit.bind`."""
 
-_PauliTerms = list[tuple[str, float]]
-"""An observable as `(label, coefficient)` pairs; the rightmost label character is qubit 0."""
+_PauliTerms = list[Union[tuple[str, float], tuple[str, Sequence[int], float]]]
+"""An observable as a list of terms, each a dense `(label, coefficient)` pair (the rightmost
+label character is qubit 0) or a sparse `(letters, qubits, coefficient)` triple whose `k`-th
+letter acts on `qubits[k]`, as Qiskit's `SparsePauliOp.from_sparse_list`: `("XZ", [1, 4],
+1.0)` is X on qubit 1 and Z on qubit 4. Sparse terms need as many letters as qubits and
+distinct non-negative qubits below the width (Qiskit zips the two and accepts negative
+indices); `("", [], c)` is `c` times the identity. Both forms may be mixed."""
+
+_DensePauliTerms = list[tuple[str, float]]
+"""An observable as dense `(label, coefficient)` pairs; the rightmost character is qubit 0."""
 
 _Edge = tuple[int, int, float]
 """A weighted graph edge `(i, j, w)`."""
@@ -214,8 +222,8 @@ class Session:
 
     `apply(circuit)` queues a unitary circuit, or runs a circuit with measurements at
     once and returns its classical bits; `measure` and `reset` collapse the state;
-    `probabilities`, `statevector`, `probability`, `expectation` and `sample` peek
-    without collapsing. The same `seed` and the same calls give the same outcomes.
+    `probabilities`, `statevector`, `probability`, `expectation`, `expectation_values`
+    and `sample` peek without collapsing. The same `seed` and the same calls give the same outcomes.
 
     With `noise`, the session is one noisy trajectory: every gate it runs gets the
     model's error, and readout errors flip the bits `measure` and `apply` report (not
@@ -235,10 +243,11 @@ class Session:
     With `method="stabilizer"` (at most 10 000 qubits) the state is a stabilizer
     tableau: `apply` raises `ValueError` for a circuit that is not Clifford (the
     session is unchanged), and `noise` may hold Pauli and readout errors only.
-    `probability` and `expectation` are exact at any size; `probabilities` and
-    `statevector` need at most 30 qubits, `sample` at most 64. A tableau has no global
-    phase, so `statevector()` makes the nonzero amplitude with the smallest index real
-    and positive."""
+    `probability`, `expectation` and `expectation_values` are exact at any size (sparse
+    terms such as `("ZZ", [1, 2], 1.0)` save writing full-width labels);
+    `probabilities` and `statevector` need at most 30 qubits, `sample` at most 64. A
+    tableau has no global phase, so `statevector()` makes the nonzero amplitude with the
+    smallest index real and positive."""
 
     def __new__(
         cls,
@@ -275,7 +284,13 @@ class Session:
     def probability(self, qubit: int) -> float:
         """Probability that measuring `qubit` gives 1."""
     def expectation(self, terms: _PauliTerms) -> float:
-        """Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli(label)`."""
+        """Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli`, the
+        terms dense `(label, coeff)` or sparse `(letters, qubits, coeff)`: `("ZZ", [1, 2],
+        1.0)` is Z on qubits 1 and 2 at any session width."""
+    def expectation_values(self, terms: _PauliTerms) -> list[float]:
+        """One exact value per term, `coeff · ⟨ψ|P|ψ⟩` (`Tr(ρP)` on a density matrix), in
+        term order: `expectation` of each term alone, so they sum to `expectation(terms)`
+        up to rounding. An empty list gives an empty list."""
     def sample(self, shots: int) -> NDArray[np.int64]:
         """Draws `shots` basis-state indices, shape `(shots,)`, without collapsing the state.
 
@@ -373,7 +388,8 @@ def expectation(
     block_qubits: Optional[int] = None,
     remap: bool = True,
 ) -> float:
-    """Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`."""
+    """Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense `(label, coeff)` or
+    sparse `(letters, qubits, coeff)`."""
 
 def estimate(
     circuit: Circuit,
@@ -385,7 +401,8 @@ def estimate(
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
 ) -> _Estimate:
-    """Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+    """Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense
+    `(label, coeff)` or sparse `(letters, qubits, coeff)`.
 
     The terms are split into qubit-wise commuting groups (greedy, in term order); each
     group runs `shots` shots of the circuit followed by a basis change (`h` for X,
@@ -398,7 +415,7 @@ def estimate(
 def qaoa_maxcut(n: int, edges: list[_Edge], reps: int) -> Circuit:
     """QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`."""
 
-def maxcut_observable(n: int, edges: list[_Edge]) -> _PauliTerms:
+def maxcut_observable(n: int, edges: list[_Edge]) -> _DensePauliTerms:
     """The cut-value observable `Σ w/2 (I − Z_i Z_j)` as `(label, coeff)` pairs."""
 
 def from_qasm3(text: str) -> Circuit:

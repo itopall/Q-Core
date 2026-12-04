@@ -445,6 +445,26 @@ impl Session {
         Ok(total)
     }
 
+    /// [`Session::expectation_labels`] of sparse `(letters, qubits, coeff)` terms, the
+    /// `k`-th letter acting on `qubits[k]` (list order, as Qiskit's
+    /// `SparsePauliOp.from_sparse_list`): `("ZZZZ", &[1, 2, 4, 5], 1.0)` is a weight-4 Z
+    /// check whatever the session's width. Each term is expanded to a dense label with
+    /// [`qcore_ir::sparse_label`], whose errors come back as
+    /// [`SimError::InvalidObservable`]; a stabilizer session takes any width, the others
+    /// at most 64 qubits.
+    pub fn expectation_sparse(&mut self, terms: &[(&str, &[usize], f64)]) -> Result<f64, SimError> {
+        let n = self.num_qubits();
+        let labels = terms
+            .iter()
+            .map(|&(letters, qubits, coeff)| {
+                qcore_ir::sparse_label(n, letters, qubits).map(|label| (label, coeff))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(SimError::InvalidObservable)?;
+        let refs: Vec<(&str, f64)> = labels.iter().map(|(l, c)| (l.as_str(), *c)).collect();
+        self.expectation_labels(&refs)
+    }
+
     /// Draws `shots` basis-state indices from the current state without collapsing it:
     /// one draw from the session's generator per shot, or one per qubit and shot for
     /// an MPS session, or one per random qubit and shot for a stabilizer session (both

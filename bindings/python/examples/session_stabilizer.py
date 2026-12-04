@@ -13,8 +13,8 @@ for q in range(1, n):
 s.apply(ghz)
 
 # Peeks are exact and never collapse the state, at any size.
-ends = "Z" + "I" * (n - 2) + "Z"  # Z on the first and last player
-print("<Z_0 Z_999> =", s.expectation([(ends, 1.0)]))
+ends = ("ZZ", [0, n - 1], 1.0)  # sparse term: Z on the first and last player
+print("<Z_0 Z_999> =", s.expectation([ends]))
 print("<X...X>     =", s.expectation([("X" * n, 1.0)]))
 print("P(player 500 reads 1) =", s.probability(500))
 

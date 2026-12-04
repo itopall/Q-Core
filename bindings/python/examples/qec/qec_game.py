@@ -161,14 +161,6 @@ def check_code(code):
 # ---------------------------------------------------------------------------
 
 
-def pauli_label(n, ops):
-    """A Qiskit-order Pauli label (rightmost character = qubit 0) from `{qubit: "X"|"Y"|"Z"}`."""
-    chars = ["I"] * n
-    for q, p in ops.items():
-        chars[n - 1 - q] = p
-    return "".join(chars)
-
-
 def append_round(circuit, code, clbit_offset):
     """One syndrome round: every data qubit idles (an `id`, where noise strikes), then
     each Z check and each X check is measured into its own ancilla and clbit."""
@@ -466,10 +458,10 @@ def play(code, flips=(), rounds=3, logical=0, p=0.0, seed=0, decoder="matching",
     noise = noise_model(code, p, p_meas=0.0) if p > 0 else None
     s = qcore.Session(code.num_qubits, seed=seed, method="stabilizer", noise=noise)
     s.apply(encode_circuit(code, logical))
-    n = code.num_qubits
-    z_labels = [pauli_label(n, {q: "Z" for q in c}) for c in code.z_checks]
-    x_labels = [pauli_label(n, {q: "X" for q in c}) for c in code.x_checks]
-    zl_label = pauli_label(n, {q: "Z" for q in code.logical_z})
+    # Sparse Pauli terms `(letters, qubits, coeff)`: the k-th letter acts on qubits[k].
+    checks = [("Z" * len(c), c, 1.0) for c in code.z_checks]
+    checks += [("X" * len(c), c, 1.0) for c in code.x_checks]
+    z_logical = [("Z" * len(code.logical_z), code.logical_z, 1.0)]
     sign = -1 if logical else 1
     rnd = round_circuit(code)
     by_round = {}
@@ -487,7 +479,7 @@ def play(code, flips=(), rounds=3, logical=0, p=0.0, seed=0, decoder="matching",
             out(f"  round {r}: player flips " + ", ".join(f"{pa}{q}" for pa, q in injected))
         # Exact peek before measuring: which checks would fire (<S> = -1)? Round 0's
         # X checks are still random (<S> = 0) because |0...0> is not their eigenstate.
-        peek = [s.expectation([(lab, 1.0)]) for lab in z_labels + x_labels]
+        peek = s.expectation_values(checks)
         bits = [int(b) for b in s.apply(rnd)]
         syndromes.append(bits)
         out(f"  round {r}: peek <S> = {fmt_values(peek)}  ->  measured {fmt_syndrome(code, bits)}")
@@ -519,17 +511,15 @@ def play(code, flips=(), rounds=3, logical=0, p=0.0, seed=0, decoder="matching",
     if code.name == "surface" and code.distance <= 5:
         out(grid(code, flips, corr_x, corr_z))
 
-    before = sign * s.expectation([(zl_label, 1.0)])
+    before = sign * s.expectation(z_logical)
     for q in sorted(corr_x):
         s.apply(PAULI["X"], qubits=[q])
     for q in sorted(corr_z):
         s.apply(PAULI["Z"], qubits=[q])
-    after = sign * s.expectation([(zl_label, 1.0)])
+    after = sign * s.expectation(z_logical)
     # Z checks should read +1 again; X checks their (random) round-0 values.
     reference = [1] * nz + [-1 if b else 1 for b in x_hist[0]]
-    restored = all(
-        s.expectation([(lab, 1.0)]) == ref for lab, ref in zip(z_labels + x_labels, reference)
-    )
+    restored = s.expectation_values(checks) == reference
     out(f"  peek <Z_L> (sign of logical |{logical}>): before correction {before:+.0f}, "
         f"after {after:+.0f}; every check back to its reference: {restored}")
 
