@@ -3,7 +3,7 @@
 //!
 //!     cargo run --release -p qcore-sim --example auto_bench [cutover|chi|probe]
 //!     cargo run --release -p qcore-sim --example auto_bench shots [SHOTS]
-//!     cargo run --release -p qcore-sim --example auto_bench waste [SHOTS] [N,N,...]
+//!     cargo run --release -p qcore-sim --example auto_bench waste [SHOTS] [N,N,...] [REPS]
 //!
 //! Each cell is the median of 3 runs after one warm-up, as in `mps_bench`. The state
 //! vector uses its default options (all cores); the MPS backend is sequential.
@@ -306,13 +306,14 @@ fn waste() {
         Some(list) => list.split(',').map(|n| n.parse().unwrap()).collect(),
         None => vec![21, 22, 23, 24],
     };
+    let reps: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(3);
     let depol = NoiseModel::new()
         .with_one_qubit_error(PauliChannel::depolarizing(1, 1e-3).unwrap())
         .unwrap()
         .with_two_qubit_error(PauliChannel::depolarizing(2, 1e-2).unwrap())
         .unwrap();
-    println!("| circuit | n | cap | noiseless χ | old: stop at shot | old: MPS lost (ms) | old total (ms) | new: method, max χ | new total (ms) | new / old |");
-    println!("|---|---|---|---|---|---|---|---|---|---|");
+    println!("| circuit | n | cap | noiseless χ | old: stop at shot | old: MPS lost (ms) | old total (ms) | new: method, max χ | new total (ms) | new / old | load |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
     for n in ns {
         let cap = 1usize << (n / 2 - 5);
         let chi = |c: &Circuit| {
@@ -371,39 +372,88 @@ fn waste() {
             if let Some(m) = noise {
                 old = old.with_noise(m.clone());
             }
-            let mut done = 0;
-            let start = Instant::now();
-            let old_bound = matches!(
-                old.run_shots_with_report(&c, shots, &mut SeededRng::new(0), &mut |_| done += 1),
-                Err(SimError::TruncationRequired { .. })
-            );
-            let old_trial = start.elapsed().as_secs_f64() * 1e3;
-            let start = Instant::now();
-            let new =
-                auto::run_capped_mps(&c, noise, cap, shots, &mut SeededRng::new(0), &mut |_| {})
-                    .unwrap();
-            let new_trial = start.elapsed().as_secs_f64() * 1e3;
-            let sv = if old_bound || new.is_none() {
-                sv_time(&c, noise, shots)
-            } else {
-                0.0
-            };
-            let old_total = old_trial + if old_bound { sv } else { 0.0 };
-            let (new_method, new_total) = match new {
-                Some(r) => (format!("mps, {}", r.max_bond), new_trial),
-                None => ("statevector".to_string(), new_trial + sv),
-            };
-            let (stop, lost) = if old_bound {
-                (done.to_string(), format!("{old_trial:.0}"))
-            } else {
-                ("—".to_string(), "0".to_string())
+            // Interleaved repetitions: old, new, then one state-vector sample that both
+            // sides add when they fall back.
+            let load_start = load_average();
+            let (mut olds, mut news, mut ratios, mut losts) = (vec![], vec![], vec![], vec![]);
+            let (mut stop, mut new_method) = (String::new(), String::new());
+            for _ in 0..reps {
+                let mut done = 0;
+                let start = Instant::now();
+                let old_bound = matches!(
+                    old.run_shots_with_report(&c, shots, &mut SeededRng::new(0), &mut |_| {
+                        done += 1
+                    }),
+                    Err(SimError::TruncationRequired { .. })
+                );
+                let old_trial = start.elapsed().as_secs_f64() * 1e3;
+                let start = Instant::now();
+                let new = auto::run_capped_mps(
+                    &c,
+                    noise,
+                    cap,
+                    shots,
+                    &mut SeededRng::new(0),
+                    &mut |_| {},
+                )
+                .unwrap();
+                let new_trial = start.elapsed().as_secs_f64() * 1e3;
+                let sv = if old_bound || new.is_none() {
+                    sv_time(&c, noise, shots)
+                } else {
+                    0.0
+                };
+                let old_total = old_trial + if old_bound { sv } else { 0.0 };
+                let new_total = match new {
+                    Some(r) => {
+                        new_method = format!("mps, {}", r.max_bond);
+                        new_trial
+                    }
+                    None => {
+                        new_method = "statevector".to_string();
+                        new_trial + sv
+                    }
+                };
+                stop = if old_bound {
+                    done.to_string()
+                } else {
+                    "—".to_string()
+                };
+                losts.push(if old_bound { old_trial } else { 0.0 });
+                olds.push(old_total);
+                news.push(new_total);
+                ratios.push(new_total / old_total);
+            }
+            let load_end = load_average();
+            let spread = |v: &mut Vec<f64>, digits: usize| {
+                v.sort_by(f64::total_cmp);
+                format!(
+                    "{:.*} [{:.*}–{:.*}]",
+                    digits,
+                    v[v.len() / 2],
+                    digits,
+                    v[0],
+                    digits,
+                    v[v.len() - 1]
+                )
             };
             println!(
-                "| {name} | {n} | {cap} | {noiseless} | {stop} | {lost} | {old_total:.0} | {new_method} | {new_total:.0} | {:.2}× |",
-                new_total / old_total
+                "| {name} | {n} | {cap} | {noiseless} | {stop} | {} | {} | {new_method} | {} | {}× | {load_start}–{load_end} |",
+                spread(&mut losts, 0),
+                spread(&mut olds, 0),
+                spread(&mut news, 0),
+                spread(&mut ratios, 2),
             );
         }
     }
+}
+
+/// The one-minute load average, from `/proc/loadavg` ("?" where it cannot be read).
+fn load_average() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_owned))
+        .unwrap_or_else(|| "?".into())
 }
 
 /// State-vector time for `shots` shots: noisy circuits rerun per shot, so 4 shots are

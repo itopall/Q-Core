@@ -7,7 +7,7 @@
 //!    `fail_on_truncation` ([`run_capped_mps`]), then the state vector if the cap
 //!    binds. Under gate errors, a cap that first binds after the first shot keeps
 //!    the shots run so far: that shot and the rest run at twice the cap, unless they
-//!    bind there or more than [`RAISED_SHARE`] of the shots need it (#127).
+//!    bind there or the shots cost more than [`RAISED_MEAN_COST`] each (#127).
 //! 4. Above it: MPS with default options.
 //!
 //! The rule looks at the circuit and the noise model only, so it is deterministic.
@@ -93,15 +93,16 @@ pub fn plan(circuit: &Circuit, noise: Option<&NoiseModel>) -> Plan {
     }
 }
 
-/// The largest share of shots that may need more than the cap once it is raised
-/// (#127). A shot at twice the cap costs about 2³ = 8 shots at the cap, and the cap
-/// sits at 0.55–0.7 of the break-even χ, where an MPS shot costs at most about a third
-/// of a state-vector shot; with a quarter of the shots raised MPS stays below the state
-/// vector per shot, with more it can lose (2× measured with half of them raised).
-pub const RAISED_SHARE: (usize, usize) = (1, 4);
+/// The largest mean cost per shot, in shots at the cap, that the MPS run may reach once
+/// the cap is raised (#127). A shot of bond dimension χ costs about `(χ / cap)³` shots
+/// at the cap (8 at twice the cap), and the cap sits at 0.55–0.7 of the break-even χ,
+/// where an MPS shot costs at most about a third of a state-vector shot. Below a mean
+/// of 3 the MPS run stays cheaper than the state vector; above it, it can lose (2.1×
+/// measured with half of the shots at twice the cap).
+pub const RAISED_MEAN_COST: u128 = 3;
 
-/// The share of [`RAISED_SHARE`] is taken over at least this many shots, so that a
-/// raise at the second shot does not stop the run on its own.
+/// The mean of [`RAISED_MEAN_COST`] is taken over at least this many shots, so that
+/// one raised shot early in the run does not stop it on its own.
 pub const RAISED_GRACE: usize = 8;
 
 /// The capped MPS trial of [`Plan::CappedMps`]: runs `shots` shots of `circuit` on
@@ -113,8 +114,9 @@ pub const RAISED_GRACE: usize = 8;
 /// shot, a cap that first binds at a later shot than the first keeps the earlier
 /// shots: that shot reruns from its own generator state at `2 · max_bond`, and so do
 /// the remaining shots. That returns `None` too on a bind at the first shot, at twice
-/// the cap, or once more than [`RAISED_SHARE`] of the shots so far (counted over at
-/// least [`RAISED_GRACE`] shots) needed more than `max_bond`. Without gate errors any bind returns `None`: the gates run once for
+/// the cap, or once `Σ (χ / max_bond)³` over the shots so far, with χ each shot's bond
+/// dimension, exceeds [`RAISED_MEAN_COST`] times their number (at least
+/// [`RAISED_GRACE`]). Without gate errors any bind returns `None`: the gates run once for
 /// all shots, or (mid-circuit measurement) the state vector shares work across shots
 /// in its outcome tree, which per-shot MPS does not (#127). A cap that never binds
 /// keeps the same singular values as no cap, so in every `Some` case the shots and
@@ -154,18 +156,18 @@ pub fn run_capped_mps(
     let mut at_first_cap = true;
     let mut report = TruncationReport::exact();
     let mut shot = 0;
-    let mut over = 0;
-    let (num, den) = RAISED_SHARE;
+    // Σ χ³ over the shots so far, against RAISED_MEAN_COST · cap³ per shot.
+    let cube = |chi: usize| (chi as u128).pow(3);
+    let mut cost = 0u128;
     while shot < shots {
         let before = rng.clone();
         match backend.shot(circuit, rng) {
             Ok((clbits, r)) => {
                 shot += 1;
-                if r.max_bond > max_bond {
-                    over += 1;
-                    if over * den > num * shot.max(RAISED_GRACE) {
-                        return Ok(None);
-                    }
+                cost += cube(r.max_bond);
+                let budget = RAISED_MEAN_COST * cube(max_bond) * shot.max(RAISED_GRACE) as u128;
+                if cost > budget {
+                    return Ok(None);
                 }
                 report.worst(&r);
                 record(&clbits);
@@ -363,13 +365,14 @@ mod tests {
         chis[0] <= cap && within_share(chis, cap)
     }
 
-    /// No shot needs more than twice `cap`, and the share above `cap` stays in bounds.
+    /// No shot needs more than twice `cap`, and the mean cost stays in bounds.
     fn within_share(chis: &[usize], cap: usize) -> bool {
-        let (num, den) = RAISED_SHARE;
-        let mut over = 0;
+        let cube = |chi: usize| (chi as u128).pow(3);
+        let mut cost = 0;
         chis.iter().enumerate().all(|(k, &chi)| {
-            over += usize::from(chi > cap);
-            chi <= 2 * cap && over * den <= num * (k + 1).max(RAISED_GRACE)
+            cost += cube(chi);
+            chi <= 2 * cap
+                && cost <= RAISED_MEAN_COST * cube(cap) * (k + 1).max(RAISED_GRACE) as u128
         })
     }
 
@@ -402,6 +405,14 @@ mod tests {
             trial(&c, Some(&noise), 15, 12, seed).expect("χ ≤ 30 fits twice the cap");
         assert_eq!((shots, report), explicit(&c, Some(&noise), 12, seed));
         assert!(report.max_bond > 15);
+
+        // Many shots just above the cap (χ = 15–16 at a cap of 14) cost little more
+        // than shots at the cap, so the run stays on MPS.
+        let seed = seed_where(&c, Some(&noise), |chis| {
+            keeps(chis, 14) && chis.iter().filter(|&&chi| chi > 14).count() > chis.len() / 2
+        });
+        let (shots, report) = trial(&c, Some(&noise), 14, 12, seed).expect("mean cost < 3");
+        assert_eq!((shots, report), explicit(&c, Some(&noise), 12, seed));
     }
 
     #[test]
@@ -415,9 +426,9 @@ mod tests {
         assert_eq!(trial(&c, Some(&noise), 4, 12, first), None);
         let seed = seed_where(&c, Some(&noise), late);
         assert_eq!(trial(&c, Some(&noise), 2, 12, seed), None);
-        // Outcome 1 on more than a quarter of the first eight shots.
+        // Outcome 1 (8 shots' cost at the cap of 4) on four of the first eight shots.
         let many = seed_where(&c, Some(&noise), |chis| {
-            chis[0] == 1 && chis[..8].iter().filter(|&&chi| chi == 8).count() > 2
+            chis[0] == 1 && chis[..8].iter().filter(|&&chi| chi == 8).count() > 3
         });
         assert_eq!(trial(&c, Some(&noise), 4, 12, many), None);
     }

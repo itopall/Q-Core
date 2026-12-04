@@ -255,8 +255,8 @@ pub struct AutoMemory {
 ///   capped at `2^(⌊n/2⌋ − 5)`, and the state vector from the same seed if the cap
 ///   binds. Under gate noise, where both run the circuit once per shot, a cap that
 ///   first binds after the first shot keeps the shots run so far and the rest run at
-///   twice the cap; a bind there, or more than a quarter of the shots needing more
-///   than the cap, still falls back ([`auto::run_capped_mps`], #127);
+///   twice the cap; a bind there, or shots costing on average more than three at the
+///   cap (`(χ / cap)³` each), still falls back ([`auto::run_capped_mps`], #127);
 /// - above it, MPS with default options.
 ///
 /// The same seed gives the same counts for a given Q-Core version. A later version may

@@ -92,12 +92,15 @@ First consumer: **algorithms**, because their results are mathematically checkab
      - Under gate noise both backends run the circuit once per shot, and a cap that
        first binds after the first shot no longer discards the shots run so far
        (#127): that shot reruns from its own generator state at twice the cap, and so
-       do the remaining shots; a bind at the first shot or at twice the cap, or more
-       than a quarter of the shots (counted over at least 8) needing more than the
-       cap, still falls back to the state vector. A shot at twice the cap costs about
-       8 at the cap, so with more raised shots MPS loses (2.1× measured with half of
-       them raised). The earlier shots ran under a cap that did not
-       bind, so the counts still equal an explicit `method="mps"` run. **This changes
+       do the remaining shots; a bind at the first shot or at twice the cap still
+       falls back to the state vector, and so does a run whose shots cost on average
+       more than three shots at the cap (`Σ (χ / cap)³` over the shots so far, at
+       least 8 counted). A shot at the cap costs at most about a third of a
+       state-vector shot, so below that mean MPS stays cheaper; a share-of-shots
+       limit was tried first and dropped: it stopped Ising runs whose shots sit just
+       above the cap (χ 33–37 at a cap of 32) and lost their 6× gain. The earlier shots
+       ran under a cap that did not bind, so the counts still equal an explicit
+       `method="mps"` run. **This changes
        counts per seed** for exactly those runs: 0.6.0 returned state-vector counts,
        now MPS counts (reported as `mps`). Without gate noise nothing changes: with
        terminal measurements the gates run once, and under mid-circuit measurement the

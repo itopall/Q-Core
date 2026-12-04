@@ -563,8 +563,8 @@ fn counts_dict(counts: &qcore_rt::Counts) -> BTreeMap<String, usize> {
 /// channel; the state vector up to 20 qubits; up to 24 qubits, MPS with its bond
 /// dimension capped at `2 ** (n // 2 - 5)`, or the state vector if the cap is reached
 /// (with gate noise, a cap first reached after the first shot is raised to twice its
-/// value instead, while at most a quarter of the shots need it); above 24 qubits, MPS. A later Q-Core version
-/// may choose differently.
+/// value instead, as long as the shots stay cheaper than the state vector); above 24
+/// qubits, MPS. A later Q-Core version may choose differently.
 #[pyfunction]
 #[pyo3(signature = (circuit, shots, seed = 0, noise = None))]
 fn run_auto(
