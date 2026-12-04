@@ -7,6 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-04
+
+Adds stabilizer sessions, so Clifford game loops run on up to 10 000 qubits with
+every peek, a user guide whose examples are tested, and a check that the Python
+docstrings match the type stub. Like 0.4.0, it ships as prebuilt wheels and the
+sdist attached to the GitHub release; nothing is published to crates.io or PyPI.
+
+**Reproducibility.** Counts per seed are unchanged for every circuit, noise model,
+backend and session that worked in 0.4.0; only stabilizer sessions are new. Python
+`Session.expectation` now reports an invalid Pauli label as `invalid observable: …`.
+
 ### Added
 
 - **Stabilizer sessions.** `Session::with_stabilizer` (Python
@@ -26,9 +37,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `SimError::InvalidObservable`. Python `Session.expectation` now goes through
   `expectation_labels` on every method; its invalid-label errors read
   `invalid observable: …`. Counts per seed are unchanged for every existing session
-  and backend. ([#109](https://github.com/itopall/Q-Core/issues/109))
+  and backend. ([#109](https://github.com/itopall/Q-Core/issues/109),
+  [#110](https://github.com/itopall/Q-Core/pull/110))
 - Python: a test compares every public docstring of the module (`help()`) with the
-  type stub's, whitespace aside; every public method and property now has one (#106).
+  type stub's, whitespace aside; every public method and property now has one.
+  ([#106](https://github.com/itopall/Q-Core/issues/106),
+  [#107](https://github.com/itopall/Q-Core/pull/107))
 - **User guide.** `docs/guide/` walks a new user through installing Q-Core and
   using each feature from Python (circuits and seeds, every backend and
   `method="auto"`, exact and shot-based expectation values, noise, `Session`,
@@ -38,7 +52,24 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   checks blocks and shown outputs against the files (`tools/sync_guide.py` rewrites
   them), and the crates' `tests/examples.rs` run the Rust examples. The README's
   long usage sections moved into the guide; CI also runs on changes to
-  `docs/guide/`. ([#105](https://github.com/itopall/Q-Core/issues/105))
+  `docs/guide/`. ([#105](https://github.com/itopall/Q-Core/issues/105),
+  [#108](https://github.com/itopall/Q-Core/pull/108))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: stabilizer
+sessions refuse every op that is not Clifford, and their `probabilities` and
+`statevector` stop at 30 qubits like the other engines'; MPS sessions take
+observables of at most 64 qubits, labels included; noise inserts no idle errors by
+itself (only on explicit `delay` ops, as Aer; gate durations and scheduling are not
+modelled), has no Kraus channels on three or more qubits and no correlated readout
+errors; shot sharing does not cover gate-error trajectories on the state vector and
+stabilizer (idle relaxation on `delay` included) or MPS; the Python docstrings live
+in `src/lib.rs` and the type stub, kept equal by a test rather than generated from
+one source; the OpenQASM subset takes `pow(k) @` only for a constant integer k and
+`delay` only with a literal duration, and lowers controlled gates to phases and
+one-qubit gates, so `to_qasm3` and noise models see the lowered ops; Qiskit 2.6
+mis-exports an `mcphase` whose angle is a parameter expression.
 
 ## [0.4.0] — 2026-12-04
 
@@ -417,7 +448,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/itopall/Q-Core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/itopall/Q-Core/releases/tag/v0.4.0
 [0.3.0]: https://github.com/itopall/Q-Core/releases/tag/v0.3.0
 [0.2.0]: https://github.com/itopall/Q-Core/releases/tag/v0.2.0
