@@ -4,7 +4,7 @@
 
 mod pauli;
 
-pub use pauli::{Observable, PauliString};
+pub use pauli::{sparse_label, Observable, PauliString};
 
 use std::fmt;
 
@@ -292,6 +292,15 @@ pub enum IrError {
         expected: usize,
         got: usize,
     },
+    /// A sparse Pauli term has a different number of letters than qubits.
+    SparsePauliLengthMismatch {
+        letters: usize,
+        qubits: usize,
+    },
+    /// A sparse Pauli term lists a qubit twice.
+    DuplicatePauliQubit {
+        qubit: usize,
+    },
     /// Pauli strings are stored as 64-bit masks.
     TooManyPauliQubits {
         num_qubits: usize,
@@ -324,6 +333,13 @@ impl fmt::Display for IrError {
             }
             IrError::PauliSizeMismatch { expected, got } => {
                 write!(f, "Pauli term has {got} qubits, observable has {expected}")
+            }
+            IrError::SparsePauliLengthMismatch { letters, qubits } => write!(
+                f,
+                "sparse Pauli term has {letters} letters but {qubits} qubits"
+            ),
+            IrError::DuplicatePauliQubit { qubit } => {
+                write!(f, "qubit {qubit} appears twice in a sparse Pauli term")
             }
             IrError::TooManyPauliQubits { num_qubits } => {
                 write!(

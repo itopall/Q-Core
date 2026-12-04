@@ -1,8 +1,10 @@
 //! Python module `qcore`: build circuits, bind parameters, simulate, sample and
 //! compute expectation values from Python.
 //!
-//! Observables cross the boundary as lists of `(label, coefficient)` pairs with
-//! Qiskit label order (rightmost character is qubit 0). Amplitudes, probabilities
+//! Observables cross the boundary as lists of terms: dense `(label, coefficient)`
+//! pairs with Qiskit label order (rightmost character is qubit 0), or sparse
+//! `(letters, qubits, coefficient)` triples whose `k`-th letter acts on `qubits[k]`
+//! (Qiskit's `SparsePauliOp.from_sparse_list` order). Amplitudes, probabilities
 //! and sampled indices come back as one-dimensional NumPy arrays (`complex128`,
 //! `float64`, `int64`); density matrices as `(2**n, 2**n)` `complex128` arrays.
 
@@ -787,19 +789,56 @@ impl PyNoiseModel {
     }
 }
 
-fn observable(terms: &[(String, f64)]) -> PyResult<Observable> {
+/// One observable term from Python: a dense `(label, coeff)` pair or a sparse
+/// `(letters, qubits, coeff)` triple.
+#[derive(FromPyObject)]
+enum PyTerm {
+    Sparse(String, Vec<i64>, f64),
+    Dense(String, f64),
+}
+
+/// The terms as dense `(label, coeff)` pairs on `num_qubits` qubits: dense labels pass
+/// through unchanged (their checks come later), sparse terms are expanded with
+/// `qcore_ir::sparse_label`.
+fn dense_terms(num_qubits: usize, terms: Vec<PyTerm>) -> PyResult<Vec<(String, f64)>> {
+    terms
+        .into_iter()
+        .map(|term| match term {
+            PyTerm::Dense(label, coeff) => Ok((label, coeff)),
+            PyTerm::Sparse(letters, qubits, coeff) => {
+                let qubits = qubits
+                    .into_iter()
+                    .map(|q| {
+                        usize::try_from(q).map_err(|_| {
+                            PyValueError::new_err(format!(
+                                "qubit {q} in a sparse Pauli term is negative"
+                            ))
+                        })
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                qcore_ir::sparse_label(num_qubits, &letters, &qubits)
+                    .map(|label| (label, coeff))
+                    .map_err(value_error)
+            }
+        })
+        .collect()
+}
+
+fn observable(num_qubits: usize, terms: Vec<PyTerm>) -> PyResult<Observable> {
+    let terms = dense_terms(num_qubits, terms)?;
     let refs: Vec<(&str, f64)> = terms.iter().map(|(l, c)| (l.as_str(), *c)).collect();
     Observable::from_labels(&refs).map_err(value_error)
 }
 
-/// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+/// Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense `(label, coeff)` or
+/// sparse `(letters, qubits, coeff)`.
 #[pyfunction]
 #[pyo3(signature = (circuit, terms, fuse = true, fuse_two_qubit = true, parallel = true, simd = true, block_qubits = None, remap = true))]
 // One argument per Python keyword argument; a struct would change the Python API.
 #[allow(clippy::too_many_arguments)]
 fn expectation(
     circuit: &PyCircuit,
-    terms: Vec<(String, f64)>,
+    terms: Vec<PyTerm>,
     fuse: bool,
     fuse_two_qubit: bool,
     parallel: bool,
@@ -807,7 +846,7 @@ fn expectation(
     block_qubits: Option<usize>,
     remap: bool,
 ) -> PyResult<f64> {
-    let obs = observable(&terms)?;
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
     let s = Switches {
         fuse,
         fuse_two_qubit,
@@ -819,7 +858,8 @@ fn expectation(
     simulate(circuit, s)?.expectation(&obs).map_err(value_error)
 }
 
-/// Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli(label)`.
+/// Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense
+/// `(label, coeff)` or sparse `(letters, qubits, coeff)`.
 ///
 /// The terms are split into qubit-wise commuting groups (greedy, in term order); each
 /// group runs `shots` shots of the circuit followed by a basis change (`h` for X,
@@ -835,7 +875,7 @@ fn expectation(
 fn estimate<'py>(
     py: Python<'py>,
     circuit: &PyCircuit,
-    terms: Vec<(String, f64)>,
+    terms: Vec<PyTerm>,
     shots: usize,
     seed: u64,
     noise: Option<&PyNoiseModel>,
@@ -843,7 +883,7 @@ fn estimate<'py>(
     max_bond: Option<usize>,
     truncation_threshold: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let obs = observable(&terms)?;
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
     let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
     let e = qcore_rt::estimate_on(backend.as_ref(), &circuit.inner, &obs, shots, seed)
         .map_err(value_error)?;
@@ -874,8 +914,8 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 ///
 /// `apply(circuit)` queues a unitary circuit, or runs a circuit with measurements at
 /// once and returns its classical bits; `measure` and `reset` collapse the state;
-/// `probabilities`, `statevector`, `probability`, `expectation` and `sample` peek
-/// without collapsing. The same `seed` and the same calls give the same outcomes.
+/// `probabilities`, `statevector`, `probability`, `expectation`, `expectation_values`
+/// and `sample` peek without collapsing. The same `seed` and the same calls give the same outcomes.
 ///
 /// With `noise`, the session is one noisy trajectory: every gate it runs gets the
 /// model's error, and readout errors flip the bits `measure` and `apply` report (not
@@ -895,10 +935,11 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 /// With `method="stabilizer"` (at most 10 000 qubits) the state is a stabilizer
 /// tableau: `apply` raises `ValueError` for a circuit that is not Clifford (the
 /// session is unchanged), and `noise` may hold Pauli and readout errors only.
-/// `probability` and `expectation` are exact at any size; `probabilities` and
-/// `statevector` need at most 30 qubits, `sample` at most 64. A tableau has no global
-/// phase, so `statevector()` makes the nonzero amplitude with the smallest index real
-/// and positive.
+/// `probability`, `expectation` and `expectation_values` are exact at any size (sparse
+/// terms such as `("ZZ", [1, 2], 1.0)` save writing full-width labels);
+/// `probabilities` and `statevector` need at most 30 qubits, `sample` at most 64. A
+/// tableau has no global phase, so `statevector()` makes the nonzero amplitude with the
+/// smallest index real and positive.
 #[pyclass(name = "Session", module = "qcore")]
 struct PySession {
     inner: qcore_rt::Session,
@@ -1005,10 +1046,28 @@ impl PySession {
         self.inner.probability(qubit).map_err(value_error)
     }
 
-    /// Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli(label)`.
-    fn expectation(&mut self, terms: Vec<(String, f64)>) -> PyResult<f64> {
+    /// Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli`, the
+    /// terms dense `(label, coeff)` or sparse `(letters, qubits, coeff)`: `("ZZ", [1, 2],
+    /// 1.0)` is Z on qubits 1 and 2 at any session width.
+    fn expectation(&mut self, terms: Vec<PyTerm>) -> PyResult<f64> {
+        let terms = dense_terms(self.inner.num_qubits(), terms)?;
         let refs: Vec<(&str, f64)> = terms.iter().map(|(l, c)| (l.as_str(), *c)).collect();
         self.inner.expectation_labels(&refs).map_err(value_error)
+    }
+
+    /// One exact value per term, `coeff · ⟨ψ|P|ψ⟩` (`Tr(ρP)` on a density matrix), in
+    /// term order: `expectation` of each term alone, so they sum to `expectation(terms)`
+    /// up to rounding. An empty list gives an empty list.
+    fn expectation_values(&mut self, terms: Vec<PyTerm>) -> PyResult<Vec<f64>> {
+        let terms = dense_terms(self.inner.num_qubits(), terms)?;
+        terms
+            .iter()
+            .map(|(label, coeff)| {
+                self.inner
+                    .expectation_labels(&[(label.as_str(), *coeff)])
+                    .map_err(value_error)
+            })
+            .collect()
     }
 
     /// Draws `shots` basis-state indices, shape `(shots,)`, without collapsing the state.

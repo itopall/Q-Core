@@ -8,8 +8,10 @@ the next move, a tutorial that shows the state between gates.
   classical bits (the circuit may measure). Queued gates run at the next peek or
   measurement, so many small `apply` calls cost little.
 - **Peeks** never collapse the state: `probabilities()`, `probability(q)` (of reading
-  1), `statevector()`, `density_matrix()`, `expectation(terms)` and `sample(shots)`
-  (basis-state indices, drawn without collapsing).
+  1), `statevector()`, `density_matrix()`, `expectation(terms)`,
+  `expectation_values(terms)` (one value per term) and `sample(shots)` (basis-state
+  indices, drawn without collapsing). Terms are dense or sparse, as in
+  [expectation values](expectation.md).
 - `measure(q)` collapses qubit `q` and returns the outcome; `reset(q)` returns it to
   |0⟩.
 - The same seed and the same sequence of calls give the same outcomes.
@@ -78,7 +80,8 @@ qubits; exact noise, `statevector()` raises `ValueError`) or `"stabilizer"`.
 `method="stabilizer"` keeps a stabilizer tableau, so a session holds up to 10 000
 qubits as long as every gate is Clifford (H, S, X, Y, Z, CX, CZ, SWAP and rotations
 by multiples of π/2). `probability` and `expectation` stay exact at any size (each
-Pauli term is +1, −1 or 0); `probabilities` and `statevector` need at most 30
+Pauli term is +1, −1 or 0; a sparse term such as `("ZZ", [0, n - 1], 1.0)` saves
+writing an `n`-character label); `probabilities` and `statevector` need at most 30
 qubits, `density_matrix` 14 and `sample` 64. `apply` raises `ValueError` for a
 circuit with any other gate and leaves the session as it was, and `noise` may hold
 Pauli and readout errors only. A tableau has no global phase, so `statevector()`
@@ -101,8 +104,8 @@ for q in range(1, n):
 s.apply(ghz)
 
 # Peeks are exact and never collapse the state, at any size.
-ends = "Z" + "I" * (n - 2) + "Z"  # Z on the first and last player
-print("<Z_0 Z_999> =", s.expectation([(ends, 1.0)]))
+ends = ("ZZ", [0, n - 1], 1.0)  # sparse term: Z on the first and last player
+print("<Z_0 Z_999> =", s.expectation([ends]))
 print("<X...X>     =", s.expectation([("X" * n, 1.0)]))
 print("P(player 500 reads 1) =", s.probability(500))
 
