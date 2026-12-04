@@ -599,7 +599,7 @@ class SparseTermTests(unittest.TestCase):
             self.assertEqual(e, qcore.estimate(c, dense, 300, seed=2, method=method), method)
         self.assertEqual(qcore.Session(2).expectation_values([]), [])
 
-    def test_wide_stabilizer_sessions_take_sparse_terms(self):
+    def test_wide_stabilizer_and_mps_sessions_take_sparse_terms(self):
         n = 200
         s = qcore.Session(n, seed=4, method="stabilizer")
         ghz = qcore.Circuit(n)
@@ -613,8 +613,16 @@ class SparseTermTests(unittest.TestCase):
         self.assertEqual(s.expectation([("ZZ", np.array([0, n - 1]), 1.0)]),
                          s.expectation([("Z" + "I" * (n - 2) + "Z", 1.0)]))
         mps = qcore.Session(n, method="mps")
-        with self.assertRaisesRegex(ValueError, "at most 64 qubits"):
-            mps.expectation([("Z", [0], 1.0)])
+        mps.apply(ghz)
+        values = mps.expectation_values(checks)
+        self.assertEqual(len(values), len(checks))
+        for v in values:
+            self.assertAlmostEqual(v, 1.0, delta=1e-12)
+        self.assertAlmostEqual(
+            mps.expectation([("X" * n, range(n), 1.0), ("Z", [n - 1], 2.0)]), 1.0, delta=1e-12
+        )
+        self.assertEqual(mps.expectation([("ZZ", [0, n - 1], 1.0)]),
+                         mps.expectation([("Z" + "I" * (n - 2) + "Z", 1.0)]))
 
     def test_bad_sparse_terms_are_errors(self):
         def bad(n):
@@ -628,7 +636,7 @@ class SparseTermTests(unittest.TestCase):
 
         c = qcore.Circuit(3)
         calls = [(3, lambda t: qcore.expectation(c, t)), (3, lambda t: qcore.estimate(c, t, 10))]
-        for n, method in [(3, "statevector"), (3, "stabilizer"), (70, "stabilizer")]:
+        for n, method in [(3, "statevector"), (3, "stabilizer"), (70, "stabilizer"), (70, "mps")]:
             s = qcore.Session(n, method=method)
             calls += [(n, s.expectation), (n, s.expectation_values)]
         for n, call in calls:
@@ -763,6 +771,25 @@ class MpsTests(unittest.TestCase):
         if measured:
             c.measure_all()
         return c
+
+    def test_sessions_wider_than_64_qubits_take_any_observable(self):
+        n = 100
+        theta = [0.1 + 0.37 * q for q in range(n)]
+        c = qcore.Circuit(n)
+        for q in range(n):
+            c.ry(theta[q], q)
+        s = qcore.Session(n, method="mps")
+        s.apply(c)
+        want = math.sin(theta[0]) * math.cos(theta[50]) * math.sin(theta[n - 1])
+        sparse = ("XZX", [0, 50, n - 1], 1.0)
+        dense = ("X" + "I" * (n - 52) + "Z" + "I" * 49 + "X", 1.0)
+        self.assertAlmostEqual(s.expectation([sparse]), want, delta=1e-12)
+        self.assertEqual(s.expectation([sparse]), s.expectation([dense]))
+        values = s.expectation_values([sparse, ("Y", [7], 2.0)])
+        self.assertEqual(values[0], s.expectation([sparse]))
+        self.assertAlmostEqual(values[1], 0.0, delta=1e-12)
+        with self.assertRaisesRegex(ValueError, "may only contain I, X, Y, Z"):
+            s.expectation([("Q" * n, 1.0)])
 
     def test_run_with_the_mps_method(self):
         counts = qcore.run(self.ghz(300), 200, seed=3, method="mps")

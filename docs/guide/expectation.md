@@ -73,9 +73,10 @@ Both budgets need at least 2 shots per group. The defaults (`"equal"`,
 
 A `Session` peeks the same way: `expectation(terms)` sums the terms, and
 `expectation_values(terms)` returns one value (`coeff · ⟨P⟩`) per term, which reads a
-list of stabilizer checks in one call. Observables are limited to 64 qubits, except on
-a stabilizer session, which takes dense or sparse terms at any width (see
-[sessions](sessions.md)).
+list of stabilizer checks in one call. Stabilizer and MPS sessions take dense or sparse
+terms at any width, past the 64 qubits a full `Observable` holds (see
+[sessions](sessions.md)); the state-vector and density-matrix engines stop well
+below that.
 
 For noisy exact values, use a density-matrix [`Session`](noise.md#exact-noisy-results-density-matrix)
 and its `expectation`.

@@ -9,6 +9,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- **MPS observables wider than 64 qubits.** MPS sessions take dense or sparse Pauli
+  terms of any width in `Session::expectation_labels` and `expectation_sparse`, and
+  Python `Session.expectation` and `expectation_values` (before, past 64 qubits only
+  stabilizer sessions did): each label is contracted site by site on the MPS, so
+  correlators and energies on chains of hundreds of sites work. Results of at most 64
+  qubits are bitwise unchanged. ([#126](https://github.com/itopall/Q-Core/issues/126),
+  [#130](https://github.com/itopall/Q-Core/pull/130))
 - **Estimator shot allocation and term grouping**
   ([#125](https://github.com/itopall/Q-Core/issues/125),
   [#131](https://github.com/itopall/Q-Core/pull/131)).
