@@ -891,6 +891,14 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 /// nothing, `measure` draws an outcome and projects ρ, `reset` is a channel, peeks
 /// show ρ (`expectation` is `Tr(ρO)`), `density_matrix()` returns it, and
 /// `statevector()` raises `ValueError` (a mixed state has no amplitudes).
+///
+/// With `method="stabilizer"` (at most 10 000 qubits) the state is a stabilizer
+/// tableau: `apply` raises `ValueError` for a circuit that is not Clifford (the
+/// session is unchanged), and `noise` may hold Pauli and readout errors only.
+/// `probability` and `expectation` are exact at any size; `probabilities` and
+/// `statevector` need at most 30 qubits, `sample` at most 64. A tableau has no global
+/// phase, so `statevector()` makes the nonzero amplitude with the smallest index real
+/// and positive.
 #[pyclass(name = "Session", module = "qcore")]
 struct PySession {
     inner: qcore_rt::Session,
@@ -927,9 +935,10 @@ impl PySession {
                 SimOptions::default(),
                 noise,
             ),
+            ("stabilizer", noise) => qcore_rt::Session::with_stabilizer(num_qubits, seed, noise),
             (other, _) => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown method {other:?}: use \"statevector\", \"mps\" or \"density_matrix\""
+                    "unknown method {other:?}: use \"statevector\", \"stabilizer\", \"mps\" or \"density_matrix\""
                 )))
             }
         }
@@ -938,7 +947,7 @@ impl PySession {
     }
 
     /// For an MPS session, how much truncation the state has needed so far (a dict as
-    /// returned by `run_mps`); `None` for a state-vector session.
+    /// returned by `run_mps`); `None` for the other methods.
     fn truncation<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         match self.inner.truncation().map_err(value_error)? {
             Some(r) => Ok(Some(report_dict(py, &r)?)),
@@ -998,8 +1007,8 @@ impl PySession {
 
     /// Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli(label)`.
     fn expectation(&mut self, terms: Vec<(String, f64)>) -> PyResult<f64> {
-        let obs = observable(&terms)?;
-        self.inner.expectation(&obs).map_err(value_error)
+        let refs: Vec<(&str, f64)> = terms.iter().map(|(l, c)| (l.as_str(), *c)).collect();
+        self.inner.expectation_labels(&refs).map_err(value_error)
     }
 
     /// Draws `shots` basis-state indices, shape `(shots,)`, without collapsing the state.

@@ -1072,8 +1072,10 @@ impl NoiseModel {
             || !self.delay_relaxation.is_empty()
     }
 
-    /// True when errors depend on the state, so they are sampled during the run.
-    pub(crate) fn has_kraus(&self) -> bool {
+    /// True when errors depend on the state, so they are sampled during the run (any
+    /// error that is not a Pauli channel, delay relaxation included). The stabilizer
+    /// backend and stabilizer sessions reject such models.
+    pub fn has_kraus(&self) -> bool {
         let kraus = |chain: &Chain| chain.iter().any(|e| !matches!(e, QuantumError::Pauli(_)));
         !self.delay_relaxation.is_empty()
             || self.table.defaults.values().any(kraus)

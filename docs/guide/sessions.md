@@ -70,7 +70,73 @@ Sessions take `noise=` (each session is one trajectory: gates get errors as they
 readout errors flip the reported bit, not the state) and `method="statevector"`
 (default), `"mps"` (hundreds of qubits while entanglement stays low;
 `probabilities` and `statevector` then need at most 30 qubits, `sample` at most 64,
-and `truncation()` reports the truncation so far) or `"density_matrix"` (at most 14
-qubits; exact noise, `statevector()` raises `ValueError`).
+and `truncation()` reports the truncation so far), `"density_matrix"` (at most 14
+qubits; exact noise, `statevector()` raises `ValueError`) or `"stabilizer"`.
+
+## Thousands of qubits: stabilizer sessions
+
+`method="stabilizer"` keeps a stabilizer tableau, so a session holds up to 10 000
+qubits as long as every gate is Clifford (H, S, X, Y, Z, CX, CZ, SWAP and rotations
+by multiples of π/2). `probability` and `expectation` stay exact at any size (each
+Pauli term is +1, −1 or 0); `probabilities` and `statevector` need at most 30
+qubits, `density_matrix` 14 and `sample` 64. `apply` raises `ValueError` for a
+circuit with any other gate and leaves the session as it was, and `noise` may hold
+Pauli and readout errors only. A tableau has no global phase, so `statevector()`
+makes the first nonzero amplitude real and positive.
+
+<!-- example: bindings/python/examples/session_stabilizer.py -->
+```python
+"""A 1000-player agreement game on a stabilizer session: Clifford gates only."""
+
+import numpy as np
+import qcore
+
+n = 1000
+s = qcore.Session(n, seed=3, method="stabilizer")
+
+ghz = qcore.Circuit(n)
+ghz.h(0)
+for q in range(1, n):
+    ghz.cx(q - 1, q)
+s.apply(ghz)
+
+# Peeks are exact and never collapse the state, at any size.
+ends = "Z" + "I" * (n - 2) + "Z"  # Z on the first and last player
+print("<Z_0 Z_999> =", s.expectation([(ends, 1.0)]))
+print("<X...X>     =", s.expectation([("X" * n, 1.0)]))
+print("P(player 500 reads 1) =", s.probability(500))
+
+# Every player reads the same bit.
+first = s.measure(0)
+print("all agree:", all(s.measure(q) == first for q in range(0, n, 37)))
+
+# Up to 30 qubits, the full vector: a tableau has no global phase, so the
+# first nonzero amplitude is made real and positive.
+small = qcore.Session(2, seed=0, method="stabilizer")
+bell = qcore.Circuit(2)
+bell.h(0)
+bell.cx(0, 1)
+bell.s(1)
+small.apply(bell)
+print("amplitudes:", np.round(small.statevector(), 3).tolist())
+
+# Non-Clifford gates are refused and the session is left as it was.
+t = qcore.Circuit(2)
+t.t(0)
+try:
+    small.apply(t)
+except ValueError as err:
+    print("ValueError:", err)
+```
+
+<!-- output: bindings/python/examples/session_stabilizer.py -->
+```text
+<Z_0 Z_999> = 1.0
+<X...X>     = 1.0
+P(player 500 reads 1) = 0.5
+all agree: True
+amplitudes: [(0.707+0j), 0j, 0j, 0.707j]
+ValueError: op 0 is not a Clifford operation; use the state-vector backend
+```
 
 Next: [OpenQASM 3 and Qiskit](qasm.md).

@@ -9,6 +9,24 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- **Stabilizer sessions.** `Session::with_stabilizer` (Python
+  `Session(n, seed, method="stabilizer", noise=None)`) drives a stabilizer tableau of
+  up to 10 000 qubits, so Clifford game loops are no longer capped at state-vector
+  sizes. Every peek works on it: `probability` and `expectation` are exact at any
+  size, `probabilities` and `statevector` need at most 30 qubits (the global phase is
+  fixed so the first nonzero amplitude is real and positive), `density_matrix` 14
+  and `sample` 64. `apply` returns `NotClifford` (Python `ValueError`) for a circuit
+  that is not Clifford and leaves the session unchanged; noise models with Kraus
+  channels are refused (`UnsupportedNoise`); Pauli and readout noise draw like one
+  `StabilizerBackend` shot. New public `StabilizerState::{probability,
+  probabilities, amplitudes, sample, expectation_of, check_clifford,
+  run_circuit_with_noise}`, `StabilizerBackend::DEFAULT_MAX_QUBITS`,
+  `NoiseModel::has_kraus`, `Session::expectation_labels` (label-based, so
+  observables on more than 64 qubits work on the stabilizer) and
+  `SimError::InvalidObservable`. Python `Session.expectation` now goes through
+  `expectation_labels` on every method; its invalid-label errors read
+  `invalid observable: …`. Counts per seed are unchanged for every existing session
+  and backend. ([#109](https://github.com/itopall/Q-Core/issues/109))
 - Python: a test compares every public docstring of the module (`help()`) with the
   type stub's, whitespace aside; every public method and property now has one (#106).
 - **User guide.** `docs/guide/` walks a new user through installing Q-Core and

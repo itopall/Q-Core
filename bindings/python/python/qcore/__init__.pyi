@@ -227,14 +227,22 @@ class Session:
     ρ, the exact average over noisy trajectories: gate errors are channels and draw
     nothing, `measure` draws an outcome and projects ρ, `reset` is a channel, peeks
     show ρ (`expectation` is `Tr(ρO)`), `density_matrix()` returns it, and
-    `statevector()` raises `ValueError` (a mixed state has no amplitudes)."""
+    `statevector()` raises `ValueError` (a mixed state has no amplitudes).
+
+    With `method="stabilizer"` (at most 10 000 qubits) the state is a stabilizer
+    tableau: `apply` raises `ValueError` for a circuit that is not Clifford (the
+    session is unchanged), and `noise` may hold Pauli and readout errors only.
+    `probability` and `expectation` are exact at any size; `probabilities` and
+    `statevector` need at most 30 qubits, `sample` at most 64. A tableau has no global
+    phase, so `statevector()` makes the nonzero amplitude with the smallest index real
+    and positive."""
 
     def __new__(
         cls,
         num_qubits: int,
         seed: int = 0,
         noise: Optional[NoiseModel] = None,
-        method: Literal["statevector", "mps", "density_matrix"] = "statevector",
+        method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
         max_bond: Optional[int] = None,
         truncation_threshold: Optional[float] = None,
     ) -> Session: ...
@@ -266,7 +274,7 @@ class Session:
         Signed (`int64`) so the result works directly with `np.bincount` and indexing."""
     def truncation(self) -> Optional[_TruncationReport]:
         """For an MPS session, how much truncation the state has needed so far (a dict as
-        returned by `run_mps`); `None` for a state-vector session."""
+        returned by `run_mps`); `None` for the other methods."""
 
 def statevector(
     circuit: Circuit,

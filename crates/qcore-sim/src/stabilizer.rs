@@ -13,8 +13,9 @@
 use crate::branch::{self, Point};
 use crate::noise::{self, NoiseModel};
 use crate::rng::RandomSource;
-use crate::{statevector, Backend, Capabilities, SimError};
-use qcore_ir::{Circuit, Gate, Op, Qubit};
+use crate::{statevector, Backend, Capabilities, SimError, StateVector};
+use num_complex::Complex64;
+use qcore_ir::{Circuit, Gate, Observable, Op, Qubit};
 use std::f64::consts::FRAC_PI_2;
 
 /// One primitive Clifford step.
@@ -373,7 +374,7 @@ impl StabilizerState {
     /// label's length differs from the qubit count or it has another character.
     pub fn expectation(&mut self, label: &str) -> Option<i8> {
         let (n, w) = (self.n, self.words);
-        if label.len() != n {
+        if label.chars().count() != n {
             return None;
         }
         let (mut px, mut pz) = (vec![0u64; w], vec![0u64; w]);
@@ -388,6 +389,35 @@ impl StabilizerState {
             px[q / 64] |= u64::from(bx) << (q % 64);
             pz[q / 64] |= u64::from(bz) << (q % 64);
         }
+        Some(self.pauli_expectation(&px, &pz))
+    }
+
+    /// Exact `⟨ψ|O|ψ⟩` of an observable on the state's qubits (at most 64, the
+    /// `PauliString` limit): each term is +1, −1 or 0 times its coefficient, summed in
+    /// term order.
+    pub fn expectation_of(&mut self, observable: &Observable) -> Result<f64, SimError> {
+        if observable.num_qubits() != self.n {
+            return Err(SimError::ObservableSizeMismatch {
+                state: self.n,
+                observable: observable.num_qubits(),
+            });
+        }
+        let w = self.words;
+        let mut total = 0.0;
+        for (coeff, pauli) in observable.terms() {
+            // At most 64 qubits, so the masks are the first (and only) word.
+            let (mut px, mut pz) = (vec![0u64; w], vec![0u64; w]);
+            px[0] = pauli.x_mask();
+            pz[0] = pauli.z_mask();
+            total += coeff * f64::from(self.pauli_expectation(&px, &pz));
+        }
+        Ok(total)
+    }
+
+    /// `⟨ψ|P|ψ⟩` (+1, −1 or 0) of the Pauli with X bits `px` and Z bits `pz` (Y sets
+    /// both), `words` words each. Uses only the scratch row.
+    fn pauli_expectation(&mut self, px: &[u64], pz: &[u64]) -> i8 {
+        let (n, w) = (self.n, self.words);
         let anticommutes = |s: &Self, row: usize| {
             (0..w)
                 .map(|k| {
@@ -399,7 +429,7 @@ impl StabilizerState {
                 == 1
         };
         if (n..2 * n).any(|row| anticommutes(self, row)) {
-            return Some(0);
+            return 0;
         }
         // P is ± a product of stabilizers: those whose destabilizer anticommutes with P.
         let scratch = 2 * n;
@@ -414,7 +444,197 @@ impl StabilizerState {
                 && self.z[scratch * w..(scratch + 1) * w] == pz[..],
             "a Pauli commuting with every stabilizer is in the stabilizer group"
         );
-        Some(if self.r[scratch] { -1 } else { 1 })
+        if self.r[scratch] {
+            -1
+        } else {
+            1
+        }
+    }
+
+    /// Probability that measuring `q` gives 1: 0, ½ or 1, from `⟨Z_q⟩`, without
+    /// collapsing the state or drawing.
+    pub fn probability(&mut self, q: Qubit) -> Result<f64, SimError> {
+        if q >= self.n {
+            return Err(SimError::QubitOutOfRange {
+                qubit: q,
+                num_qubits: self.n,
+            });
+        }
+        let w = self.words;
+        let px = vec![0u64; w];
+        let mut pz = vec![0u64; w];
+        pz[q / 64] |= 1 << (q % 64);
+        Ok((1.0 - f64::from(self.pauli_expectation(&px, &pz))) / 2.0)
+    }
+
+    /// The basis states with nonzero amplitude, as `x0 ⊕ span(a_1 … a_k)`: a basis
+    /// state `x0` of the support and k stabilizers `(a, b, sign)` with independent X
+    /// parts `a`, Z parts `b` and sign bit, k ≥ 0. Needs n ≤ 64 (one word per row).
+    ///
+    /// The support is a coset of the span of the stabilizer group's X parts, and each
+    /// stabilizer `g` maps the amplitude at `y` to the one at `y ⊕ a`. Costs O(n³/64).
+    fn support(&self) -> (u64, Vec<(u64, u64, bool)>) {
+        debug_assert!(self.n <= 64, "one word per row");
+        let n = self.n;
+        // A basis state with nonzero amplitude: measure every qubit, taking 0 for each
+        // random outcome.
+        let mut probe = self.clone();
+        let mut x0 = 0u64;
+        for q in 0..n {
+            let bit = match probe.measure_start(q) {
+                Ok(row) => {
+                    probe.r[row] = false;
+                    false
+                }
+                Err(bit) => bit,
+            };
+            x0 |= u64::from(bit) << q;
+        }
+        // Gaussian elimination of the stabilizers on their X parts.
+        let mut s = self.clone();
+        let mut pivots: Vec<usize> = Vec::new();
+        for q in 0..n {
+            let has_x = |s: &Self, row: usize| s.x[row] >> q & 1 == 1;
+            let Some(pivot) = (n..2 * n).find(|&row| !pivots.contains(&row) && has_x(&s, row))
+            else {
+                continue;
+            };
+            for row in n..2 * n {
+                if row != pivot && has_x(&s, row) {
+                    s.rowsum(row, pivot);
+                }
+            }
+            pivots.push(pivot);
+        }
+        let gens = pivots
+            .into_iter()
+            .map(|row| (s.x[row], s.z[row], s.r[row]))
+            .collect();
+        (x0, gens)
+    }
+
+    /// Calls `visit(index, phase)` once for every basis state with nonzero amplitude,
+    /// where the amplitude is `i^phase · 2^(−k/2)` up to one global phase shared by all
+    /// (k = the number of generators). Gray-code order from `x0`.
+    fn walk_support(x0: u64, gens: &[(u64, u64, bool)], mut visit: impl FnMut(u64, u8)) {
+        let (mut y, mut phase) = (x0, 0u8);
+        visit(y, phase);
+        for i in 1..1u64 << gens.len() {
+            let (a, b, sign) = gens[i.trailing_zeros() as usize];
+            // g = (−1)^sign · i^{|a∧b|} X^a Z^b fixes ψ, so ψ(y ⊕ a) = g's factor at y · ψ(y).
+            let factor = 2 * u32::from(sign) + (a & b).count_ones() + 2 * (b & y).count_ones();
+            // `factor % 4` is below 4, so the cast is exact.
+            phase = (phase + (factor % 4) as u8) % 4;
+            y ^= a;
+            visit(y, phase);
+        }
+    }
+
+    /// The probability of each basis state (qubit `q` is bit `q` of the index), without
+    /// drawing: 2^−k on the 2^k basis states of the support. Needs n ≤ 30.
+    pub fn probabilities(&self) -> Result<Vec<f64>, SimError> {
+        let n = self.dense_size()?;
+        let (x0, gens) = self.support();
+        let k = i32::try_from(gens.len()).expect("at most n ≤ 30 generators");
+        let p = 0.5f64.powi(k);
+        let mut probs = vec![0.0; 1 << n];
+        // Indices are below 2^n ≤ 2^30, so they fit in usize.
+        Self::walk_support(x0, &gens, |y, _| probs[y as usize] = p);
+        Ok(probs)
+    }
+
+    /// The amplitudes (qubit `q` is bit `q` of the index), without drawing. A tableau
+    /// does not track the global phase, so it is fixed here: the nonzero amplitude
+    /// with the smallest index is real and positive. Needs n ≤ 30.
+    pub fn amplitudes(&self) -> Result<Vec<Complex64>, SimError> {
+        let n = self.dense_size()?;
+        let (x0, gens) = self.support();
+        let k = i32::try_from(gens.len()).expect("at most n ≤ 30 generators");
+        let mut first = (u64::MAX, 0u8);
+        Self::walk_support(x0, &gens, |y, phase| {
+            if y < first.0 {
+                first = (y, phase);
+            }
+        });
+        let magnitude = 0.5f64.powi(k).sqrt();
+        let units = [
+            Complex64::new(magnitude, 0.0),
+            Complex64::new(0.0, magnitude),
+            Complex64::new(-magnitude, 0.0),
+            Complex64::new(0.0, -magnitude),
+        ];
+        let mut amps = vec![Complex64::new(0.0, 0.0); 1 << n];
+        Self::walk_support(x0, &gens, |y, phase| {
+            amps[y as usize] = units[usize::from((phase + 4 - first.1) % 4)];
+        });
+        Ok(amps)
+    }
+
+    /// The qubit count when a 2^n-entry peek fits ([`StateVector::HARD_MAX_QUBITS`]).
+    fn dense_size(&self) -> Result<usize, SimError> {
+        if self.n > StateVector::HARD_MAX_QUBITS {
+            return Err(SimError::TooManyQubits {
+                requested: self.n,
+                max: StateVector::HARD_MAX_QUBITS,
+            });
+        }
+        Ok(self.n)
+    }
+
+    /// Draws `shots` outcomes of measuring every qubit (entry `q` of each is qubit
+    /// `q`) without collapsing the state: per shot, one `next_f64() < 0.5` draw for
+    /// each qubit whose outcome is random given the ones before it, in qubit order —
+    /// the draws of measuring a copy qubit by qubit.
+    pub fn sample(&self, shots: usize, rng: &mut dyn RandomSource) -> Vec<Vec<bool>> {
+        let all: Vec<(Qubit, usize)> = (0..self.n).map(|q| (q, q)).collect();
+        let plan = self.measure_plan(&all);
+        let mut bits = Vec::new();
+        (0..shots)
+            .map(|_| {
+                let mut clbits = vec![false; self.n];
+                plan.sample(rng, &mut bits, &mut clbits);
+                clbits
+            })
+            .collect()
+    }
+
+    /// Fails with [`SimError::NotClifford`] (the index of the first op that is not
+    /// Clifford) unless every op of the bound `circuit` runs on a tableau.
+    pub fn check_clifford(circuit: &Circuit) -> Result<(), SimError> {
+        compile(circuit).map(|_| ())
+    }
+
+    /// [`StabilizerState::run_circuit`] with the Pauli gate errors and readout errors of
+    /// `noise`, drawn from `rng` exactly as one shot of a noisy [`StabilizerBackend`]
+    /// draws them: one draw per noisy op in op order, then the run's own draws, then one
+    /// per measured clbit with a readout error. Readout errors change the returned bits,
+    /// never the state. Fails without touching the state or drawing when an op is not
+    /// Clifford or the model has Kraus channels ([`SimError::UnsupportedNoise`]).
+    pub fn run_circuit_with_noise(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<bool>, SimError> {
+        if circuit.num_qubits() != self.n {
+            return Err(SimError::CircuitSizeMismatch {
+                state: self.n,
+                circuit: circuit.num_qubits(),
+            });
+        }
+        statevector::check_bound(circuit)?;
+        if noise.has_kraus() {
+            return Err(SimError::UnsupportedNoise);
+        }
+        // Compile the circuit itself first, so errors name its own op indices.
+        let mut steps = compile(circuit)?;
+        if noise.has_gate_errors() {
+            steps = compile(&noise.sample_errors(circuit, rng)?)?;
+        }
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run(&steps, rng, &mut clbits);
+        noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+        Ok(clbits)
     }
 
     /// Runs a bound Clifford `circuit` on the same number of qubits, continuing from
@@ -630,6 +850,10 @@ pub struct StabilizerBackend {
 }
 
 impl StabilizerBackend {
+    /// The default qubit cap (about 25 MiB of tableau), also the cap of a stabilizer
+    /// `Session`.
+    pub const DEFAULT_MAX_QUBITS: usize = 10_000;
+
     pub fn with_max_qubits(max_qubits: usize) -> Self {
         StabilizerBackend {
             max_qubits,
@@ -696,7 +920,7 @@ impl StabilizerBackend {
 
 impl Default for StabilizerBackend {
     fn default() -> Self {
-        Self::with_max_qubits(10_000)
+        Self::with_max_qubits(Self::DEFAULT_MAX_QUBITS)
     }
 }
 
@@ -719,24 +943,11 @@ impl Backend for StabilizerBackend {
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
         self.check(circuit)?;
-        let noisy;
-        let to_run = match &self.noise {
-            Some(noise) if noise.has_gate_errors() => {
-                // Check the circuit itself first, so errors name its own op indices.
-                compile(circuit)?;
-                noisy = noise.sample_errors(circuit, rng)?;
-                &noisy
-            }
-            _ => circuit,
-        };
-        let steps = compile(to_run)?;
         let mut state = StabilizerState::zero(circuit.num_qubits());
-        let mut clbits = vec![false; circuit.num_clbits()];
-        state.run(&steps, rng, &mut clbits);
-        if let Some(noise) = &self.noise {
-            noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+        match &self.noise {
+            Some(noise) => state.run_circuit_with_noise(circuit, noise, rng),
+            None => state.run_circuit(circuit, rng),
         }
-        Ok(clbits)
     }
 
     /// With terminal measurements and no gate errors, runs the gates once, measures the
