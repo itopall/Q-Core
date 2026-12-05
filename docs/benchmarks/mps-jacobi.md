@@ -145,3 +145,63 @@ Mutation checks: each change below fails at least one test.
 | real part of the inner product as a `rayon` parallel sum | 3 (thread count, AVX2 vs scalar, lane order) |
 | blocked path skips the pairs inside each block | 1 |
 | inner product without the conjugate | 7 |
+
+## Follow-up: a second QR before Jacobi (#140, dropped)
+
+The reading above named Drmač's "QR twice" as the way to fewer sweeps. It was
+measured on `main` after #136 and dropped.
+
+**Variant.** After the pivoted QR `A P = Q R`, an unpivoted QR of `R†`, `R† = Q₂ R₂`,
+then Jacobi on the lower triangular `X = R₂† = U₃ S V₃†`. So `R† = (Q₂ V₃) S U₃†`:
+the old `U₁` becomes `Q₂ V₃` (one extra `n × n` product) and the old `V₁` is `U₃`.
+The rest of `svd` was unchanged; the small (`n < 8`) unpreconditioned path too.
+
+**Method.** A temporary example timed the MPS run of one circuit (minimum of 2–30
+runs after one warm-up), with the variant switched by an environment variable, so
+both sides ran the same binary. Each repetition ran the current code, the variant
+and the current code again as a same-code control, in an order rotated per
+repetition; 5 repetitions per circuit, every triple under the shared benchmark lock
+so no other benchmark of this machine ran at the same time. Same CPU as above
+(i7-13650HX, 20 threads); 1-minute load 5–19 (median 9.6) from other sessions and
+the memory service. Both the switch and the example were removed afterwards.
+
+**Sweeps.** Counted on one run per circuit, only in the SVDs that go through the QR
+preconditioner (`n ≥ 8`), the final sweep that rotates nothing included:
+
+| circuit | n | SVDs | sweeps per SVD, current | second QR |
+|---|---|---|---|---|
+| qft | 16 | 608 | 4.10 | 3.80 |
+| qft (1e-10) | 20 | 815 | 4.07 | 3.79 |
+| brickwork-d8 | 128 | 307 | 4.58 | 4.22 |
+| ising-10 | 128 | 861 | 3.18 | 2.71 |
+| qaoa-ring-p1 | 128 | 123 | 4.21 | 4.00 |
+
+The pivoted QR already leaves Jacobi about 3–4.5 sweeps, one of which only checks
+convergence; the second QR saves 0.2–0.5 of them (5–15 %).
+
+**Timings.** ms, median [min–max] over the 5 repetitions; ratios are the median of
+the per-repetition ratios.
+
+| circuit | n | current | second QR | control | second QR / current | control / current |
+|---|---|---|---|---|---|---|
+| ghz | 1000 | 0.56 [0.51–0.59] | 0.52 [0.51–0.72] | 0.59 [0.51–0.72] | 1.01× [0.93–1.23] | 1.02× [1.01–1.22] |
+| qaoa-ring-p1 | 128 | 1.90 [1.77–2.59] | 1.97 [1.95–2.65] | 1.93 [1.77–2.76] | 1.10× [1.02–1.19] | 1.00× [0.87–1.45] |
+| ising-10 | 128 | 22.40 [22.27–31.06] | 25.63 [25.47–29.87] | 22.38 [22.24–26.44] | 1.14× [0.96–1.14] | 1.00× [0.85–1.03] |
+| brickwork-d8 | 26 | 4.98 [4.95–6.84] | 5.28 [5.26–6.72] | 4.96 [4.95–6.54] | 1.06× [0.98–1.07] | 1.00× [0.96–1.02] |
+| brickwork-d8 | 128 | 31.76 [31.19–37.92] | 32.98 [32.58–41.53] | 31.49 [31.21–39.86] | 1.04× [1.02–1.10] | 0.99× [0.98–1.05] |
+| qft | 16 | 426.6 [415.3–586.3] | 472.5 [461.9–623.8] | 440.0 [416.1–540.8] | 1.10× [1.06–1.14] | 0.98× [0.92–1.06] |
+| qft (1e-10) | 20 | 556.8 [540.5–582.4] | 629.5 [618.3–659.9] | 553.6 [551.7–581.0] | 1.14× [1.08–1.14] | 0.99× [0.95–1.05] |
+| qft (1e-10) | 24 | 1480.6 [1426.6–1547.3] | 1624.3 [1605.6–1712.0] | 1509.7 [1436.2–1549.4] | 1.10× [1.07–1.13] | 1.00× [0.97–1.03] |
+
+**Reading.** The control stays within 2 % in the median, the variant is 4–14 %
+slower on every circuit with χ ≥ 4 (GHZ, χ = 2, never reaches the preconditioned
+path). An extra `n × n` Householder QR and an `n × n` product cost about as much as
+one sweep, and the variant saves less than half of one. Max χ was unchanged and
+discarded weights differed only in the last digits (QAOA 128: 2.450e-30 →
+2.401e-30), so accuracy was not what decided it; the variant was never a candidate
+for landing, and counts per seed were not compared. The automatic backend choice's
+MPS thresholds (`auto-backend.md`) stay as they are: the MPS code is unchanged.
+
+The other candidate, the operator path for non-diagonal distant gates, was not
+measured: it needs a new contraction path, and the diagonal case suggests little
+gain. With both set aside, no further SVD speed-up is planned.
