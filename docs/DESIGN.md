@@ -571,11 +571,13 @@ Known follow-ups:
   shots (0.80× at 13 of 64 shots where the state vector pays per shot, 0.98–1.00× where
   its outcome tree shares the work), and its counts would equal an explicit state-vector
   run only up to rounding at a draw.
-- After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. Next
-  candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
-  for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the
-  diagonal case suggests would gain little. The automatic backend choice's MPS
-  thresholds were re-measured after #71 (#83, last section of
+- After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. A
+  second QR before Jacobi (Drmač's "QR twice") was measured as a loss and dropped
+  (#140): the pivoted QR already leaves 3.2–4.6 sweeps per SVD, the second QR saves
+  0.2–0.5 of them and costs about one, so MPS runs were 4–14 % slower at χ ≥ 4. The
+  operator path for non-diagonal distant gates (`cx` has operator Schmidt rank 2)
+  stays unmeasured, since the diagonal case suggests it would gain little. The
+  automatic backend choice's MPS thresholds were re-measured after #71 (#83, last section of
   `docs/benchmarks/auto-backend.md`): MPS is faster by up to 3× and the break-even χ
   rose 1.4–1.8×, but the rule is unchanged (a higher cap would let QFT run to the end
   at 11× the state-vector time).
