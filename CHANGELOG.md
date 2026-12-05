@@ -13,6 +13,14 @@ first shot. 0.6.0 then returned state-vector counts; now it returns MPS counts a
 reports `mps`, and an explicit `method="mps"` run still reproduces them. Every other
 circuit, noise model and method gives the same counts as in 0.6.0.
 
+### Changed
+
+- **Python stub docstrings are generated.** `bindings/python/src/lib.rs` is now the
+  only source of the public docstrings: `tools/sync_stub_docs.py` writes them into
+  `__init__.pyi`, and a test fails when the stub is stale (before, both copies were
+  edited by hand and compared by a test). No runtime behaviour or result changes.
+  ([#135](https://github.com/itopall/Q-Core/issues/135))
+
 ### Added
 
 - **MPS observables wider than 64 qubits.** MPS sessions take dense or sparse Pauli
