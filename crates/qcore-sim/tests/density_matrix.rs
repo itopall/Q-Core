@@ -389,6 +389,116 @@ fn results_are_bitwise_identical_for_every_option() {
     }
 }
 
+/// With fusion on, noisy gates fold into superoperator passes (#139); the folded run
+/// is still bitwise the same for every thread count, chunk size, qubit map and build.
+#[test]
+fn folded_noisy_gates_are_bitwise_identical_for_every_execution_option() {
+    let mut rng = SeededRng::new(37);
+    let noise = model();
+    for trial in 0..10 {
+        let n = 3 + trial % 3;
+        let c = random_circuit(n, 40, &mut rng);
+        let runs: Vec<Vec<C>> = [
+            SimOptions::default(),
+            SimOptions {
+                parallel_min_qubits: 0,
+                block_qubits: 3,
+                remap_min_qubits: 4,
+                ..SimOptions::default()
+            },
+            SimOptions {
+                simd: false,
+                ..SimOptions::default()
+            },
+            SimOptions {
+                parallel_min_qubits: usize::MAX,
+                block_qubits: 64,
+                ..SimOptions::default()
+            },
+        ]
+        .into_iter()
+        .map(|o| {
+            let mut dm = DensityMatrix::from_circuit_with(&c, Some(&noise), o).unwrap();
+            dm.matrix().to_vec()
+        })
+        .collect();
+        assert!(runs.windows(2).all(|w| w[0] == w[1]), "trial {trial}");
+    }
+}
+
+/// Folding changes ρ by rounding only: around mid-circuit measurements and resets
+/// (which apply what waits on their qubit first) it agrees with the unfused run, draws
+/// the same outcomes and keeps ρ Hermitian with trace 1.
+/// Errors that do not commute with the gates (amplitude damping, different on the two
+/// qubits of a two-qubit gate), so a fold in the wrong order or on swapped qubits shows.
+/// [`model`]'s depolarizing channel commutes with every unitary.
+fn asymmetric_model() -> NoiseModel {
+    let ad = |g: f64| KrausChannel::new(amplitude_damping(g)).unwrap();
+    NoiseModel::new()
+        .with_one_qubit_kraus(ad(0.04))
+        .with_gate_error(
+            TwoQubitKrausChannel::product(&ad(0.05), &ad(0.11)),
+            &[],
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn folding_matches_unfused_runs_around_measurements_and_resets() {
+    let mut rng = SeededRng::new(41);
+    for trial in 0..48 {
+        let noise = if trial % 2 == 0 {
+            model()
+        } else {
+            asymmetric_model()
+        };
+        let n = 2 + trial % 4;
+        let mut c = Circuit::new(n, n);
+        for round in 0..3 {
+            let block = random_circuit(n, 12, &mut rng);
+            for op in block.ops() {
+                c.push(op.clone()).unwrap();
+            }
+            let q = (trial + round) % n;
+            if round % 2 == 0 {
+                c.measure(q, q).unwrap();
+            } else {
+                c.reset(q).unwrap();
+            }
+        }
+        let run = |fuse: bool| {
+            let options = SimOptions {
+                fuse,
+                ..SimOptions::default()
+            };
+            let mut dm = DensityMatrix::zero_with(n, options).unwrap();
+            let bits = dm
+                .run_circuit_with_noise(&c, &noise, &mut SeededRng::new(trial as u64))
+                .unwrap();
+            (bits, dm)
+        };
+        let (bits, mut folded) = run(true);
+        let (want_bits, mut unfused) = run(false);
+        assert_eq!(bits, want_bits, "trial {trial}");
+        let d = max_diff(folded.matrix(), unfused.matrix());
+        assert!(d < 1e-12, "trial {trial} (n = {n}): {d:e}");
+        let dim = 1usize << n;
+        let trace = folded.trace();
+        let m = folded.matrix();
+        for r in 0..dim {
+            for c in 0..dim {
+                let h = (m[r * dim + c] - m[c * dim + r].conj()).norm();
+                assert!(
+                    h < 1e-12,
+                    "trial {trial}: not Hermitian at ({r}, {c}): {h:e}"
+                );
+            }
+        }
+        assert!((trace - 1.0).abs() < 1e-12, "trial {trial}: trace {trace}");
+    }
+}
+
 #[test]
 fn expectations_match_the_state_vector_and_the_matrix() {
     let mut rng = SeededRng::new(41);

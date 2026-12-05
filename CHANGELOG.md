@@ -10,10 +10,22 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 **Reproducibility.** `run_auto` / `method="auto"` changes counts per seed for one
 case: 21–24 qubits under gate noise, when the MPS bond cap first binds after the
 first shot. 0.6.0 then returned state-vector counts; now it returns MPS counts and
-reports `mps`, and an explicit `method="mps"` run still reproduces them. Every other
-circuit, noise model and method gives the same counts as in 0.6.0.
+reports `mps`, and an explicit `method="mps"` run still reproduces them. On the
+density matrix with gate noise and fusion on (the default), ρ changes by rounding
+(about 10⁻¹⁷ per entry), which can in rare cases move a sampled outcome; with
+`fuse=False` ρ is bitwise as in 0.6.0. Every other circuit, noise model and method
+gives the same counts as in 0.6.0.
 
 ### Changed
+
+- **Faster noisy density-matrix runs.** With fusion on, consecutive noisy one-qubit
+  gates on a qubit multiply into one superoperator pass, and a noisy `cx`, `cz`,
+  `swap` or `cp` folds its gate and the waiting one-qubit superoperators into its
+  error's 16×16 pass. On the benchmark circuits, noisy random circuits take about
+  60 % less time (about as long as noiseless ones from 10 qubits) and the noisy QFT,
+  where the 16×16 error pass dominates, 35 % less at 10 qubits and a few percent at
+  12; results change by rounding only (see Reproducibility).
+  ([#139](https://github.com/itopall/Q-Core/issues/139))
 
 - **Python stub docstrings are generated.** `bindings/python/src/lib.rs` is now the
   only source of the public docstrings: `tools/sync_stub_docs.py` writes them into
