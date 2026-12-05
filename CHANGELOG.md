@@ -7,6 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-05
+
+Milestone M10, scale for algorithms and large simulations: MPS observables wider
+than 64 qubits, estimator shot allocation by variance and largest-first grouping,
+and `method="auto"` keeping the MPS work when the bond cap binds late under gate
+noise. After it, the known follow-ups: noisy gates fold into superoperator passes on
+the density matrix, the Python stub docstrings are generated from one source, and
+two candidates were measured and recorded as not adopted. Like 0.6.0, it ships as
+prebuilt wheels and the sdist attached to the GitHub release; nothing is published to
+crates.io or PyPI.
+
 **Reproducibility.** `run_auto` / `method="auto"` changes counts per seed for one
 case: 21–24 qubits under gate noise, when the MPS bond cap first binds after the
 first shot. 0.6.0 then returned state-vector counts; now it returns MPS counts and
@@ -14,7 +25,10 @@ reports `mps`, and an explicit `method="mps"` run still reproduces them. On the
 density matrix with gate noise and fusion on (the default), ρ changes by rounding
 (about 10⁻¹⁷ per entry), which can in rare cases move a sampled outcome; with
 `fuse=False` ρ is bitwise as in 0.6.0. Every other circuit, noise model and method
-gives the same counts as in 0.6.0.
+gives the same counts as in 0.6.0, and the estimator's defaults give the same
+estimates per seed. `SimError` and `IrError` are unchanged; Rust code that builds or
+copies an `Estimate` or matches `EstimateError::TooFewShots` by its fields needs the
+new `group_shots` and `groups` fields (see Changed).
 
 ### Changed
 
@@ -25,13 +39,28 @@ gives the same counts as in 0.6.0.
   60 % less time (about as long as noiseless ones from 10 qubits) and the noisy QFT,
   where the 16×16 error pass dominates, 35 % less at 10 qubits and a few percent at
   12; results change by rounding only (see Reproducibility).
-  ([#139](https://github.com/itopall/Q-Core/issues/139))
-
+  ([#139](https://github.com/itopall/Q-Core/issues/139),
+  [#142](https://github.com/itopall/Q-Core/pull/142))
+- **`method="auto"` keeps the MPS shots when the cap binds late under gate noise.**
+  The shot that first needs more than the cap `2^(⌊n/2⌋ − 5)` reruns from its own
+  generator state at 1.5 × the cap, and so do the remaining shots; a bind at the
+  first shot or at the raised cap, or shots that cost on average more than two shots
+  at the cap (`(χ / cap)³` each), still falls back to the state vector. On Ising
+  circuits with depolarizing noise near the cap at 21–24 qubits, runs that used to
+  fall back now take 0.16–0.50× the time (`docs/benchmarks/auto-backend.md`, "Late
+  binds"). Without gate noise the rule is unchanged. Rust:
+  `qcore_sim::auto::run_capped_mps`. ([#127](https://github.com/itopall/Q-Core/issues/127),
+  [#132](https://github.com/itopall/Q-Core/pull/132))
+- **Estimator results.** The defaults (`"equal"`, `"term_order"`) give the same
+  estimates per seed as 0.6.0. Rust: `Estimate` gains `group_shots: Vec<usize>` and
+  is no longer `Copy`; `EstimateError::TooFewShots` gains a `groups` field.
+  ([#125](https://github.com/itopall/Q-Core/issues/125))
 - **Python stub docstrings are generated.** `bindings/python/src/lib.rs` is now the
   only source of the public docstrings: `tools/sync_stub_docs.py` writes them into
   `__init__.pyi`, and a test fails when the stub is stale (before, both copies were
   edited by hand and compared by a test). No runtime behaviour or result changes.
-  ([#135](https://github.com/itopall/Q-Core/issues/135))
+  ([#135](https://github.com/itopall/Q-Core/issues/135),
+  [#136](https://github.com/itopall/Q-Core/pull/136))
 
 ### Added
 
@@ -54,19 +83,39 @@ gives the same counts as in 0.6.0.
   (`docs/benchmarks/estimator-allocation.md`, `tools/estimator_allocation.py`). The
   result gains `group_shots`, the shots each group ran.
 
-### Changed
+### Documentation
 
-- The defaults (`"equal"`, `"term_order"`) give the same estimates per seed as 0.6.0.
-  Rust: `Estimate` gains `group_shots: Vec<usize>` and is no longer `Copy`;
-  `EstimateError::TooFewShots` gains a `groups` field.
-- **`method="auto"` keeps the MPS shots when the cap binds late under gate noise.**
-  The shot that first needs more than the cap `2^(⌊n/2⌋ − 5)` reruns from its own
-  generator state at 1.5 × the cap, and so do the remaining shots; a bind at the
-  first shot or at the raised cap, or shots that cost on average more than two shots
-  at the cap (`(χ / cap)³` each), still falls back to the state vector. On Ising
-  circuits with depolarizing noise near the cap at 21–24 qubits, runs that used to
-  fall back now take 0.16–0.50× the time (`docs/benchmarks/auto-backend.md`, "Late
-  binds"). Without gate noise the rule is unchanged. Rust: `qcore_sim::auto::run_capped_mps`. (#127)
+- **Measured, not adopted: late binds without gate noise.** Keeping the MPS shots of
+  a late bind under mid-circuit measurement and running the rest on the state vector
+  saves only the state-vector time of the kept shots (0.80× at 13 of 64 shots on an
+  Ising circuit, 0.98–1.00× where the outcome tree already shares the work) and would
+  make counts equal an explicit state-vector run only up to rounding at a draw; the
+  rule is unchanged (`docs/benchmarks/auto-backend.md`).
+  ([#137](https://github.com/itopall/Q-Core/issues/137),
+  [#138](https://github.com/itopall/Q-Core/pull/138))
+- **Measured, not adopted: a second QR before Jacobi in the MPS SVD.** It saves
+  0.2–0.5 sweeps per SVD and costs about one, so MPS runs were 4–14 % slower at
+  χ ≥ 4 (`docs/benchmarks/mps-jacobi.md`).
+  ([#140](https://github.com/itopall/Q-Core/issues/140),
+  [#141](https://github.com/itopall/Q-Core/pull/141))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). Among them: noisy
+two-qubit gates still cost one 16×16 pass each on the density matrix, which dominates
+the noisy QFT (1.2–1.7× a noiseless run); under mid-circuit measurement without gate
+noise, `method="auto"` still discards the MPS shots of a late bind; the estimator
+measures qubit-wise commuting groups only; stabilizer sessions refuse every op that
+is not Clifford, and their `probabilities` and `statevector` stop at 30 qubits like
+the other engines'; observables reach any width on stabilizer and MPS sessions, the
+other engines keep the 64-qubit limit; `Session.apply` maps qubits but not clbits;
+noise inserts no idle errors by itself (only on explicit `id` and `delay` ops, as
+Aer), has no Kraus channels on three or more qubits and no correlated readout
+errors; shot sharing does not cover gate-error trajectories on the state vector and
+stabilizer or MPS; the OpenQASM subset takes `pow(k) @` only for a constant integer
+k and `delay` only with a literal duration, and lowers controlled gates to phases and
+one-qubit gates; Qiskit 2.6 mis-exports an `mcphase` whose angle is a parameter
+expression.
 
 ## [0.6.0] — 2026-12-04
 
@@ -597,7 +646,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/itopall/Q-Core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/itopall/Q-Core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/itopall/Q-Core/releases/tag/v0.5.0
 [0.4.0]: https://github.com/itopall/Q-Core/releases/tag/v0.4.0
