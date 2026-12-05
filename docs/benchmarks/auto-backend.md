@@ -365,3 +365,36 @@ shot). Shots under a cap that does not bind keep the same singular values, so th
 counts and the truncation report equal an explicit uncapped `method="mps"` run with
 the same seed, and that is the reported method. Without gate noise any bind falls
 back, as before.
+
+### Keeping the shots without gate noise (#137, measured, not adopted)
+
+Without gate noise a bind at shot k still discards the k MPS shots. The MPS time
+before the bind is spent whatever happens next, so keeping those shots can only save
+the state vector's time for them: run the other shots on the state vector from the
+generator state at the bind. Both backends draw once per measurement and the shots
+before a bind are untruncated, so the kept shots are the state vector's own first k
+shots unless a draw falls within rounding of an outcome threshold (equal in all four
+late binds below).
+
+`auto_bench keep 64 N 5` times, on the same circuits as above (seed 0, 64 shots), the
+state vector for all shots from the seed (the rule), for the other shots from the
+generator state at the bind (the variant), and the rule again as a same-code control,
+in five interleaved repetitions whose first side alternates; the capped MPS time is
+the same on both sides and left out. Median [min–max]; each run held the shared
+benchmark lock (no other benchmark ran), load is the one-minute average before and
+after the row.
+
+| circuit | n | cap | binds at shot | rule (s) | variant (s) | variant / rule | control / rule | kept = state vector | load |
+|---|---|---|---|---|---|---|---|---|---|
+| ising-24 + mid-measure | 21 | 32 | 13 | 25.3 | 19.5 | 0.80 [0.68–1.80] | 0.92 [0.82–2.59] | yes | 10.5–9.3 |
+| switched-11 + mid-measure | 21 | 32 | 1 | 4.33 | 4.23 | 0.98 [0.96–1.02] | 1.00 [0.99–1.01] | yes | 9.6–7.6 |
+| switched-13 + mid-measure | 22 | 64 | 2 | 19.3 | 18.9 | 0.98 [0.96–1.05] | 1.03 [0.97–1.10] | yes | 8.0–6.5 |
+| switched-13 + mid-measure | 23 | 64 | 3 | 77.0 | 80.9 | 1.00 [0.91–1.14] | 0.99 [0.74–1.13] | yes | 12.3–11.3 |
+
+The other Ising mid-measure depths at n = 21–23 never bind or bind at the first shot.
+The variant saves about k / N of the state-vector time where it pays per shot (a
+terminal `measure_all` after a mid-circuit measurement adds one tree node per
+measurement and shot: 51 / 64 = 0.80 for ising-24) and nothing where the outcome tree
+shares the work (switched: 0.98–1.00, noise). Since its counts would equal an explicit
+state-vector run only up to rounding at a draw, the gain did not justify weakening that
+guarantee: the rule is unchanged and any bind without gate noise still falls back.

@@ -4,6 +4,7 @@
 //!     cargo run --release -p qcore-sim --example auto_bench [cutover|chi|probe]
 //!     cargo run --release -p qcore-sim --example auto_bench shots [SHOTS]
 //!     cargo run --release -p qcore-sim --example auto_bench waste [SHOTS] [N,N,...] [REPS] [WORD,...]
+//!     cargo run --release -p qcore-sim --example auto_bench keep [SHOTS] [N,N,...] [REPS]
 //!
 //! Each cell is the median of 3 runs after one warm-up, as in `mps_bench`. The state
 //! vector uses its default options (all cores); the MPS backend is sequential.
@@ -456,6 +457,142 @@ fn waste() {
     }
 }
 
+/// Mid-circuit measurement without gate noise, cap binding after the first shot: the
+/// state vector from the seed for all shots (the rule) against keeping the k MPS shots
+/// and running the other shots on the state vector from the generator state at the
+/// bind (the variant), plus the rule again as a same-code control. The capped MPS time
+/// is spent on both sides and left out. Also checks whether the kept MPS shots equal
+/// the state vector's first k shots (then the variant gives the rule's counts).
+fn keep() {
+    let args: Vec<String> = std::env::args().collect();
+    let shots: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(64);
+    let ns: Vec<usize> = match args.get(3) {
+        Some(list) => list.split(',').map(|n| n.parse().unwrap()).collect(),
+        None => vec![21, 22, 23],
+    };
+    let reps: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(5);
+    println!("| circuit | n | cap | shots | binds at shot | MPS before bind (ms) | rule: SV all shots (ms) | variant: SV rest (ms) | control: SV all shots (ms) | variant / rule | control / rule | kept shots equal SV | load |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    for n in ns {
+        let cap = 1usize << (n / 2 - 5);
+        let chi = |c: &Circuit| {
+            let mut st = MpsState::zero_with(n, MpsOptions::default()).unwrap();
+            st.run_circuit(c, &mut SeededRng::new(0)).unwrap();
+            st.report().max_bond
+        };
+        let mut near = 10;
+        while chi(&ising(n, near + 1)) <= cap {
+            near += 1;
+        }
+        let layers = 2 * (2 * cap).trailing_zeros() as usize - 1;
+        let mut cases: Vec<(String, Circuit)> = (0..4)
+            .map(|d| {
+                let steps = near + d;
+                (
+                    format!("ising-{steps}+mid-measure"),
+                    mid_measured(ising(n, steps), steps),
+                )
+            })
+            .collect();
+        cases.push((
+            format!("switched-{layers}+mid-measure"),
+            switched(n, layers),
+        ));
+        let capped = MpsBackend::default().with_options(MpsOptions {
+            max_bond: Some(cap),
+            fail_on_truncation: true,
+            ..MpsOptions::default()
+        });
+        let sv = StateVectorBackend::default();
+        for (name, c) in cases {
+            // The capped MPS run, one shot at a time, keeping the generator at the bind.
+            let mut rng = SeededRng::new(0);
+            let mut kept: Vec<Vec<bool>> = Vec::new();
+            let start = Instant::now();
+            let at_bind = loop {
+                if kept.len() == shots {
+                    break None;
+                }
+                let before = rng.clone();
+                match capped.run_shot(&c, &mut rng) {
+                    Ok(bits) => kept.push(bits),
+                    Err(SimError::TruncationRequired { .. }) => break Some(before),
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            let mps_ms = start.elapsed().as_secs_f64() * 1e3;
+            let Some(at_bind) = at_bind else {
+                println!("| {name} | {n} | {cap} | {shots} | never | {mps_ms:.0} | | | | | | | |");
+                continue;
+            };
+            let k = kept.len();
+            if k == 0 {
+                println!("| {name} | {n} | {cap} | {shots} | 0 | {mps_ms:.0} | | | | | | | |");
+                continue;
+            }
+            // Equality: the state vector's shots from the seed against kept + rest.
+            let mut all = Vec::new();
+            sv.run_shots(&c, shots, &mut SeededRng::new(0), &mut |b| {
+                all.push(b.to_vec())
+            })
+            .unwrap();
+            let mut hybrid = kept.clone();
+            sv.run_shots(&c, shots - k, &mut at_bind.clone(), &mut |b| {
+                hybrid.push(b.to_vec())
+            })
+            .unwrap();
+            let equal = if all == hybrid { "yes" } else { "NO" };
+            let load_start = load_average();
+            let time = |count: usize, from: &SeededRng| {
+                let start = Instant::now();
+                sv.run_shots(&c, count, &mut from.clone(), &mut |_| {})
+                    .unwrap();
+                start.elapsed().as_secs_f64() * 1e3
+            };
+            let seed = SeededRng::new(0);
+            let (mut rule, mut variant, mut control) = (vec![], vec![], vec![]);
+            let (mut vr, mut cr) = (vec![], vec![]);
+            for rep in 0..reps {
+                // Alternate which side runs first.
+                let (r, v) = if rep % 2 == 0 {
+                    let r = time(shots, &seed);
+                    (r, time(shots - k, &at_bind))
+                } else {
+                    let v = time(shots - k, &at_bind);
+                    (time(shots, &seed), v)
+                };
+                let ctl = time(shots, &seed);
+                vr.push(v / r);
+                cr.push(ctl / r);
+                rule.push(r);
+                variant.push(v);
+                control.push(ctl);
+            }
+            let load_end = load_average();
+            let spread = |v: &mut Vec<f64>, digits: usize| {
+                v.sort_by(f64::total_cmp);
+                format!(
+                    "{:.*} [{:.*}–{:.*}]",
+                    digits,
+                    v[v.len() / 2],
+                    digits,
+                    v[0],
+                    digits,
+                    v[v.len() - 1]
+                )
+            };
+            println!(
+                "| {name} | {n} | {cap} | {shots} | {k} | {mps_ms:.0} | {} | {} | {} | {} | {} | {equal} | {load_start}–{load_end} |",
+                spread(&mut rule, 0),
+                spread(&mut variant, 0),
+                spread(&mut control, 0),
+                spread(&mut vr, 2),
+                spread(&mut cr, 2),
+            );
+        }
+    }
+}
+
 /// The one-minute load average, from `/proc/loadavg` ("?" where it cannot be read).
 fn load_average() -> String {
     std::fs::read_to_string("/proc/loadavg")
@@ -542,6 +679,7 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("shots") => shots(),
         Some("waste") => waste(),
+        Some("keep") => keep(),
         Some("cutover") => cutover(),
         Some("chi") => chi_sweep(),
         Some("probe") => probe(),
