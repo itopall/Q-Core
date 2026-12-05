@@ -248,6 +248,17 @@ First consumer: **algorithms**, because their results are mathematically checkab
      4×4 matrix, but the dense kernel runs only for blocks with at least two
      two-qubit gates — a lone `cp` or `cx` keeps its cheap native kernel (QFT
      regressed 2× before this rule);
+   - noisy-gate folding on the density matrix (#139,
+     `docs/benchmarks/density-matrix-fold.md`): with `fuse` on, a noisy one-qubit
+     gate's superoperator (gate and error chain, one 4×4 matrix on `(q, q+n)`) waits
+     per qubit and multiplies with the next noisy one-qubit gate on that qubit; a
+     noisy two-qubit gate with a numeric 4×4 matrix (`cx`, `cz`, `swap`, two-qubit
+     `cp`/`mcp`) and a two-qubit error becomes one 16×16 pass
+     `S_err · (U ⊗ U*) · (S_a ⊗ S_b)`, taking the waiting one-qubit superoperators of
+     its qubits; anything else on a qubit applies its waiting superoperator first as
+     one 4×4 pass. This changes ρ by rounding only (≤ 10⁻¹⁶ measured) and may change
+     counts per seed from earlier versions, as decision 4 allows; with `fuse` off
+     every op keeps its own passes, bitwise as before;
    - SIMD: the arithmetic loops are compiled a second time with AVX2 and chosen at
      run time. FMA stays off, so the AVX2 build rounds exactly like the scalar one
      and results do not depend on the CPU. `unsafe` is limited to calling those
@@ -552,15 +563,14 @@ matrix within 1e-10 where the reference is Aer's own density matrix.
 
 Known follow-ups:
 
-- Density matrix: the 16×16 two-qubit error kernel runs 8 groups at a time with
-  an AVX2 build and the same per-group arithmetic (#93, ρ bitwise unchanged);
-  on the built backend noisy runs cost 1.2–3.0× a noiseless one on all cores
-  (1.7–3.3× before), and a Pauli error pass about one 4×4 pass
-  (`docs/benchmarks/density-matrix-noise.md`). Product two-qubit channels as two
-  4×4 passes were measured as a loss and dropped. What remains of the noisy cost
-  is fusion stopping at every error; folding a noisy two-qubit gate into its
-  error's 16×16 pass, or fusing noisy one-qubit gates as superoperators, would
-  change ρ by rounding (and possibly counts per seed) and needs a decision.
+- Density matrix: with fusion on, noisy gates fold into superoperator passes (#139,
+  decision 6, `docs/benchmarks/density-matrix-fold.md`), after the batched 16×16
+  error kernel (#93, `docs/benchmarks/density-matrix-noise.md`). Noisy runs now cost
+  1.0–1.7× a noiseless one on all cores (1.2–3.0× before), random-d20 about 1.0× from
+  10 qubits. What remains is the 16×16 pass of every noisy two-qubit gate, which
+  dominates the noisy QFT (1.2–1.7×; folding gains only a few percent there at 12
+  qubits). Product two-qubit channels as two 4×4 passes were measured as a loss and
+  dropped (#93).
 
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families. Under gate noise a cap that first binds after the first shot

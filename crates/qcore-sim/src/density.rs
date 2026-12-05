@@ -15,12 +15,17 @@
 //! - A gate error with Kraus operators `K` is the superoperator `Σ K ⊗ K*`: on one
 //!   qubit it is folded into the gate's pass, on two qubits it is a 16×16 pass on
 //!   `(a, b, a+n, b+n)`. Gate errors draw nothing from the generator.
+//! - With fusion on, noisy gates fold (#139, `docs/benchmarks/density-matrix-fold.md`):
+//!   a noisy one-qubit gate's superoperator waits on its qubit and multiplies with the
+//!   next one there, and a noisy two-qubit gate with a numeric 4×4 matrix becomes one
+//!   16×16 pass `S_err · (U ⊗ U*) · (S_a ⊗ S_b)` that takes the waiting superoperators
+//!   of its qubits. Anything else on a qubit applies its waiting superoperator first.
 //! - Reset is the channel `{|0⟩⟨0|, |0⟩⟨1|}` (no draw), as in Aer.
 //! - A measurement draws its outcome from the diagonal and projects ρ onto it.
 
 use crate::blocking::Kernel;
 use crate::branch::{self, Point};
-use crate::fusion::mul4;
+use crate::fusion::{mul4, two_qubit_matrix};
 use crate::gates::Mat2;
 use crate::kernels::{Mat16, Mat4};
 use crate::noise::{self, KrausOps, NoiseModel, PauliChannel};
@@ -168,11 +173,7 @@ impl DensityMatrix {
         match error {
             // A one-qubit gate and its errors become one pass.
             Some(KrausOps::One(chain, q)) if op.qubits() == [q] => {
-                let u = kernel
-                    .as_ref()
-                    .and_then(one_qubit_matrix)
-                    .unwrap_or([[ONE, ZERO], [ZERO, ONE]]);
-                let m = mul4(&chain_superop1(&chain), &superop1(&[u]));
+                let m = noisy_superop1(kernel.as_ref(), &chain);
                 self.rho.emit(Kernel::Mat4 {
                     q0: q,
                     q1: q + n,
@@ -189,6 +190,42 @@ impl DensityMatrix {
             }
         }
         Ok(())
+    }
+
+    /// A one-qubit superoperator on `q` as one pass on `(q, q+n)`.
+    fn apply_superop1(&mut self, q: Qubit, m: Mat4) {
+        let n = self.num_qubits;
+        self.rho.emit(Kernel::Mat4 {
+            q0: q,
+            q1: q + n,
+            m,
+        });
+    }
+
+    /// A noisy two-qubit gate as one 16×16 pass on `(q0, q1, q0+n, q1+n)`:
+    /// `S_err · (U ⊗ U*) · (S_0 ⊗ S_1)`, with `u` in Qiskit's order on `(q0, q1)` and
+    /// `pre` the one-qubit superoperators waiting on `q0` and `q1` (if any). A monomial
+    /// `u` (every gate [`two_qubit_matrix`] knows) keeps the error's sparsity.
+    fn apply_folded(
+        &mut self,
+        chain: &[Vec<Mat4>],
+        u: &Mat4,
+        qs: [Qubit; 2],
+        pre: [Option<Mat4>; 2],
+    ) {
+        let n = self.num_qubits;
+        let mut m = mul16(&chain_superop2(chain), &superop2(&[*u]));
+        if pre.iter().any(Option::is_some) {
+            let id = superop1(&[[[ONE, ZERO], [ZERO, ONE]]]);
+            m = mul16(
+                &m,
+                &kron_superop1(&pre[0].unwrap_or(id), &pre[1].unwrap_or(id)),
+            );
+        }
+        self.rho.emit(Kernel::Mat16 {
+            qs: [qs[0], qs[1], qs[0] + n, qs[1] + n],
+            m: Box::new(m),
+        });
     }
 
     /// Applies an error chain as one superoperator pass (a Pauli channel on three or
@@ -485,6 +522,41 @@ fn one_qubit_matrix(k: &Kernel) -> Option<Mat2> {
     }
 }
 
+/// A one-qubit gate (`None`: the identity, as on `delay`) and its error chain as one
+/// superoperator: `S_err · (U ⊗ U*)`.
+fn noisy_superop1(kernel: Option<&Kernel>, chain: &[Vec<Mat2>]) -> Mat4 {
+    let u = kernel
+        .and_then(one_qubit_matrix)
+        .unwrap_or([[ONE, ZERO], [ZERO, ONE]]);
+    mul4(&chain_superop1(chain), &superop1(&[u]))
+}
+
+/// The 4×4 matrix of a numeric two-qubit op in Qiskit's order on `op.qubits()`
+/// (`x_0 + 2·x_1`, as the Kraus operators), or `None` for other ops.
+fn gate_matrix2(op: &Op) -> Option<Mat4> {
+    let [q0, q1] = op.qubits()[..] else {
+        return None;
+    };
+    let m = two_qubit_matrix(op, q0.min(q1), q0.max(q1))?;
+    if q0 < q1 {
+        return Some(m);
+    }
+    // `two_qubit_matrix` puts the lower qubit first: swap the two index bits.
+    let swap = |i: usize| (i & 1) << 1 | i >> 1;
+    Some(std::array::from_fn(|r| {
+        std::array::from_fn(|c| m[swap(r)][swap(c)])
+    }))
+}
+
+/// Superoperators `a` on `q0` and `b` on `q1` (each in the basis of [`superop1`]) as
+/// one 16×16 matrix in the basis of [`superop2`]: bit 0 of the index is `q0`'s column,
+/// bit 1 `q1`'s column, bit 2 `q0`'s row, bit 3 `q1`'s row.
+fn kron_superop1(a: &Mat4, b: &Mat4) -> Mat16 {
+    let on0 = |i: usize| (i & 1) | (i >> 2 & 1) << 1;
+    let on1 = |i: usize| (i >> 1 & 1) | (i >> 3 & 1) << 1;
+    std::array::from_fn(|r| std::array::from_fn(|c| a[on0(r)][on0(c)] * b[on1(r)][on1(c)]))
+}
+
 /// `Σ K ⊗ K*` on `(q, q+n)`, basis `k = bit(column) + 2·bit(row)`.
 fn superop1(kraus: &[Mat2]) -> Mat4 {
     let mut s = [[ZERO; 4]; 4];
@@ -599,6 +671,8 @@ struct Cursor<'c> {
     noise: Option<&'c NoiseModel>,
     next: usize,
     fuser: Option<Fuser>,
+    /// One-qubit superoperators of noisy gates waiting per qubit (fusion on only).
+    waiting: Vec<Option<Mat4>>,
     /// `(qubit, clbit, p0, p1)` of the measurement stopped at.
     pending: Option<(Qubit, usize, f64, f64)>,
     worked: bool,
@@ -614,6 +688,7 @@ impl<'c> Cursor<'c> {
             fuser: options
                 .fuse
                 .then(|| Fuser::new(dm.num_qubits, options.fuse_two_qubit)),
+            waiting: vec![None; dm.num_qubits],
             pending: None,
             worked: false,
         }
@@ -632,7 +707,41 @@ impl<'c> Cursor<'c> {
                 // The identity: no flush, no pass, so the run is bitwise as without it.
                 continue;
             }
-            let plain = error.is_none() && !matches!(op, Op::Measure { .. } | Op::Reset { .. });
+            let gate = !matches!(op, Op::Measure { .. } | Op::Reset { .. });
+            if let (Some(f), true) = (self.fuser.as_mut(), gate) {
+                match &error {
+                    // A noisy one-qubit gate waits, multiplied into what waits there.
+                    Some(KrausOps::One(chain, q)) if op.qubits() == [*q] => {
+                        f.flush_qubit(&mut Passes(dm), *q);
+                        let s = noisy_superop1(Kernel::from_op(op)?.as_ref(), chain);
+                        let w = &mut self.waiting[*q];
+                        *w = Some(match w {
+                            Some(prev) => mul4(&s, prev),
+                            None => s,
+                        });
+                        self.worked = true;
+                        continue;
+                    }
+                    // A noisy two-qubit gate folds into its error's 16×16 pass.
+                    Some(KrausOps::Two(chain, q0, q1)) => {
+                        if let Some(u) = gate_matrix2(op) {
+                            f.flush_qubit(&mut Passes(dm), *q0);
+                            f.flush_qubit(&mut Passes(dm), *q1);
+                            let pre = [self.waiting[*q0].take(), self.waiting[*q1].take()];
+                            dm.apply_folded(chain, &u, [*q0, *q1], pre);
+                            self.worked = true;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for q in op.qubits() {
+                if let Some(w) = self.waiting[q].take() {
+                    dm.apply_superop1(q, w);
+                }
+            }
+            let plain = error.is_none() && gate;
             if let Some(f) = self.fuser.as_mut() {
                 if plain && f.absorb(&mut Passes(dm), op)? {
                     self.worked = true;
@@ -664,6 +773,11 @@ impl<'c> Cursor<'c> {
                     self.worked = true;
                     dm.apply_noisy(op, error)?;
                 }
+            }
+        }
+        for q in 0..self.waiting.len() {
+            if let Some(w) = self.waiting[q].take() {
+                dm.apply_superop1(q, w);
             }
         }
         if let Some(f) = self.fuser.as_mut() {

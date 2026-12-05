@@ -4,7 +4,8 @@
 //!
 //!     cargo run --release -p qcore-sim --example dm_bench [n ...]
 //!
-//! `QCORE_DM_SIMD=0` turns the AVX2 build off; `RAYON_NUM_THREADS` sets the threads.
+//! `QCORE_DM_SIMD=0` turns the AVX2 build off, `QCORE_DM_FUSE=0` gate fusion (and
+//! with it the folding of noisy gates); `RAYON_NUM_THREADS` sets the threads.
 //! Each cell is the median of 3 runs after one warm-up, in milliseconds, from
 //! |0⟩⟨0| (the allocation is included). Noise models:
 //!
@@ -139,6 +140,7 @@ fn main() {
     };
     let options = SimOptions {
         simd: std::env::var("QCORE_DM_SIMD").map_or(true, |v| v != "0"),
+        fuse: std::env::var("QCORE_DM_FUSE").map_or(true, |v| v != "0"),
         ..SimOptions::default()
     };
     let models = models();
