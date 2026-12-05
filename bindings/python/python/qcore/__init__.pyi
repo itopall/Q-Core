@@ -1,9 +1,9 @@
 """Type stubs for the `qcore` extension module (built from `src/lib.rs`).
 
 Keep in step with `src/lib.rs`: `tests/test_qcore.py` checks that every public name,
-method and parameter here exists at runtime and the other way round, and that every
-public docstring here equals the runtime `__doc__` (whitespace aside). Edit a docstring in
-both places.
+method and parameter here exists at runtime and the other way round. Public docstrings
+are generated from the runtime `__doc__`, so edit them only in `src/lib.rs` and run
+`tools/sync_stub_docs.py` (a test fails when they are stale).
 """
 
 from typing import Literal, Optional, Sequence, Union, final

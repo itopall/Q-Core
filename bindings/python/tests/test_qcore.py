@@ -5,6 +5,7 @@ Run from the repository root after `maturin develop` (see README.md):
 """
 
 import ast
+import importlib.util
 import inspect
 import math
 import unittest
@@ -21,6 +22,7 @@ from qiskit_aer import AerSimulator
 RING4 = [(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0), (3, 0, 1.0)]
 TOLERANCE = 1e-10
 STUB = Path(__file__).resolve().parents[1] / "python" / "qcore" / "__init__.pyi"
+SYNC_STUB_DOCS = Path(__file__).resolve().parents[3] / "tools" / "sync_stub_docs.py"
 
 
 def zz_label(n, i, j):
@@ -1332,6 +1334,29 @@ class DocstringTests(unittest.TestCase):
         for name, stub_doc, runtime_doc in self.pairs:
             with self.subTest(name):
                 self.assertEqual(normalise_doc(runtime_doc), normalise_doc(stub_doc))
+
+
+class StubDocstringSyncTests(unittest.TestCase):
+    """The stub's public docstrings are exactly what `tools/sync_stub_docs.py` writes from the runtime."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("sync_stub_docs", SYNC_STUB_DOCS)
+        cls.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.tool)
+
+    def test_stub_is_not_stale(self):
+        current = STUB.read_text(encoding="utf-8")
+        self.assertEqual(self.tool.render(current, qcore), current,
+                         "stale stub docstrings: run tools/sync_stub_docs.py")
+
+    def test_edited_stub_docstring_is_detected_and_repaired(self):
+        current = STUB.read_text(encoding="utf-8")
+        needle = "A circuit parameter"
+        self.assertIn(needle, current)
+        stale = current.replace(needle, "A circuit parameters", 1)
+        self.assertNotEqual(self.tool.render(stale, qcore), stale)
+        self.assertEqual(self.tool.render(stale, qcore), current)
 
 
 class QaoaTests(unittest.TestCase):

@@ -592,8 +592,7 @@ groups measured and declined, decision 8, #125) and keeps the equal split per gr
 as its default; the Python
 module returns NumPy arrays for amplitudes, probabilities and samples and ships
 type stubs (`bindings/python/python/qcore/__init__.pyi`, checked against the runtime API by name,
-signature and docstring, #106); the docstrings still live in two places (`src/lib.rs`
-and the stub), kept equal by that test rather than generated from one source; the QASM
+signature and docstring, #106; the docstrings are generated from `src/lib.rs`, #135); the QASM
 subset takes only affine parameter expressions (#73), `pow(k) @` only for a
 constant integer k and `delay` only with a literal duration (no `duration` or
 `stretch` values, #98), and lowers controlled gates to phases and

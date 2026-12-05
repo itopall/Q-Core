@@ -101,7 +101,10 @@ cd ../..
 Amplitudes, probabilities and sampled indices are one-dimensional NumPy arrays
 (`complex128`, `float64`, `int64`); the module depends on `numpy`. Type stubs
 (`bindings/python/python/qcore/__init__.pyi`) ship with the wheel together with a
-`py.typed` marker, so editors and `mypy` see every signature.
+`py.typed` marker, so editors and `mypy` see every signature. The stub's docstrings
+are generated from the module (`bindings/python/src/lib.rs` is their only source): after
+editing a docstring there, rebuild with `maturin develop` and run
+`.venv-fixtures/bin/python -I tools/sync_stub_docs.py` (a test fails when the stub is stale).
 
 ## Releasing
 
