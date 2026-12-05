@@ -565,8 +565,12 @@ Known follow-ups:
 - Automatic backend choice (#69) uses thresholds measured on one CPU and the
   benchmark families. Under gate noise a cap that first binds after the first shot
   now keeps the MPS shots and grows by half (#127); under mid-circuit measurement without
-  gate noise a late bind still discards them, at most the MPS time of the shots before
-  it (4–7 % of the run on the benchmark circuits).
+  gate noise a late bind still discards them. Keeping them and running the other shots
+  on the state vector was measured and not adopted (#137, last section of
+  `docs/benchmarks/auto-backend.md`): it saves only the state-vector time of the kept
+  shots (0.80× at 13 of 64 shots where the state vector pays per shot, 0.98–1.00× where
+  its outcome tree shares the work), and its counts would equal an explicit state-vector
+  run only up to rounding at a draw.
 - After #71 (`docs/benchmarks/mps-jacobi.md`) no single SVD stage dominates. Next
   candidates: fewer Jacobi sweeps (a second QR before Jacobi), and the operator path
   for non-diagonal distant gates (`cx` has operator Schmidt rank 2), which the
