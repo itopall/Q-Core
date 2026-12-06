@@ -16,7 +16,7 @@
 
 use num_complex::Complex64;
 use qcore_ir::Observable;
-use qcore_qasm::parse;
+use qcore_qasm::{parse, to_qasm3};
 use qcore_rt::run_on;
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, NoiseModel,
@@ -118,6 +118,8 @@ fn every_qiskit_export_parses() {
         assert_eq!(c.num_qubits() as u64, case["num_qubits"].as_u64().unwrap());
         assert_eq!(c.num_clbits() as u64, case["num_clbits"].as_u64().unwrap());
         assert!(c.has_conditions(), "{name}");
+        // Q-Core's own export of the parsed circuit reads back the same.
+        assert_eq!(parse(&to_qasm3(&c).unwrap()).unwrap(), c, "{name}");
     }
 }
 

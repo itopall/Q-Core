@@ -121,6 +121,20 @@ class Circuit:
         """Waits `duration` in `unit` (`"dt"`, `"ns"`, `"us"`, `"ms"` or `"s"`; an integer for
         `"dt"`) on qubit `q`, as Qiskit's `delay`: the identity unless a noise model
         attaches errors to `"delay"` or relaxation over its duration."""
+    def if_else(
+        self,
+        condition: Union[tuple[int, Union[bool, int]], tuple[Sequence[int], int]],
+        then_body: Circuit,
+        else_body: Optional[Circuit] = None,
+    ) -> None:
+        """Runs `then_body` when `condition` holds on the classical bits at this point, else
+        `else_body` (if given). `condition` is `(clbit, value)` with `value` a bool (or 0
+        or 1), or `(clbits, value)` with an int whose bit `k` is compared with
+        `clbits[k]`, as Qiskit's `if_test`. The bodies are circuits with this circuit's
+        qubit and clbit counts; their `Param`s share this circuit's indices, and they may
+        measure and hold further blocks. A clbit never measured reads 0. In a circuit
+        with blocks, readout errors act when each bit is measured, so a condition reads
+        the bit as read."""
     def bind(self, values: list[float]) -> Circuit:
         """A new circuit with every `Param(i)` replaced by `values[i]`."""
     def to_qasm3(self) -> str:
@@ -328,6 +342,19 @@ def density_matrix(
     `(2**n, 2**n)` `complex128` array: `rho[r, c]` with qubit 0 = bit 0 of `r` and
     `c`. With `noise`, every gate error is applied exactly as a channel (no
     trajectories); readout errors do not change ρ. At most 14 qubits (4 GiB)."""
+
+def outcome_average(
+    circuit: Circuit,
+    noise: Optional[NoiseModel] = None,
+    max_branches: Optional[int] = None,
+) -> tuple[NDArray[np.complex128], dict[str, float]]:
+    """The exact output of a bound circuit with measurements, `if_else` blocks and optional
+    `noise`, without sampling: `(rho, probabilities)`, where `rho` is the density matrix
+    averaged over every outcome (`(2**n, 2**n)` `complex128`, as `density_matrix`) and
+    `probabilities` maps each final classical register (a bitstring, highest clbit
+    first, as `run`'s counts) to its probability. Gate errors act as channels and
+    readout errors as branches. Walks every outcome path: at most 14 qubits and
+    `max_branches` paths (default 65 536), else `ValueError`."""
 
 def run(
     circuit: Circuit,

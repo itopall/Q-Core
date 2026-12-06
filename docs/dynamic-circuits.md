@@ -1,6 +1,6 @@
 # Classical feed-forward (M11): design record
 
-**Status:** approved by the owner (#145, PR #148) with the proposed answer to each
+**Status:** implemented in #151 (PR #154), #152 (PR #155) and #153. Approved by the owner (#145, PR #148) with the proposed answer to each
 open point (recorded at the end). The two Aer and Qiskit behaviours it rests on
 (D3, D6) were confirmed on the pinned versions (qiskit 2.6.2, qiskit-aer 0.17.2) by
 the M11 fixture work (#149, PR #150, `fixtures/aer/m11_feed_forward.json`).

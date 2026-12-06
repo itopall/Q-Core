@@ -7,6 +7,52 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M11, classical feed-forward (dynamic circuits), designed in
+[docs/dynamic-circuits.md](docs/dynamic-circuits.md)
+([#145](https://github.com/itopall/Q-Core/issues/145),
+[#148](https://github.com/itopall/Q-Core/pull/148)).
+
+**Reproducibility.** Every circuit without a conditional block gives the same counts
+per seed as in 0.7.0 on every backend (checked bitwise on 4 080 shot sets across
+backends, options and noise models, [#154](https://github.com/itopall/Q-Core/pull/154)).
+In a circuit with a conditional block, readout errors are drawn right after each
+measurement instead of at the end of the shot, so a condition reads the bit as read,
+as Aer does. `Op`, `IrError` and `SimError` are not `#[non_exhaustive]`: Rust code
+that matches them exhaustively needs arms for `Op::IfElse`, the new `IrError`
+variants (`EmptyCondition`, `ConditionTooWide`, `DuplicateClbit`,
+`ConditionValueOutOfRange`, `NestingTooDeep`) and `SimError::TooManyBranches`.
+
+### Added
+
+- **Conditional blocks.** `Op::IfElse { condition, then_ops, else_ops }` with a
+  `Condition` on one clbit or a register (bit `k` of the value is `clbits[k]`, as
+  Qiskit compares a register with an integer), `Circuit::if_else`, nested up to 16
+  levels, on the state vector, MPS, density matrix and stabilizer (Clifford bodies)
+  backends, in sessions and in `run_auto`. Shots share work in the outcome tree; a
+  conditioned run applies exactly the kernels of the straight-line circuit of its
+  path. Errors on a body that does not run do not apply
+  ([#151](https://github.com/itopall/Q-Core/issues/151),
+  [#154](https://github.com/itopall/Q-Core/pull/154)).
+- **Exact output of dynamic circuits.** `DensityMatrix::outcome_average`,
+  `qcore_rt::outcome_average` and Python `qcore.outcome_average(circuit, noise=None)`
+  walk every outcome of the measurements and readout errors and return each final
+  register's probability and the averaged density matrix, without sampling (at most
+  14 qubits and 2^16 outcome paths by default)
+  ([#152](https://github.com/itopall/Q-Core/issues/152),
+  [#155](https://github.com/itopall/Q-Core/pull/155)).
+- **OpenQASM `if` / `else`.** `parse` / `from_qasm3` read `if (…) … else …` with
+  conditions `c[i]`, `!c[i]`, `c[i] == 1`, `reg == k` and `&&` of terms, as
+  `qiskit.qasm3.dumps` writes them ([#152](https://github.com/itopall/Q-Core/issues/152)); `to_qasm3`
+  writes blocks back ([#153](https://github.com/itopall/Q-Core/issues/153)).
+- **Python `Circuit.if_else(condition, then_body, else_body=None)`**, with
+  `condition` `(clbit, value)` or `([clbits], value)` and bodies as circuits
+  ([#153](https://github.com/itopall/Q-Core/issues/153)).
+- **Aer fixtures for M11** (`fixtures/aer/m11_feed_forward.json`): teleportation, a
+  repeat-until-success round and a bit-flip code with syndrome correction, noiseless
+  and noisy; Q-Core matches them within 1e-10 exactly and within 5σ on shots
+  ([#149](https://github.com/itopall/Q-Core/issues/149),
+  [#150](https://github.com/itopall/Q-Core/pull/150)).
+
 ## [0.7.0] — 2026-12-05
 
 Milestone M10, scale for algorithms and large simulations: MPS observables wider
