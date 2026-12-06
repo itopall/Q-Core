@@ -2,6 +2,7 @@
 
 use crate::blocking::{self, Kernel};
 use crate::branch::{self, Point};
+use crate::frames::Frames;
 use crate::fusion::{expand, mul4, two_qubit_matrix};
 use crate::gates::{self, Mat2};
 use crate::kernels::{self, Mat4};
@@ -334,7 +335,7 @@ impl StateVector {
         }
         let mut sv = Self::zero_with(circuit.num_qubits(), options)?;
         // No measurement or reset can occur, so the generator is never drawn from.
-        sv.run_ops(circuit, &mut SeededRng::new(0), &mut [])?;
+        sv.run_ops(circuit, &mut SeededRng::new(0), &mut [], None)?;
         Ok(sv)
     }
 
@@ -590,7 +591,7 @@ impl StateVector {
             });
         }
         let mut clbits = vec![false; circuit.num_clbits()];
-        self.run_ops(circuit, rng, &mut clbits)?;
+        self.run_ops(circuit, rng, &mut clbits, None)?;
         Ok(clbits)
     }
 
@@ -618,6 +619,8 @@ impl StateVector {
     }
 
     /// Runs every op of a bound `circuit` on this state, writing measurements into `clbits`.
+    /// With `readout`, each measurement's readout error is drawn right after its outcome
+    /// (circuits with conditional blocks, see [`Cursor::new`]).
     ///
     /// With fusion on, single-qubit gates (and, with `fuse_two_qubit`, two-qubit blocks)
     /// wait until another op touches their qubits or the circuit ends. Pending work on
@@ -627,11 +630,12 @@ impl StateVector {
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
+        readout: Option<&NoiseModel>,
     ) -> Result<(), SimError> {
         check_bound(circuit)?;
-        let mut cursor = Cursor::new(circuit, self);
+        let mut cursor = Cursor::new(circuit, self, readout);
         loop {
-            let outcome = match cursor.advance(self)? {
+            let outcome = match cursor.advance(self, clbits)? {
                 Point::End => return Ok(()),
                 Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
                 Point::Fixed(bit) => bit,
@@ -655,6 +659,10 @@ enum Pending {
         p0: f64,
         p1: f64,
     },
+    /// The readout error of the measurement just resolved: outcome `true` flips `clbit`.
+    Flip {
+        clbit: usize,
+    },
 }
 
 /// A position in a circuit's ops plus the fused work pending there: runs the ops on a
@@ -663,35 +671,53 @@ enum Pending {
 /// at every stop, so both apply the same kernels in the same order.
 #[derive(Clone)]
 pub(crate) struct Cursor<'c> {
-    ops: &'c [Op],
-    next: usize,
+    frames: Frames<'c>,
     fuser: Option<Fuser>,
     pending: Option<Pending>,
+    /// Readout errors drawn at each measurement, and the flip still to draw.
+    readout: Option<&'c NoiseModel>,
+    flip: Option<(usize, f64)>,
     worked: bool,
 }
 
 impl<'c> Cursor<'c> {
-    /// A cursor at the start of `circuit` (bound, on `sv`'s register).
-    pub(crate) fn new(circuit: &'c Circuit, sv: &StateVector) -> Self {
+    /// A cursor at the start of `circuit` (bound, on `sv`'s register). With `readout`,
+    /// each measurement's readout error is drawn as its own point right after the
+    /// outcome, and the register holds the misread bit (D3 of
+    /// `docs/dynamic-circuits.md`: only for circuits with conditional blocks).
+    pub(crate) fn new(
+        circuit: &'c Circuit,
+        sv: &StateVector,
+        readout: Option<&'c NoiseModel>,
+    ) -> Self {
         Cursor {
-            ops: circuit.ops(),
-            next: 0,
+            frames: Frames::new(circuit.ops()),
             fuser: sv
                 .options
                 .fuse
                 .then(|| Fuser::new(sv.num_qubits, sv.options.fuse_two_qubit)),
             pending: None,
+            readout,
+            flip: None,
             worked: false,
         }
     }
 
     /// Runs ops on `sv` up to the next measurement or reset, whose outcome
-    /// probabilities it returns, or to the end (flushing all pending work).
-    pub(crate) fn advance(&mut self, sv: &mut StateVector) -> Result<Point, SimError> {
+    /// probabilities it returns, or to the end (flushing all pending work). Conditions
+    /// read `register` when their block is reached.
+    pub(crate) fn advance(
+        &mut self,
+        sv: &mut StateVector,
+        register: &[bool],
+    ) -> Result<Point, SimError> {
         debug_assert!(self.pending.is_none(), "resolve the last point first");
         self.worked = false;
-        while let Some(op) = self.ops.get(self.next) {
-            self.next += 1;
+        if let Some((clbit, p)) = self.flip.take() {
+            self.pending = Some(Pending::Flip { clbit });
+            return Ok(Point::Draw { p0: 1.0 - p, p1: p });
+        }
+        while let Some(op) = self.frames.next(register) {
             if matches!(op, Op::Delay { .. }) {
                 // The identity: it neither flushes fused work nor emits a kernel, so a
                 // circuit runs bitwise as without its delays.
@@ -751,6 +777,15 @@ impl<'c> Cursor<'c> {
             }) => {
                 sv.project(qubit, outcome, p0, p1);
                 clbits[clbit] = outcome;
+                self.flip = self
+                    .readout
+                    .and_then(|m| m.flip_probability(qubit, outcome))
+                    .map(|p| (clbit, p));
+            }
+            Some(Pending::Flip { clbit }) => {
+                if outcome {
+                    clbits[clbit] = !clbits[clbit];
+                }
             }
             Some(Pending::Reset { qubit, p0, p1 }) => {
                 sv.project(qubit, outcome, p0, p1);
@@ -779,11 +814,16 @@ pub(crate) struct Walker<'c> {
 }
 
 impl<'c> Walker<'c> {
-    /// |0…0⟩ at the start of `circuit` (bound, within the register limit).
-    pub(crate) fn new(circuit: &'c Circuit, options: SimOptions) -> Result<Self, SimError> {
+    /// |0…0⟩ at the start of `circuit` (bound, within the register limit); `readout`
+    /// as for [`Cursor::new`].
+    pub(crate) fn new(
+        circuit: &'c Circuit,
+        options: SimOptions,
+        readout: Option<&'c NoiseModel>,
+    ) -> Result<Self, SimError> {
         let sv = StateVector::zero_with(circuit.num_qubits(), options)?;
         Ok(Walker {
-            cursor: Cursor::new(circuit, &sv),
+            cursor: Cursor::new(circuit, &sv, readout),
             sv,
             clbits: vec![false; circuit.num_clbits()],
         })
@@ -792,7 +832,7 @@ impl<'c> Walker<'c> {
 
 impl branch::Walker for Walker<'_> {
     fn advance(&mut self) -> Result<Point, SimError> {
-        self.cursor.advance(&mut self.sv)
+        self.cursor.advance(&mut self.sv, &self.clbits)
     }
 
     fn resolve(&mut self, outcome: bool) {

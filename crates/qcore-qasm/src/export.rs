@@ -50,8 +50,8 @@ fn gate_text(gate: Gate) -> String {
 /// parameterised angle is written `coeff*pk`. Multi-controlled phases on three or more
 /// qubits are written `ctrl(n) @ p(λ)`.
 ///
-/// Every circuit Q-Core can build is exportable; the `Result` is kept so a future
-/// op without an OpenQASM form can report it.
+/// Every circuit Q-Core can build is exportable except conditional blocks
+/// ([`Op::IfElse`]), which return an error until the exporter writes `if`.
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     let mut out = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
     // Writing to a String cannot fail.
@@ -87,6 +87,11 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
             Op::Delay { qubit, duration: d } => format!("delay[{}] q[{qubit}];", duration(d)),
             Op::Barrier if circuit.num_qubits() > 0 => "barrier q;".into(),
             Op::Barrier => "barrier;".into(),
+            Op::IfElse { .. } => {
+                return Err(ExportError {
+                    message: "conditional blocks cannot be exported yet (#153)".into(),
+                })
+            }
         };
         out.push_str(&line);
         out.push('\n');

@@ -15,7 +15,7 @@ use crate::noise::{self, NoiseModel};
 use crate::rng::RandomSource;
 use crate::{statevector, Backend, Capabilities, SimError, StateVector};
 use num_complex::Complex64;
-use qcore_ir::{Circuit, Gate, Observable, Op, Qubit};
+use qcore_ir::{Circuit, Condition, Gate, Observable, Op, Qubit};
 use std::f64::consts::FRAC_PI_2;
 
 /// One primitive Clifford step.
@@ -31,6 +31,21 @@ enum Step {
     Swap(Qubit, Qubit),
     Measure(Qubit, usize),
     Reset(Qubit),
+    /// Continue with the next step when condition `cond` of the program holds on the
+    /// register, else at step `else_at` (the start of a conditional block).
+    If {
+        cond: usize,
+        else_at: usize,
+    },
+    /// Continue at step `to` (the end of a then-body).
+    Jump(usize),
+}
+
+/// A circuit compiled to steps; the conditions its [`Step::If`]s refer to.
+#[derive(Clone, Debug, Default)]
+struct Program {
+    steps: Vec<Step>,
+    conditions: Vec<Condition>,
 }
 
 /// `θ` as a number of quarter turns (0–3), if it is a multiple of π/2.
@@ -52,59 +67,95 @@ fn s_power(q: Qubit, k: u8, out: &mut Vec<Step>) {
 }
 
 /// The circuit as primitive Clifford steps, or the index of the first op that is not
-/// Clifford. The circuit must be bound.
-fn compile(circuit: &Circuit) -> Result<Vec<Step>, SimError> {
-    let mut out = Vec::with_capacity(circuit.ops().len());
+/// Clifford (for an op inside a conditional block, the block's index). Both bodies of
+/// every block are compiled, so the error does not depend on any outcome. The circuit
+/// must be bound.
+fn compile(circuit: &Circuit) -> Result<Program, SimError> {
+    let mut program = Program {
+        steps: Vec::with_capacity(circuit.ops().len()),
+        conditions: Vec::new(),
+    };
     for (index, op) in circuit.ops().iter().enumerate() {
-        let not_clifford = SimError::NotClifford { index };
-        let quarter = |angle: qcore_ir::Angle| {
-            angle
-                .value()
-                .and_then(quarter_turns)
-                .ok_or(SimError::NotClifford { index })
-        };
-        match *op {
-            Op::Gate { gate, target: q } => match gate {
-                Gate::I => {}
-                Gate::X => out.push(Step::X(q)),
-                Gate::Y => out.push(Step::Y(q)),
-                Gate::Z => out.push(Step::Z(q)),
-                Gate::H => out.push(Step::H(q)),
-                Gate::S => out.push(Step::S(q)),
-                Gate::Sdg => s_power(q, 3, &mut out),
-                Gate::T | Gate::Tdg => return Err(not_clifford),
-                Gate::Rz(a) | Gate::Phase(a) => s_power(q, quarter(a)?, &mut out),
-                Gate::Rx(a) => {
-                    // Rx(θ) = H · Rz(θ) · H.
-                    out.push(Step::H(q));
-                    s_power(q, quarter(a)?, &mut out);
-                    out.push(Step::H(q));
-                }
-                Gate::Ry(a) => {
-                    // Ry(θ) = S · Rx(θ) · S†: S† first in time.
-                    s_power(q, 3, &mut out);
-                    out.push(Step::H(q));
-                    s_power(q, quarter(a)?, &mut out);
-                    out.push(Step::H(q));
-                    out.push(Step::S(q));
-                }
-            },
-            Op::Cx { control, target } => out.push(Step::Cx(control, target)),
-            Op::Cz { a, b } => out.push(Step::Cz(a, b)),
-            Op::Swap { a, b } => out.push(Step::Swap(a, b)),
-            Op::Mcp { ref qubits, lambda } => match (&qubits[..], quarter(lambda)?) {
-                (&[q], k) => s_power(q, k, &mut out),
-                (_, 0) => {}
-                (&[a, b], 2) => out.push(Step::Cz(a, b)),
-                _ => return Err(not_clifford),
-            },
-            Op::Measure { qubit, clbit } => out.push(Step::Measure(qubit, clbit)),
-            Op::Reset { qubit } => out.push(Step::Reset(qubit)),
-            // A delay is the identity; its errors come from the noise model.
-            Op::Delay { .. } | Op::Barrier => {}
-        }
+        compile_op(op, index, &mut program)?;
     }
-    Ok(out)
+    Ok(program)
+}
+
+/// Appends the steps of `op` (top-level op `index`, or inside it) to `program`.
+fn compile_op(op: &Op, index: usize, program: &mut Program) -> Result<(), SimError> {
+    if let Op::IfElse {
+        condition,
+        then_ops,
+        else_ops,
+    } = op
+    {
+        let cond = program.conditions.len();
+        program.conditions.push(condition.clone());
+        let at_if = program.steps.len();
+        program.steps.push(Step::Jump(0));
+        for op in then_ops {
+            compile_op(op, index, program)?;
+        }
+        let at_jump = program.steps.len();
+        program.steps.push(Step::Jump(0));
+        let else_at = program.steps.len();
+        for op in else_ops {
+            compile_op(op, index, program)?;
+        }
+        program.steps[at_if] = Step::If { cond, else_at };
+        program.steps[at_jump] = Step::Jump(program.steps.len());
+        return Ok(());
+    }
+    let out = &mut program.steps;
+    let not_clifford = SimError::NotClifford { index };
+    let quarter = |angle: qcore_ir::Angle| {
+        angle
+            .value()
+            .and_then(quarter_turns)
+            .ok_or(SimError::NotClifford { index })
+    };
+    match *op {
+        Op::Gate { gate, target: q } => match gate {
+            Gate::I => {}
+            Gate::X => out.push(Step::X(q)),
+            Gate::Y => out.push(Step::Y(q)),
+            Gate::Z => out.push(Step::Z(q)),
+            Gate::H => out.push(Step::H(q)),
+            Gate::S => out.push(Step::S(q)),
+            Gate::Sdg => s_power(q, 3, out),
+            Gate::T | Gate::Tdg => return Err(not_clifford),
+            Gate::Rz(a) | Gate::Phase(a) => s_power(q, quarter(a)?, out),
+            Gate::Rx(a) => {
+                // Rx(θ) = H · Rz(θ) · H.
+                out.push(Step::H(q));
+                s_power(q, quarter(a)?, out);
+                out.push(Step::H(q));
+            }
+            Gate::Ry(a) => {
+                // Ry(θ) = S · Rx(θ) · S†: S† first in time.
+                s_power(q, 3, out);
+                out.push(Step::H(q));
+                s_power(q, quarter(a)?, out);
+                out.push(Step::H(q));
+                out.push(Step::S(q));
+            }
+        },
+        Op::Cx { control, target } => out.push(Step::Cx(control, target)),
+        Op::Cz { a, b } => out.push(Step::Cz(a, b)),
+        Op::Swap { a, b } => out.push(Step::Swap(a, b)),
+        Op::Mcp { ref qubits, lambda } => match (&qubits[..], quarter(lambda)?) {
+            (&[q], k) => s_power(q, k, out),
+            (_, 0) => {}
+            (&[a, b], 2) => out.push(Step::Cz(a, b)),
+            _ => return Err(not_clifford),
+        },
+        Op::Measure { qubit, clbit } => out.push(Step::Measure(qubit, clbit)),
+        Op::Reset { qubit } => out.push(Step::Reset(qubit)),
+        // A delay is the identity; its errors come from the noise model.
+        Op::Delay { .. } | Op::Barrier => {}
+        Op::IfElse { .. } => unreachable!("handled above"),
+    }
+    Ok(())
 }
 
 /// True when every op of `circuit` compiles to Clifford steps (bound angles only).
@@ -627,12 +678,13 @@ impl StabilizerState {
             return Err(SimError::UnsupportedNoise);
         }
         // Compile the circuit itself first, so errors name its own op indices.
-        let mut steps = compile(circuit)?;
+        let mut program = compile(circuit)?;
         if noise.has_gate_errors() {
-            steps = compile(&noise.sample_errors(circuit, rng)?)?;
+            program = compile(&noise.sample_errors(circuit, rng)?)?;
         }
         let mut clbits = vec![false; circuit.num_clbits()];
-        self.run(&steps, rng, &mut clbits);
+        let readout = circuit.has_conditions().then_some(noise);
+        self.run(&program, rng, &mut clbits, readout);
         noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
         Ok(clbits)
     }
@@ -652,16 +704,22 @@ impl StabilizerState {
             });
         }
         statevector::check_bound(circuit)?;
-        let steps = compile(circuit)?;
+        let program = compile(circuit)?;
         let mut clbits = vec![false; circuit.num_clbits()];
-        self.run(&steps, rng, &mut clbits);
+        self.run(&program, rng, &mut clbits, None);
         Ok(clbits)
     }
 
-    fn run(&mut self, steps: &[Step], rng: &mut dyn RandomSource, clbits: &mut [bool]) {
-        let mut cursor = Cursor::new(steps);
+    fn run(
+        &mut self,
+        program: &Program,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        readout: Option<&NoiseModel>,
+    ) {
+        let mut cursor = Cursor::new(program, readout);
         loop {
-            let outcome = match cursor.advance(self) {
+            let outcome = match cursor.advance(self, clbits) {
                 Point::End => return,
                 // `r · (0.5 + 0.5) < 0.5` is `r < 0.5`, the draw of `measure`.
                 Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
@@ -681,7 +739,9 @@ impl StabilizerState {
             Step::Cx(a, b) => self.cx(a, b),
             Step::Cz(a, b) => self.cz(a, b),
             Step::Swap(a, b) => self.swap(a, b),
-            Step::Measure(..) | Step::Reset(..) => unreachable!("handled by the cursor"),
+            Step::Measure(..) | Step::Reset(..) | Step::If { .. } | Step::Jump(_) => {
+                unreachable!("handled by the cursor")
+            }
         }
     }
 }
@@ -690,30 +750,54 @@ impl StabilizerState {
 /// outcome can be drawn or taken from an outcome tree.
 #[derive(Clone)]
 struct Cursor<'s> {
-    steps: &'s [Step],
+    program: &'s Program,
     next: usize,
     /// The step stopped at, and the row whose sign a random outcome sets.
     pending: Option<(Step, Option<usize>)>,
+    /// Readout errors drawn at each measurement (circuits with conditional blocks,
+    /// D3 of `docs/dynamic-circuits.md`), and the flip still to draw / being drawn.
+    readout: Option<&'s NoiseModel>,
+    flip: Option<(usize, f64)>,
+    flipping: Option<usize>,
     worked: bool,
 }
 
 impl<'s> Cursor<'s> {
-    fn new(steps: &'s [Step]) -> Self {
+    fn new(program: &'s Program, readout: Option<&'s NoiseModel>) -> Self {
         Cursor {
-            steps,
+            program,
             next: 0,
             pending: None,
+            readout,
+            flip: None,
+            flipping: None,
             worked: false,
         }
     }
 
-    fn advance(&mut self, state: &mut StabilizerState) -> Point {
+    /// Runs steps up to the next measurement or reset; conditions read `register`.
+    fn advance(&mut self, state: &mut StabilizerState, register: &[bool]) -> Point {
         debug_assert!(self.pending.is_none(), "resolve the last point first");
+        debug_assert!(self.flipping.is_none(), "resolve the last point first");
         self.worked = false;
-        while let Some(&step) = self.steps.get(self.next) {
+        if let Some((clbit, p)) = self.flip.take() {
+            self.flipping = Some(clbit);
+            return Point::Draw { p0: 1.0 - p, p1: p };
+        }
+        while let Some(&step) = self.program.steps.get(self.next) {
             self.next += 1;
             let q = match step {
                 Step::Measure(q, _) | Step::Reset(q) => q,
+                Step::If { cond, else_at } => {
+                    if !self.program.conditions[cond].holds(register) {
+                        self.next = else_at;
+                    }
+                    continue;
+                }
+                Step::Jump(to) => {
+                    self.next = to;
+                    continue;
+                }
                 _ => {
                     self.worked = true;
                     state.apply(step);
@@ -735,6 +819,12 @@ impl<'s> Cursor<'s> {
     }
 
     fn resolve(&mut self, state: &mut StabilizerState, outcome: bool, clbits: &mut [bool]) {
+        if let Some(clbit) = self.flipping.take() {
+            if outcome {
+                clbits[clbit] = !clbits[clbit];
+            }
+            return;
+        }
         let Some((step, row)) = self.pending.take() else {
             debug_assert!(false, "resolve called without a pending point");
             return;
@@ -743,7 +833,13 @@ impl<'s> Cursor<'s> {
             state.r[row] = outcome;
         }
         match step {
-            Step::Measure(_, clbit) => clbits[clbit] = outcome,
+            Step::Measure(q, clbit) => {
+                clbits[clbit] = outcome;
+                self.flip = self
+                    .readout
+                    .and_then(|m| m.flip_probability(q, outcome))
+                    .map(|p| (clbit, p));
+            }
             Step::Reset(q) if outcome => state.pauli(q, true, false),
             _ => {}
         }
@@ -761,7 +857,7 @@ struct Walker<'s> {
 
 impl branch::Walker for Walker<'_> {
     fn advance(&mut self) -> Result<Point, SimError> {
-        Ok(self.cursor.advance(&mut self.state))
+        Ok(self.cursor.advance(&mut self.state, &self.clbits))
     }
 
     fn resolve(&mut self, outcome: bool) {
@@ -900,12 +996,13 @@ impl StabilizerBackend {
             return Ok(());
         }
         self.check(circuit)?;
-        let steps = compile(circuit)?;
+        let program = compile(circuit)?;
         let measured = noise::measured_clbits(circuit);
+        let readout = self.noise.as_ref().filter(|_| circuit.has_conditions());
         let fresh = || {
             Ok(Walker {
                 state: StabilizerState::zero(circuit.num_qubits()),
-                cursor: Cursor::new(&steps),
+                cursor: Cursor::new(&program, readout),
                 clbits: vec![false; circuit.num_clbits()],
             })
         };
@@ -979,12 +1076,17 @@ impl Backend for StabilizerBackend {
             return Ok(());
         }
         self.check(circuit)?;
-        let steps: Vec<Step> = compile(circuit)?
-            .into_iter()
-            .filter(|s| !matches!(s, Step::Measure(..)))
-            .collect();
+        // Terminal measurements: no conditional block, so the program is straight-line.
+        let gates = Program {
+            steps: compile(circuit)?
+                .steps
+                .into_iter()
+                .filter(|s| !matches!(s, Step::Measure(..)))
+                .collect(),
+            conditions: Vec::new(),
+        };
         let mut prepared = StabilizerState::zero(circuit.num_qubits());
-        prepared.run(&steps, rng, &mut []);
+        prepared.run(&gates, rng, &mut [], None);
         let plan = prepared.measure_plan(&measurements);
         let measured = noise::measured_clbits(circuit);
         let mut clbits = vec![false; circuit.num_clbits()];
@@ -1095,14 +1197,18 @@ mod tests {
             .run_shots(&c, 60, &mut rng, &mut |b| fast.push(b.to_vec()))
             .unwrap();
         // Reference: prepare once, then measure a fresh copy for every shot.
-        let gates: Vec<Step> = compile(&c)
-            .unwrap()
-            .into_iter()
-            .filter(|s| !matches!(s, Step::Measure(..)))
-            .collect();
+        let gates = Program {
+            steps: compile(&c)
+                .unwrap()
+                .steps
+                .into_iter()
+                .filter(|s| !matches!(s, Step::Measure(..)))
+                .collect(),
+            conditions: Vec::new(),
+        };
         let mut want_rng = SeededRng::new(77);
         let mut prepared = StabilizerState::zero(n);
-        prepared.run(&gates, &mut want_rng, &mut []);
+        prepared.run(&gates, &mut want_rng, &mut [], None);
         let measurements = crate::terminal_measurements(&c).unwrap();
         let measured = noise::measured_clbits(&c);
         let mut clbits = vec![false; n + 1];

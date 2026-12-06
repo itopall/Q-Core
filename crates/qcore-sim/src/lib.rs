@@ -4,6 +4,7 @@ pub mod auto;
 mod blocking;
 mod branch;
 pub mod density;
+mod frames;
 mod fusion;
 pub mod gates;
 mod kernels;
@@ -42,7 +43,8 @@ pub enum SimError {
         requested: usize,
         max: usize,
     },
-    /// A state-vector snapshot was requested for a circuit with measure/reset.
+    /// A state-vector snapshot was requested for a circuit with measure, reset or a
+    /// conditional block.
     NonUnitaryCircuit,
     /// The circuit still has parameters; call `Circuit::bind` first.
     UnboundParameters {
@@ -111,7 +113,7 @@ impl fmt::Display for SimError {
             SimError::NonUnitaryCircuit => {
                 write!(
                     f,
-                    "circuit contains measure or reset; no single final state exists"
+                    "circuit contains measure, reset or a conditional block; no single final state exists"
                 )
             }
             SimError::UnboundParameters { count } => {
@@ -200,7 +202,7 @@ pub trait Backend {
 }
 
 /// The `(qubit, clbit)` pairs of `circuit`'s measurements, in order, if they are all
-/// terminal: no reset, and no op touches a qubit after it was measured (measuring it
+/// terminal: no reset, no conditional block, and no op touches a qubit after it was measured (measuring it
 /// again is fine — the outcome repeats; a delay is the identity). `None` otherwise.
 /// Only for runs without gate errors, where a delay carries no error.
 fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
@@ -212,7 +214,7 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
                 measured[qubit] = true;
                 out.push((qubit, clbit));
             }
-            Op::Reset { .. } => return None,
+            Op::Reset { .. } | Op::IfElse { .. } => return None,
             Op::Delay { .. } => {}
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {
@@ -282,7 +284,8 @@ impl StateVectorBackend {
         }
         statevector::check_bound(circuit)?;
         let measured = noise::measured_clbits(circuit);
-        let fresh = || statevector::Walker::new(circuit, self.options);
+        let readout = self.noise.as_ref().filter(|_| circuit.has_conditions());
+        let fresh = || statevector::Walker::new(circuit, self.options, readout);
         let mut finish = |clbits: &mut [bool], rng: &mut dyn RandomSource| {
             if let Some(noise) = &self.noise {
                 noise.misread(clbits, &measured, rng);
@@ -328,7 +331,7 @@ impl Backend for StateVectorBackend {
         let mut clbits = vec![false; circuit.num_clbits()];
         match &self.noise {
             Some(noise) => noise.run(&mut sv, circuit, rng, &mut clbits)?,
-            None => sv.run_ops(circuit, rng, &mut clbits)?,
+            None => sv.run_ops(circuit, rng, &mut clbits, None)?,
         }
         Ok(clbits)
     }

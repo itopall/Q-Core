@@ -212,8 +212,9 @@ impl Session {
     /// Applies a bound circuit on the session's qubits and returns its classical
     /// register (all `false` when it measures nothing).
     ///
-    /// A purely unitary circuit is queued; a circuit with measure or reset runs at
-    /// once, after the queue. On error nothing is applied or queued; a stabilizer
+    /// A purely unitary circuit is queued; a circuit with measure, reset or a
+    /// conditional block runs at once, after the queue. Conditions read this circuit's
+    /// own register, which starts at zero on every call. On error nothing is applied or queued; a stabilizer
     /// session returns [`SimError::NotClifford`] for a circuit with an op that is not
     /// Clifford. [`Session::apply_on`] applies a narrower circuit to chosen qubits.
     pub fn apply(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
@@ -598,6 +599,15 @@ fn map_op(op: &Op, qubits: &[usize]) -> Op {
             duration,
         },
         Op::Barrier => Op::Barrier,
+        Op::IfElse {
+            ref condition,
+            ref then_ops,
+            ref else_ops,
+        } => Op::IfElse {
+            condition: condition.clone(),
+            then_ops: then_ops.iter().map(|op| map_op(op, qubits)).collect(),
+            else_ops: else_ops.iter().map(|op| map_op(op, qubits)).collect(),
+        },
     }
 }
 

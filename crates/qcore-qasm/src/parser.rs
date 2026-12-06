@@ -320,7 +320,11 @@ fn controlled(op: Op, c: &[usize]) -> Option<Vec<Op>> {
             }],
         ),
         Op::Mcp { qubits, lambda } => vec![mcp_op(&with(&qubits), lambda)],
-        Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => return None,
+        Op::Measure { .. }
+        | Op::Reset { .. }
+        | Op::Delay { .. }
+        | Op::Barrier
+        | Op::IfElse { .. } => return None,
     })
 }
 
