@@ -1,8 +1,9 @@
 # Classical feed-forward (M11): design record
 
-**Status:** proposed (#145), waiting for the owner's approval. Two points depend on
-probes the M11 fixture work runs on the pinned Qiskit and Aer versions and are
-marked *to confirm*; the open points at the end need the owner's answer.
+**Status:** approved by the owner (#145, PR #148) with the proposed answer to each
+open point (recorded at the end). Two points depend on probes the M11 fixture work
+runs on the pinned Qiskit and Aer versions and stay marked *to confirm* until its
+report lands.
 
 **Goal.** One `Circuit` can hold ops that run only when measured clbits hold a
 given value, so teleportation corrections, syndrome correction and
@@ -167,13 +168,12 @@ against v0.7.0 outputs). Conditioned circuits draw as D3 and D4 define.
 correlated readout; a register shared across `Session::apply` calls; any change of
 the `method="auto"` thresholds.
 
-## Open points for the owner
+## Owner decisions (2026-12-06)
 
-1. **Readout timing (D3).** Apply readout errors at the measurement only in
-   conditioned circuits (proposed, keeps all existing counts), or in every circuit
-   (one rule, changes counts per seed of circuits with readout errors and
-   mid-circuit measurements)?
-2. **Exact path (D5).** Add `outcome_average` as public API (proposed: useful beyond
-   tests, e.g. exact syndrome statistics), or keep it test-only?
-3. **Delivery.** One implementation PR, or three (IR + backends; `outcome_average` +
-   fixture tests; QASM + Python)? Proposed: three, in that order.
+1. **Readout timing (D3).** Readout errors are drawn at the measurement only in
+   conditioned circuits; every other circuit keeps the end-of-shot draws and its
+   counts per seed. (Alternative not taken: one rule for every circuit, which would
+   change the counts of circuits with readout errors and mid-circuit measurements.)
+2. **Exact path (D5).** `outcome_average` is public API in Rust and Python.
+3. **Delivery.** Three implementation PRs, in order: IR + backends;
+   `outcome_average` + fixture tests; QASM + Python.
