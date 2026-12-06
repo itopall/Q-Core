@@ -58,6 +58,12 @@ simulated with AerSimulator(method="statevector"), and written to:
   commuting groups, basis change, measurement), each group's outcome distribution
   from AerSimulator(method="density_matrix"), plus the exact noiseless value from
   qiskit.quantum_info.Statevector.
+- fixtures/aer/m11_feed_forward.json — dynamic circuits (teleportation, one repeat-until-success
+  round, a three-qubit bit-flip code), Qiskit's own qasm3.dumps text with if_test on a
+  clbit, if_test on register values and if_else, each noiseless and noisy: the exact
+  outcome-averaged density matrix, every outcome path's probability and normalised state
+  (gates on AerSimulator(method="density_matrix"), projections between segments, every path
+  checked against Aer's per-shot states and sampled counts), and Pauli expectations.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -94,6 +100,7 @@ OUT_M8 = FIXTURES / "m8_density_matrix.json"
 OUT_M9 = FIXTURES / "m9_noise_parity.json"
 OUT_ESTIMATOR = FIXTURES / "estimator.json"
 OUT_DELAY = FIXTURES / "delay_noise.json"
+OUT_M11 = FIXTURES / "m11_feed_forward.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -221,6 +228,7 @@ def main():
     write_m9()
     write_delay()
     write_estimator()
+    write_m11()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -1790,6 +1798,258 @@ def write_estimator():
                                         "measured group; qiskit.quantum_info.Statevector for the noiseless value")
     OUT_ESTIMATOR.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} estimator cases to {OUT_ESTIMATOR}")
+
+
+# ---------------------------------------------------------------- M11: classical feed-forward
+#
+# Circuits with `if_test` / `if_else` on measured clbits. Aer's density_matrix method
+# samples every mid-circuit measurement, so one run's final state is one outcome path.
+# The exact reference is therefore the outcome tree: `outcome_tree` runs every gate
+# segment on Aer (set_density_matrix -> gates under the noise model -> save_density_matrix)
+# and only projects (P rho P) and resolves the conditions between segments. Each leaf's
+# normalised state is then checked against the per-shot density matrices of a plain Aer run
+# of the whole circuit, and the leaf probabilities against its sampled counts (5σ).
+
+M11_SHOTS = 20_000
+
+
+def teleportation(theta, phi):
+    """Teleport q0 = Rz(phi) Ry(theta)|0⟩ to q2: Z on c[0], X on c[1], each its own `if`."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(3, "q"), ClassicalRegister(2, "c")
+    qc = QuantumCircuit(q, c)
+    qc.ry(theta, 0)
+    qc.rz(phi, 0)
+    qc.h(1)
+    qc.cx(1, 2)
+    qc.cx(0, 1)
+    qc.h(0)
+    qc.measure(0, c[0])
+    qc.measure(1, c[1])
+    with qc.if_test((c[1], 1)):
+        qc.x(2)
+    with qc.if_test((c[0], 1)):
+        qc.z(2)
+    return qc
+
+
+def repeat_until_success_round():
+    """One round: a phase kicked onto an ancilla; outcome 1 (failure) undoes the target's
+    rotation, outcome 0 (success) applies a different one, as `if` / `else`."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(1, "c")
+    qc = QuantumCircuit(q, c)
+    qc.ry(1.1, 0)
+    qc.h(1)
+    qc.cp(0.9, 1, 0)
+    qc.h(1)
+    qc.measure(1, c[0])
+    with qc.if_test((c[0], 1)) as failure:
+        qc.rz(-0.45, 0)
+        qc.x(0)
+    with failure:
+        qc.ry(0.3, 0)
+        qc.s(0)
+    return qc
+
+
+def bit_flip_code(error):
+    """Encode ry(0.8) rz(0.5)|0⟩ on q0..q2, inject `error(qc)`, measure the syndrome of
+    (q0,q1) and (q1,q2) on q3/q4 into a 2-bit register, correct on register values."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, syn = QuantumRegister(5, "q"), ClassicalRegister(2, "syn")
+    qc = QuantumCircuit(q, syn)
+    qc.ry(0.8, 0)
+    qc.rz(0.5, 0)
+    qc.cx(0, 1)
+    qc.cx(0, 2)
+    error(qc)
+    qc.cx(0, 3)
+    qc.cx(1, 3)
+    qc.cx(1, 4)
+    qc.cx(2, 4)
+    qc.measure(3, syn[0])
+    qc.measure(4, syn[1])
+    with qc.if_test((syn, 1)):
+        qc.x(0)
+    with qc.if_test((syn, 3)):
+        qc.x(1)
+    with qc.if_test((syn, 2)):
+        qc.x(2)
+    return qc
+
+
+def _partial_flip_q1(qc):
+    qc.rx(1.2, 1)
+
+
+def _flip_q0(qc):
+    qc.x(0)
+
+
+def _flip_q2(qc):
+    qc.x(2)
+
+
+M11_NOISE_TELEPORT = {"one_qubit": {"depolarizing": 0.02}, "two_qubit": {"depolarizing": 0.05}}
+M11_NOISE_RUS = {"one_qubit": {"amplitude_damping": 0.06},
+                 "two_qubit": {"pauli": {"XI": 0.03, "ZZ": 0.02}}}
+M11_NOISE_CODE = {"one_qubit": {"depolarizing": 0.01}, "two_qubit": {"depolarizing": 0.03}}
+
+def m11_cases():
+    """(name, circuit, noise spec or None); built on demand, so the circuits do not shift
+    the global ids Qiskit gives the custom gates of the fixtures written before."""
+    return [
+        ("teleportation", teleportation(1.1, 0.7), None),
+        ("teleportation_depolarizing", teleportation(1.1, 0.7), M11_NOISE_TELEPORT),
+        ("rus_round", repeat_until_success_round(), None),
+        ("rus_round_damping_pauli", repeat_until_success_round(), M11_NOISE_RUS),
+        ("bit_flip_code_partial_flip_q1", bit_flip_code(_partial_flip_q1), None),
+        ("bit_flip_code_partial_flip_q1_depolarizing", bit_flip_code(_partial_flip_q1), M11_NOISE_CODE),
+        ("bit_flip_code_x_q0", bit_flip_code(_flip_q0), None),
+        ("bit_flip_code_x_q0_depolarizing", bit_flip_code(_flip_q0), M11_NOISE_CODE),
+        ("bit_flip_code_x_q2", bit_flip_code(_flip_q2), None),
+        ("bit_flip_code_x_q2_depolarizing", bit_flip_code(_flip_q2), M11_NOISE_CODE),
+    ]
+
+
+def _condition_holds(condition, cbits, cindex):
+    from qiskit import ClassicalRegister
+
+    target, value = condition
+    if isinstance(target, ClassicalRegister):
+        return sum(cbits[cindex[b]] << k for k, b in enumerate(target)) == value
+    return cbits[cindex[target]] == value
+
+
+def outcome_tree(qc, nm):
+    """Every outcome path of `qc` as {bitstring: (probability, normalised density matrix)},
+    gates and noise on Aer, projections between segments in numpy. Every clbit is written
+    at most once, so a path is identified by the final clbit string (highest clbit first)."""
+    import numpy as np
+    from qiskit.circuit import IfElseOp
+    from qiskit.quantum_info import DensityMatrix
+    from qiskit_aer.library import SetDensityMatrix
+
+    n = qc.num_qubits
+    qindex = {q: i for i, q in enumerate(qc.qubits)}
+    cindex = {c: i for i, c in enumerate(qc.clbits)}
+    sim = AerSimulator(method="density_matrix", noise_model=nm)
+    leaves = {}
+
+    def flush(segment, rho):
+        if not segment:
+            return rho
+        seg = QuantumCircuit(n)
+        seg.append(SetDensityMatrix(DensityMatrix(rho)), range(n))
+        for operation, qubits in segment:
+            seg.append(operation, qubits)
+        seg.save_density_matrix()
+        return np.asarray(sim.run(seg).result().data()["density_matrix"])
+
+    def go(i, rho, weight, cbits, written, segment):
+        data = qc.data
+        while i < len(data):
+            inst = data[i]
+            op = inst.operation
+            if op.name == "measure":
+                rho = flush(segment, rho)
+                (q,), (c,) = [qindex[x] for x in inst.qubits], [cindex[x] for x in inst.clbits]
+                assert c not in written, "fixture circuits write every clbit once"
+                idx = np.arange(2**n)
+                for outcome in (0, 1):
+                    keep = ((idx >> q) & 1) == outcome
+                    branch = np.where(np.outer(keep, keep), rho, 0)
+                    p = float(np.real(np.trace(branch)))
+                    if p > 1e-14:
+                        nxt = list(cbits)
+                        nxt[c] = outcome
+                        go(i + 1, branch / p, weight * p, nxt, written | {c}, [])
+                return
+            if isinstance(op, IfElseOp):
+                block = op.blocks[0] if _condition_holds(op.condition, cbits, cindex) else (
+                    op.blocks[1] if len(op.blocks) > 1 else None)
+                if block is not None:
+                    mapping = [qindex[x] for x in inst.qubits]
+                    for sub in block.data:
+                        assert sub.operation.name not in ("measure", "if_else"), "no nested control flow"
+                        segment = segment + [(sub.operation, [mapping[block.find_bit(x).index] for x in sub.qubits])]
+            else:
+                assert op.name != "barrier", "fixture circuits have no barriers"
+                segment = segment + [(op, [qindex[x] for x in inst.qubits])]
+            i += 1
+        rho = flush(segment, rho)
+        key = "".join(str(b) for b in reversed(cbits))
+        assert key not in leaves, key
+        leaves[key] = (weight, rho)
+
+    zero = np.zeros((2**n, 2**n), dtype=complex)
+    zero[0, 0] = 1.0
+    go(0, zero, 1.0, [0] * qc.num_clbits, frozenset(), [])
+    assert abs(sum(w for w, _ in leaves.values()) - 1.0) < 1e-12
+    return leaves
+
+
+def check_tree_against_aer(name, qc, nm, leaves):
+    """The tree against Aer's own run of the whole circuit: per-shot density matrices
+    (1e-10 per path) and the sampled path frequencies (5σ)."""
+    import numpy as np
+
+    run = qc.copy()
+    run.save_density_matrix(pershot=True)
+    result = AerSimulator(method="density_matrix", noise_model=nm).run(
+        run, shots=M11_SHOTS, seed_simulator=11, memory=True).result()
+    memory = [m.replace(" ", "") for m in result.get_memory()]
+    states = result.data()["density_matrix"]
+    seen = {}
+    for bits, rho in zip(memory, states):
+        assert bits in leaves, f"{name}: Aer reached path {bits} the tree has not"
+        diff = float(np.max(np.abs(np.asarray(rho) - leaves[bits][1])))
+        assert diff < 1e-10, f"{name}: path {bits} differs from Aer's shot state by {diff}"
+        seen[bits] = seen.get(bits, 0) + 1
+    for bits, (p, _) in leaves.items():
+        sigma = math.sqrt(max(p * (1 - p), 1e-12) / M11_SHOTS)
+        assert abs(seen.get(bits, 0) / M11_SHOTS - p) <= 5 * sigma + 1e-9, f"{name}: {bits}"
+
+
+def write_m11():
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+
+    def pairs(rho):
+        return [[float(z.real), float(z.imag)] for z in np.asarray(rho).reshape(-1)]
+
+    rng = np.random.default_rng(11)
+    cases = []
+    for name, qc, spec in m11_cases():
+        tqc = to_qcore_basis(qc)
+        nm = rules_noise_model(spec) if spec is not None else None
+        leaves = outcome_tree(tqc, nm)
+        check_tree_against_aer(name, tqc, nm, leaves)
+        n = tqc.num_qubits
+        average = sum(w * rho for w, rho in leaves.values())
+        expectations = [{"label": label, "value": float(np.real(np.trace(average @ Pauli(label).to_matrix())))}
+                        for label in density_matrix_labels(n, rng)]
+        branches = [{"clbits": bits, "probability": float(w), "density_matrix": pairs(rho)}
+                    for bits, (w, rho) in sorted(leaves.items())]
+        cases.append({"name": name, "num_qubits": n, "num_clbits": tqc.num_clbits,
+                      "qasm": qasm3.dumps(tqc), "noise": spec,
+                      "probabilities": {b["clbits"]: b["probability"] for b in branches},
+                      "density_matrix": pairs(average), "branches": branches,
+                      "expectations": expectations})
+    generator = dict(GENERATOR, method="AerSimulator(method='density_matrix'): gate segments run on Aer from "
+                                        "set_density_matrix under the noise model, measurements projected "
+                                        "between segments; clbits string highest clbit first; density_matrix "
+                                        "is the outcome-averaged state sum_b p_b rho_b, row-major as [re, im] "
+                                        "pairs; branches hold each path's normalised state; expectations "
+                                        "Tr(rho P) of the averaged state; every path checked against Aer's "
+                                        f"per-shot density matrices (1e-10) and sampled frequencies "
+                                        f"({M11_SHOTS} shots, 5σ)")
+    OUT_M11.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} feed-forward cases to {OUT_M11}")
 
 
 if __name__ == "__main__":
