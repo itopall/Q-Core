@@ -13,7 +13,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use qcore_ir::{Angle, Circuit, Gate, IrError, Observable, TimeUnit};
+use qcore_ir::{Angle, Circuit, Condition, Gate, IrError, Observable, TimeUnit};
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
     PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector,
@@ -77,6 +77,29 @@ fn to_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
     obj.extract::<f64>()
         .map(Angle::Value)
         .map_err(|_| value_error("angle must be a float or a qcore.Param"))
+}
+
+/// Accepts `(clbit, value)` (`value` a bool, or 0 or 1) or `(clbits, value)` with an
+/// integer `value` whose bit `k` is compared with `clbits[k]`.
+fn to_condition(obj: &Bound<'_, PyAny>) -> PyResult<Condition> {
+    let shape = "condition must be (clbit, value) or ([clbits], value)";
+    let (target, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
+        obj.extract().map_err(|_| value_error(shape))?;
+    let value = value
+        .extract::<u64>()
+        .map_err(|_| value_error("condition value must be a bool or a non-negative int"))?;
+    if let Ok(clbit) = target.extract::<usize>() {
+        if value > 1 {
+            return Err(value_error(format!(
+                "a one-clbit condition compares with 0 or 1, got {value}"
+            )));
+        }
+        return Ok(Condition::bit(clbit, value == 1));
+    }
+    let clbits = target
+        .extract::<Vec<usize>>()
+        .map_err(|_| value_error(shape))?;
+    Ok(Condition::register(clbits, value))
 }
 
 /// A quantum circuit on `num_qubits` qubits and `num_clbits` classical bits.
@@ -274,6 +297,37 @@ impl PyCircuit {
         self.apply(|c| c.delay(duration, unit, q))
     }
 
+    /// Runs `then_body` when `condition` holds on the classical bits at this point, else
+    /// `else_body` (if given). `condition` is `(clbit, value)` with `value` a bool (or 0
+    /// or 1), or `(clbits, value)` with an int whose bit `k` is compared with
+    /// `clbits[k]`, as Qiskit's `if_test`. The bodies are circuits with this circuit's
+    /// qubit and clbit counts; their `Param`s share this circuit's indices, and they may
+    /// measure and hold further blocks. A clbit never measured reads 0. In a circuit
+    /// with blocks, readout errors act when each bit is measured, so a condition reads
+    /// the bit as read.
+    #[pyo3(signature = (condition, then_body, else_body = None))]
+    fn if_else(
+        &mut self,
+        condition: &Bound<'_, PyAny>,
+        then_body: &PyCircuit,
+        else_body: Option<&PyCircuit>,
+    ) -> PyResult<()> {
+        let condition = to_condition(condition)?;
+        let (n, m) = (self.inner.num_qubits(), self.inner.num_clbits());
+        for body in std::iter::once(then_body).chain(else_body) {
+            if (body.inner.num_qubits(), body.inner.num_clbits()) != (n, m) {
+                return Err(value_error(format!(
+                    "a body needs this circuit's {n} qubits and {m} clbits, got {} and {}",
+                    body.inner.num_qubits(),
+                    body.inner.num_clbits()
+                )));
+            }
+        }
+        let then_ops = then_body.inner.ops().to_vec();
+        let else_ops = else_body.map_or_else(Vec::new, |b| b.inner.ops().to_vec());
+        self.apply(|c| c.if_else(condition, then_ops, else_ops))
+    }
+
     /// A new circuit with every `Param(i)` replaced by `values[i]`.
     fn bind(&self, values: Vec<f64>) -> PyResult<Self> {
         self.inner
@@ -376,6 +430,48 @@ fn density_matrix<'py>(
         DensityMatrix::from_circuit_with(&circuit.inner, noise.map(|n| &n.inner), sim_options(s))
             .map_err(value_error)?;
     square(py, dm.matrix())
+}
+
+/// `outcome_average`'s result: the averaged ρ and the register probabilities.
+type OutcomeAverage<'py> = (Bound<'py, PyArray2<Complex64>>, BTreeMap<String, f64>);
+
+/// The exact output of a bound circuit with measurements, `if_else` blocks and optional
+/// `noise`, without sampling: `(rho, probabilities)`, where `rho` is the density matrix
+/// averaged over every outcome (`(2**n, 2**n)` `complex128`, as `density_matrix`) and
+/// `probabilities` maps each final classical register (a bitstring, highest clbit
+/// first, as `run`'s counts) to its probability. Gate errors act as channels and
+/// readout errors as branches. Walks every outcome path: at most 14 qubits and
+/// `max_branches` paths (default 65 536), else `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (circuit, noise = None, max_branches = None))]
+fn outcome_average<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    noise: Option<&PyNoiseModel>,
+    max_branches: Option<usize>,
+) -> PyResult<OutcomeAverage<'py>> {
+    let avg = DensityMatrix::outcome_average_with_limit(
+        &circuit.inner,
+        noise.map(|n| &n.inner),
+        SimOptions::default(),
+        max_branches.unwrap_or(DensityMatrix::DEFAULT_MAX_BRANCHES),
+    )
+    .map_err(value_error)?;
+    let probabilities = avg
+        .registers
+        .iter()
+        .map(|(bits, p)| {
+            (
+                bits.iter()
+                    .rev()
+                    .map(|&b| if b { '1' } else { '0' })
+                    .collect(),
+                *p,
+            )
+        })
+        .collect();
+    let mut rho = avg.rho;
+    Ok((square(py, rho.matrix())?, probabilities))
 }
 
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the
@@ -1185,6 +1281,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyParam>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(density_matrix, m)?)?;
+    m.add_function(wrap_pyfunction!(outcome_average, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_mps, m)?)?;
     m.add_function(wrap_pyfunction!(run_auto, m)?)?;

@@ -135,6 +135,55 @@ parity of clbits 0 and 1 per shot: [0 0 0 0 0 0]
 same counts as without memory: True
 ```
 
+## Conditions on measured bits
+
+`c.if_else(condition, then_body, else_body=None)` runs a body only when measured bits
+hold a value, as Qiskit's `if_test`: `condition` is `(clbit, True)` (or `False`, 0, 1)
+or `([clbits], value)` with bit `k` of `value` compared with `clbits[k]`. A body is a
+circuit with the same qubit and clbit counts; it may measure and hold further blocks,
+and a clbit never measured reads 0. Every `method` runs such circuits, `to_qasm3` and
+`from_qasm3` read and write them as `if (…) { … } else { … }`, and
+`outcome_average(circuit, noise=None)` gives their exact output without sampling: the
+density matrix averaged over every outcome and each final register's probability.
+
+<!-- example: bindings/python/examples/feed_forward.py -->
+```python
+"""Conditions on measured bits: teleportation with if_else, run and averaged exactly."""
+
+import qcore
+
+c = qcore.Circuit(3, 3)
+c.ry(1.1, 0)  # the state to send, on qubit 0
+c.h(1)
+c.cx(1, 2)
+c.cx(0, 1)
+c.h(0)
+c.measure(0, 0)
+c.measure(1, 1)
+
+fix_x = qcore.Circuit(3, 3)  # a body has the circuit's qubit and clbit counts
+fix_x.x(2)
+fix_z = qcore.Circuit(3, 3)
+fix_z.z(2)
+c.if_else((1, True), fix_x)  # X on qubit 2 when clbit 1 is 1
+c.if_else((0, True), fix_z)  # Z on qubit 2 when clbit 0 is 1
+
+c.ry(-1.1, 2)  # undo the preparation on qubit 2: it must read 0
+c.measure(2, 2)
+
+print(qcore.run(c, 1000, seed=7))  # clbit 2 (first character) is always 0
+rho, probabilities = qcore.outcome_average(c)  # exact, no sampling
+print({k: round(p, 12) for k, p in probabilities.items()})
+print([line for line in c.to_qasm3().splitlines() if line.startswith("if")])  # OpenQASM 3
+```
+
+<!-- output: bindings/python/examples/feed_forward.py -->
+```text
+{'000': 277, '001': 227, '010': 247, '011': 249}
+{'000': 0.25, '001': 0.25, '010': 0.25, '011': 0.25}
+['if (c[1]) {', 'if (c[0]) {']
+```
+
 ## Parameters
 
 A `Param(i)` stands for `values[i]` until `bind(values)` returns a concrete copy, so

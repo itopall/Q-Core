@@ -1,7 +1,8 @@
-//! `parse(to_qasm3(c)) == c` for random circuits in the exportable op set.
+//! `parse(to_qasm3(c)) == c` for random circuits in the exportable op set, conditional
+//! blocks (nested, every condition form) included.
 
 use proptest::prelude::*;
-use qcore_ir::{Angle, Circuit, Duration, Gate, Op, TimeUnit};
+use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, Op, TimeUnit};
 use qcore_qasm::{parse, to_qasm3};
 
 /// Any finite f64, including tiny, huge, negative and zero values.
@@ -85,7 +86,36 @@ fn op(n: usize, clbits: usize) -> impl Strategy<Value = Op> {
         Just(Op::Barrier),
         (0..n, duration()).prop_map(|(qubit, duration)| Op::Delay { qubit, duration }),
     ];
-    prop_oneof![4 => single, 2 => pair, 1 => multi, 1 => other]
+    let leaf = prop_oneof![4 => single, 2 => pair, 1 => multi, 1 => other];
+    // Conditional blocks around any ops, nested up to three levels: one clbit, the
+    // whole register in order, or any other subset in any order.
+    leaf.prop_recursive(3, 48, 4, move |inner| {
+        let condition = (
+            Just((0..clbits).collect::<Vec<_>>()).prop_shuffle(),
+            1..=clbits,
+            any::<u64>(),
+            any::<bool>(),
+        )
+            .prop_map(move |(order, k, value, whole)| {
+                let clbits_used: Vec<usize> = if whole {
+                    (0..clbits).collect()
+                } else {
+                    order[..k].to_vec()
+                };
+                let len = clbits_used.len();
+                Condition::register(clbits_used, value & ((1u64 << len) - 1))
+            });
+        (
+            condition,
+            prop::collection::vec(inner.clone(), 0..4),
+            prop::collection::vec(inner, 0..3),
+        )
+            .prop_map(|(condition, then_ops, else_ops)| Op::IfElse {
+                condition,
+                then_ops,
+                else_ops,
+            })
+    })
 }
 
 fn circuit() -> impl Strategy<Value = Circuit> {

@@ -1245,6 +1245,127 @@ class MappedApplyTests(unittest.TestCase):
                 self.assertEqual(s.apply(bell, qubits=[3, 1]), fresh.apply(bell, qubits=[3, 1]))
 
 
+class ConditionalTests(unittest.TestCase):
+    """`Circuit.if_else` and `outcome_average` (M11, docs/dynamic-circuits.md)."""
+
+    @staticmethod
+    def teleport(a=1.1, b=0.7):
+        c = qcore.Circuit(3, 3)
+        c.ry(a, 0)
+        c.rz(b, 0)
+        c.h(1)
+        c.cx(1, 2)
+        c.cx(0, 1)
+        c.h(0)
+        c.measure(0, 0)
+        c.measure(1, 1)
+        fix_x = qcore.Circuit(3, 3)
+        fix_x.x(2)
+        fix_z = qcore.Circuit(3, 3)
+        fix_z.z(2)
+        c.if_else((1, True), fix_x)
+        c.if_else((0, 1), fix_z)
+        c.rz(-b, 2)
+        c.ry(-a, 2)
+        c.measure(2, 2)
+        return c
+
+    def test_teleportation_on_every_method(self):
+        c = self.teleport()
+        for method in ["statevector", "mps", "density_matrix"]:
+            counts = qcore.run(c, 400, seed=3, method=method)
+            self.assertEqual(sum(counts.values()), 400)
+            self.assertTrue(all(k[0] == "0" for k in counts), (method, counts))
+            self.assertEqual(len(counts), 4, method)
+        rho, probabilities = qcore.outcome_average(c)
+        self.assertEqual(sorted(probabilities), ["000", "001", "010", "011"])
+        for p in probabilities.values():
+            self.assertAlmostEqual(p, 0.25, delta=1e-14)
+        self.assertEqual(rho.shape, (8, 8))
+        self.assertAlmostEqual(np.trace(rho).real, 1.0, delta=1e-14)
+
+    def test_condition_forms_and_else(self):
+        # q0 = 1 measured into c0; c1 never written reads 0.
+        c = qcore.Circuit(2, 3)
+        c.x(0)
+        c.measure(0, 0)
+        flip = qcore.Circuit(2, 3)
+        flip.x(1)
+        keep = qcore.Circuit(2, 3)
+        c.if_else(([0, 1], 0b01), flip, keep)  # c1 c0 == 01: taken
+        c.if_else((1, False), flip)  # c1 == 0: taken, flips back
+        c.if_else(([1, 0], 0b01), keep, flip)  # c0 c1 == 01 is false: else flips again
+        c.measure(1, 2)
+        self.assertEqual(qcore.run(c, 20), {"101": 20})
+        self.assertEqual(len(c), 6)
+
+    def test_bodies_share_parameters(self):
+        c = qcore.Circuit(1, 1)
+        body = qcore.Circuit(1, 1)
+        body.rx(qcore.Param(1), 0)
+        c.if_else((0, False), body)
+        self.assertEqual(c.num_params, 2)
+        bound = c.bind([0.0, math.pi])
+        bound.measure(0, 0)
+        self.assertEqual(qcore.run(bound, 10), {"1": 10})
+
+    def test_bad_conditions_and_bodies(self):
+        c = qcore.Circuit(2, 2)
+        body = qcore.Circuit(2, 2)
+        for condition in [(0, 2), (0,), "c0", (0, -1), ([0, 0], 1), ([0, 1], 4), (5, True)]:
+            with self.assertRaises(ValueError, msg=repr(condition)):
+                c.if_else(condition, body)
+        with self.assertRaises(ValueError):
+            c.if_else((0, True), qcore.Circuit(3, 2))
+        with self.assertRaises(ValueError):
+            c.if_else((0, True), body, qcore.Circuit(2, 1))
+        self.assertEqual(len(c), 0)
+
+    def test_conditions_read_the_misread_bit(self):
+        noise = qcore.NoiseModel()
+        noise.add_readout(1.0, 0.0, qubits=[0])
+        c = qcore.Circuit(2, 2)
+        c.measure(0, 0)
+        flip = qcore.Circuit(2, 2)
+        flip.x(1)
+        c.if_else((0, True), flip)
+        c.measure(1, 1)
+        for method in ["statevector", "density_matrix", "mps", "stabilizer"]:
+            self.assertEqual(qcore.run(c, 30, noise=noise, method=method), {"11": 30}, method)
+        _, probabilities = qcore.outcome_average(c, noise)
+        self.assertEqual(probabilities, {"11": 1.0})
+
+    def test_outcome_average_without_measurements_is_the_density_matrix(self):
+        c = qcore.Circuit(2)
+        c.h(0)
+        c.cx(0, 1)
+        c.ry(0.3, 1)
+        noise = qcore.NoiseModel()
+        noise.add_depolarizing(0.05, num_qubits=2)
+        rho, probabilities = qcore.outcome_average(c, noise)
+        np.testing.assert_allclose(rho, qcore.density_matrix(c, noise), atol=1e-12)
+        self.assertEqual(probabilities, {"": 1.0})
+
+    def test_outcome_average_path_limit(self):
+        c = qcore.Circuit(4, 4)
+        for q in range(4):
+            c.h(q)
+        c.measure_all()
+        with self.assertRaises(ValueError):
+            qcore.outcome_average(c, max_branches=15)
+        _, probabilities = qcore.outcome_average(c, max_branches=16)
+        self.assertEqual(len(probabilities), 16)
+
+    def test_session_and_qasm_round_trip(self):
+        c = self.teleport()
+        s = qcore.Session(3, seed=4)
+        bits = s.apply(c)
+        self.assertFalse(bits[2])
+        text = c.to_qasm3()
+        self.assertIn("if (c[1]) {", text)
+        self.assertEqual(qcore.from_qasm3(text).to_qasm3(), text)
+
+
 class StubTests(unittest.TestCase):
     """`qcore/__init__.pyi` names every runtime class, function, method and parameter, and no more."""
 

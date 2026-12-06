@@ -1,7 +1,7 @@
 //! Writes a Q-Core circuit as OpenQASM 3 using `stdgates.inc` names.
 
 use crate::ExportError;
-use qcore_ir::{Angle, Circuit, Duration, Gate, Op, TimeUnit};
+use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, Op, TimeUnit};
 use std::fmt::Write;
 
 /// An angle as an expression: a number, or a multiple of the `input` parameter `p<index>`.
@@ -48,10 +48,13 @@ fn gate_text(gate: Gate) -> String {
 /// Parameter `k` of an unbound circuit is declared as `input float[64] pk;` (every
 /// index below `num_params`, in order, so `parse` gives back the same indices), and a
 /// parameterised angle is written `coeff*pk`. Multi-controlled phases on three or more
-/// qubits are written `ctrl(n) @ p(λ)`.
+/// qubits are written `ctrl(n) @ p(λ)`. A conditional block is written as Qiskit
+/// writes one: `if (c[i]) {` / `if (!c[i]) {` on one clbit, `if (c == k) {` on the
+/// whole register in order, and an `&&` of bit terms otherwise; bodies are braced and
+/// indented, and `} else {` appears only for a non-empty else body.
 ///
-/// Every circuit Q-Core can build is exportable except conditional blocks
-/// ([`Op::IfElse`]), which return an error until the exporter writes `if`.
+/// Every circuit Q-Core can build is exportable; the `Result` is kept so a future
+/// op without an OpenQASM form can report it.
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     let mut out = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
     // Writing to a String cannot fail.
@@ -64,6 +67,13 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     if circuit.num_qubits() > 0 {
         let _ = writeln!(out, "qubit[{}] q;", circuit.num_qubits());
     }
+    write_ops(&mut out, circuit, circuit.ops(), 0);
+    Ok(out)
+}
+
+/// Writes `ops` at nesting `depth` (two spaces per level).
+fn write_ops(out: &mut String, circuit: &Circuit, ops: &[Op], depth: usize) {
+    let indent = "  ".repeat(depth);
     let list = |qubits: &[usize]| {
         qubits
             .iter()
@@ -71,7 +81,7 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    for op in circuit.ops() {
+    for op in ops {
         let line = match *op {
             Op::Gate { gate, target } => format!("{} q[{target}];", gate_text(gate)),
             Op::Cx { control, target } => format!("cx q[{control}], q[{target}];"),
@@ -87,14 +97,51 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
             Op::Delay { qubit, duration: d } => format!("delay[{}] q[{qubit}];", duration(d)),
             Op::Barrier if circuit.num_qubits() > 0 => "barrier q;".into(),
             Op::Barrier => "barrier;".into(),
-            Op::IfElse { .. } => {
-                return Err(ExportError {
-                    message: "conditional blocks cannot be exported yet (#153)".into(),
-                })
+            Op::IfElse {
+                ref condition,
+                ref then_ops,
+                ref else_ops,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "{indent}if ({}) {{",
+                    condition_text(condition, circuit.num_clbits())
+                );
+                write_ops(out, circuit, then_ops, depth + 1);
+                if !else_ops.is_empty() {
+                    let _ = writeln!(out, "{indent}}} else {{");
+                    write_ops(out, circuit, else_ops, depth + 1);
+                }
+                "}".into()
             }
         };
+        out.push_str(&indent);
         out.push_str(&line);
         out.push('\n');
     }
-    Ok(out)
+}
+
+/// A condition on register `c` of `num_clbits` bits, in the form `parse` reads back as
+/// the same [`Condition`].
+fn condition_text(condition: &Condition, num_clbits: usize) -> String {
+    let bit = |k: usize| condition.value >> k & 1 == 1;
+    let term = |k: usize, clbit: usize| {
+        if bit(k) {
+            format!("c[{clbit}]")
+        } else {
+            format!("!c[{clbit}]")
+        }
+    };
+    match condition.clbits[..] {
+        [clbit] => term(0, clbit),
+        ref clbits if num_clbits > 1 && clbits.iter().copied().eq(0..num_clbits) => {
+            format!("c == {}", condition.value)
+        }
+        ref clbits => clbits
+            .iter()
+            .enumerate()
+            .map(|(k, &clbit)| term(k, clbit))
+            .collect::<Vec<_>>()
+            .join(" && "),
+    }
 }
