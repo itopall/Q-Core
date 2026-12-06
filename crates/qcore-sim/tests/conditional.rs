@@ -1,0 +1,564 @@
+//! Conditional blocks (M11, `docs/dynamic-circuits.md`): analytic results on every
+//! backend, readout and gate errors around conditions, path equivalence (a conditioned
+//! run is bitwise the straight-line circuit of its path), and independence from the
+//! execution options.
+
+use num_complex::Complex64;
+use qcore_ir::{Angle, Circuit, Condition, Gate, Op};
+use qcore_sim::{
+    Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsState, NoiseModel,
+    PauliChannel, RandomSource, ReadoutError, SeededRng, SimOptions, StabilizerBackend,
+    StateVector, StateVectorBackend,
+};
+use std::f64::consts::FRAC_PI_2;
+
+fn gate(gate: Gate, target: usize) -> Op {
+    Op::Gate { gate, target }
+}
+
+fn x(target: usize) -> Op {
+    gate(Gate::X, target)
+}
+
+/// Every backend that runs any gate, plus the stabilizer backend when `clifford`.
+fn backends(clifford: bool, noise: Option<&NoiseModel>) -> Vec<(&'static str, Box<dyn Backend>)> {
+    let with = |b: StateVectorBackend| match noise {
+        Some(m) => b.with_noise(m.clone()),
+        None => b,
+    };
+    let mut out: Vec<(&'static str, Box<dyn Backend>)> = vec![
+        ("statevector", Box::new(with(StateVectorBackend::default()))),
+        (
+            "statevector plain",
+            Box::new(with(
+                StateVectorBackend::default().with_options(SimOptions::PLAIN),
+            )),
+        ),
+        (
+            "mps",
+            Box::new(match noise {
+                Some(m) => MpsBackend::default().with_noise(m.clone()),
+                None => MpsBackend::default(),
+            }),
+        ),
+        (
+            "density_matrix",
+            Box::new(match noise {
+                Some(m) => DensityMatrixBackend::default().with_noise(m.clone()),
+                None => DensityMatrixBackend::default(),
+            }),
+        ),
+    ];
+    if clifford && !noise.is_some_and(NoiseModel::has_kraus) {
+        out.push((
+            "stabilizer",
+            Box::new(match noise {
+                Some(m) => StabilizerBackend::default().with_noise(m.clone()),
+                None => StabilizerBackend::default(),
+            }),
+        ));
+    }
+    out
+}
+
+/// Every shot of `c` on every backend, through `run_shots` and through `run_shot`.
+fn all_shots(
+    c: &Circuit,
+    clifford: bool,
+    noise: Option<&NoiseModel>,
+    shots: usize,
+) -> Vec<(String, Vec<Vec<bool>>)> {
+    let mut out = Vec::new();
+    for (name, b) in backends(clifford, noise) {
+        let mut batch = Vec::new();
+        b.run_shots(c, shots, &mut SeededRng::new(11), &mut |bits| {
+            batch.push(bits.to_vec())
+        })
+        .unwrap();
+        out.push((format!("{name} run_shots"), batch));
+        let mut rng = SeededRng::new(12);
+        let single = (0..shots)
+            .map(|_| b.run_shot(c, &mut rng).unwrap())
+            .collect();
+        out.push((format!("{name} run_shot"), single));
+    }
+    out
+}
+
+/// Teleports `ry(a) rz(b)|0⟩` from q0 to q2 with conditioned corrections; without
+/// `measure_out` it stops there, with it the preparation is undone on q2 and q2 is
+/// measured into clbit 2.
+fn teleport(a: f64, b: f64, measure_out: bool) -> Circuit {
+    let mut c = Circuit::new(3, 3);
+    c.ry(a, 0).unwrap().rz(b, 0).unwrap();
+    c.h(1)
+        .unwrap()
+        .cx(1, 2)
+        .unwrap()
+        .cx(0, 1)
+        .unwrap()
+        .h(0)
+        .unwrap();
+    c.measure(0, 0).unwrap().measure(1, 1).unwrap();
+    c.if_else(Condition::bit(1, true), vec![x(2)], vec![])
+        .unwrap();
+    c.if_else(Condition::bit(0, true), vec![gate(Gate::Z, 2)], vec![])
+        .unwrap();
+    if measure_out {
+        c.rz(-b, 2)
+            .unwrap()
+            .ry(-a, 2)
+            .unwrap()
+            .measure(2, 2)
+            .unwrap();
+    }
+    c
+}
+
+#[test]
+fn teleportation_moves_the_state_on_every_shot() {
+    // Fidelity per shot: after the corrections q2 holds the input state exactly.
+    for (i, (a, b)) in [(1.1, 0.7), (2.3, -0.4), (0.2, 3.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let c = teleport(a, b, false);
+        let want = [
+            Complex64::from_polar((a / 2.0).cos(), -b / 2.0),
+            Complex64::from_polar((a / 2.0).sin(), b / 2.0),
+        ];
+        let mut rng = SeededRng::new(i as u64);
+        for _ in 0..40 {
+            let mut sv = StateVector::zero(3).unwrap();
+            let bits = sv.run_circuit(&c, &mut rng).unwrap();
+            let base = usize::from(bits[0]) | usize::from(bits[1]) << 1;
+            let got = [sv.amplitudes()[base], sv.amplitudes()[base | 4]];
+            let overlap = want[0].conj() * got[0] + want[1].conj() * got[1];
+            assert!((overlap.norm() - 1.0).abs() < 1e-12, "{bits:?}: {got:?}");
+            let mut mps = MpsState::zero(3);
+            mps.run_circuit(&c, &mut rng).unwrap();
+            let amps = mps.amplitudes().unwrap();
+            let norm: f64 = amps.iter().map(Complex64::norm_sqr).sum();
+            assert!((norm - 1.0).abs() < 1e-12);
+        }
+    }
+    // Undoing the preparation on q2 gives 0 on every shot of every backend, including
+    // Clifford inputs on the stabilizer backend.
+    for (a, b, clifford) in [(1.1, 0.7, false), (FRAC_PI_2, FRAC_PI_2, true)] {
+        for (name, shots) in all_shots(&teleport(a, b, true), clifford, None, 200) {
+            assert!(shots.iter().all(|s| !s[2]), "{name}");
+            // Both corrections are exercised.
+            for bit in 0..2 {
+                assert!(
+                    shots.iter().any(|s| s[bit]) && shots.iter().any(|s| !s[bit]),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn density_matrix_teleportation_is_exact_per_shot() {
+    let (a, b) = (1.1, 0.7);
+    let c = teleport(a, b, true);
+    let mut rng = SeededRng::new(3);
+    for _ in 0..20 {
+        let mut dm = DensityMatrix::zero(3).unwrap();
+        dm.run_circuit(&c, &mut rng).unwrap();
+        // P(q2 = 1) after undoing the preparation.
+        assert!(dm.probability(2) < 1e-12);
+    }
+}
+
+#[test]
+fn unwritten_clbits_read_zero_and_registers_compare_little_endian() {
+    let mut c = Circuit::new(2, 3);
+    // c2 c1 never written: c[1..=2] == 0 holds, == 2 does not.
+    c.if_else(Condition::register(vec![1, 2], 0), vec![x(0)], vec![])
+        .unwrap();
+    c.if_else(Condition::register(vec![1, 2], 2), vec![x(1)], vec![])
+        .unwrap();
+    c.measure(0, 0).unwrap();
+    // c0 = 1 now: the register (c0, c2) = 0b01 selects then, (c2, c0) = 0b01 does not.
+    c.if_else(Condition::register(vec![0, 2], 1), vec![x(1)], vec![x(0)])
+        .unwrap();
+    c.if_else(Condition::register(vec![2, 0], 1), vec![x(0)], vec![])
+        .unwrap();
+    c.measure(1, 1).unwrap().measure(0, 2).unwrap();
+    for (name, shots) in all_shots(&c, true, None, 20) {
+        assert!(
+            shots.iter().all(|s| s == &[true, true, true]),
+            "{name}: {:?}",
+            shots[0]
+        );
+    }
+}
+
+#[test]
+fn a_body_that_measures_its_own_condition_runs_to_its_end() {
+    let mut c = Circuit::new(3, 2);
+    c.x(0).unwrap().measure(0, 0).unwrap();
+    // The body overwrites c0 with 0 first; the block still runs `x q2` (a condition
+    // per op would not).
+    c.if_else(
+        Condition::bit(0, true),
+        vec![Op::Measure { qubit: 1, clbit: 0 }, x(2)],
+        vec![],
+    )
+    .unwrap();
+    c.measure(2, 1).unwrap();
+    for (name, shots) in all_shots(&c, true, None, 20) {
+        assert!(shots.iter().all(|s| s == &[false, true]), "{name}");
+    }
+}
+
+#[test]
+fn nested_blocks_follow_their_conditions() {
+    let mut c = Circuit::new(3, 3);
+    c.x(0).unwrap().measure(0, 0).unwrap();
+    c.h(1).unwrap().measure(1, 1).unwrap();
+    c.if_else(
+        Condition::bit(0, true),
+        vec![Op::IfElse {
+            condition: Condition::bit(1, true),
+            then_ops: vec![x(2)],
+            else_ops: vec![],
+        }],
+        vec![x(2), x(2), x(2)],
+    )
+    .unwrap();
+    c.measure(2, 2).unwrap();
+    for (name, shots) in all_shots(&c, true, None, 200) {
+        assert!(shots.iter().all(|s| s[0] && s[2] == s[1]), "{name}");
+        assert!(
+            shots.iter().any(|s| s[1]) && shots.iter().any(|s| !s[1]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn conditions_read_the_misread_bit() {
+    // Qubit 0 is |0⟩ and always read as 1, so the block runs on every shot; qubit 1
+    // has no readout error.
+    let noise = NoiseModel::new().with_readout_error_on(0, ReadoutError::new(1.0, 0.0).unwrap());
+    let mut c = Circuit::new(2, 2);
+    c.measure(0, 0).unwrap();
+    c.if_else(Condition::bit(0, true), vec![x(1)], vec![])
+        .unwrap();
+    c.measure(1, 1).unwrap();
+    for (name, shots) in all_shots(&c, true, Some(&noise), 50) {
+        assert!(shots.iter().all(|s| s == &[true, true]), "{name}");
+    }
+    // A partial readout error flips some shots only, and the condition follows the
+    // bit as read: c1 always equals c0.
+    let partial = NoiseModel::new().with_readout_error_on(0, ReadoutError::new(0.3, 0.0).unwrap());
+    for (name, shots) in all_shots(&c, true, Some(&partial), 400) {
+        assert!(shots.iter().all(|s| s[0] == s[1]), "{name}");
+        assert!(
+            shots.iter().any(|s| s[0]) && shots.iter().any(|s| !s[0]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn errors_on_a_body_that_does_not_run_do_not_apply() {
+    // Every `h` is followed by a certain bit flip; the `h` sits in the body not taken.
+    let flip = NoiseModel::new()
+        .with_gate_error(PauliChannel::bit_flip(1.0).unwrap(), &["h"], None)
+        .unwrap();
+    // The same with a Kraus channel, so the state vector runs its Kraus trajectory.
+    let kraus = flip
+        .clone()
+        .with_one_qubit_kraus(KrausChannel::amplitude_damping(0.0).unwrap());
+    let mut c = Circuit::new(1, 2);
+    c.if_else(Condition::bit(1, true), vec![gate(Gate::H, 0)], vec![])
+        .unwrap();
+    c.measure(0, 0).unwrap();
+    for noise in [&flip, &kraus] {
+        for (name, shots) in all_shots(&c, true, Some(noise), 50) {
+            assert!(shots.iter().all(|s| !s[0]), "{name}");
+        }
+    }
+    // When the body runs, its error does: h then X gives a uniform bit, never stuck.
+    let mut taken = Circuit::new(1, 2);
+    taken
+        .if_else(Condition::bit(1, false), vec![gate(Gate::H, 0)], vec![])
+        .unwrap();
+    taken.measure(0, 0).unwrap();
+    for noise in [&flip, &kraus] {
+        for (name, shots) in all_shots(&taken, true, Some(noise), 200) {
+            assert!(
+                shots.iter().any(|s| s[0]) && shots.iter().any(|s| !s[0]),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stabilizer_checks_both_bodies_before_running() {
+    let mut c = Circuit::new(2, 1);
+    c.h(0).unwrap().measure(0, 0).unwrap();
+    c.if_else(Condition::bit(0, true), vec![], vec![gate(Gate::T, 1)])
+        .unwrap();
+    let err = StabilizerBackend::default()
+        .run_shots(&c, 10, &mut SeededRng::new(0), &mut |_| {
+            panic!("no shot runs")
+        })
+        .unwrap_err();
+    assert_eq!(err, qcore_sim::SimError::NotClifford { index: 2 });
+}
+
+#[test]
+fn unitary_only_entry_points_refuse_conditional_blocks() {
+    let mut c = Circuit::new(1, 1);
+    c.if_else(Condition::bit(0, false), vec![x(0)], vec![])
+        .unwrap();
+    assert!(StateVector::from_circuit(&c).is_err());
+    assert!(DensityMatrix::from_circuit(&c).is_err());
+}
+
+// ------------------------------------------------------------------ equivalence
+
+/// A random conditioned circuit whose measurements each write a fresh clbit, so the
+/// final register gives every outcome and hence the path.
+fn random_path_circuit(seed: u64, clifford: bool) -> Circuit {
+    struct Gen {
+        rng: SeededRng,
+        n: usize,
+        m: usize,
+        next_clbit: usize,
+        clifford: bool,
+    }
+    impl Gen {
+        fn pick(&mut self, k: usize) -> usize {
+            (self.rng.next_f64() * k as f64) as usize
+        }
+        fn ops(&mut self, len: usize, depth: usize) -> Vec<Op> {
+            let mut out = Vec::new();
+            for _ in 0..len {
+                let q = self.pick(self.n);
+                let other = (q + 1 + self.pick(self.n - 1)) % self.n;
+                let angle = Angle::Value(0.1 + self.pick(60) as f64 * 0.1);
+                let kinds = if depth < 3 { 11 } else { 10 };
+                out.push(match self.pick(kinds) {
+                    0 => gate(Gate::H, q),
+                    1 => gate(Gate::S, q),
+                    2 => Op::Cx {
+                        control: q,
+                        target: other,
+                    },
+                    3 => Op::Cz { a: q, b: other },
+                    4 if !self.clifford => gate(Gate::Ry(angle), q),
+                    5 if !self.clifford => Op::Mcp {
+                        qubits: vec![q, other],
+                        lambda: angle,
+                    },
+                    6 if self.next_clbit < self.m => {
+                        self.next_clbit += 1;
+                        Op::Measure {
+                            qubit: q,
+                            clbit: self.next_clbit - 1,
+                        }
+                    }
+                    7 => Op::Reset { qubit: q },
+                    8 => Op::Swap { a: q, b: other },
+                    10 => {
+                        let c0 = self.pick(self.m);
+                        let c1 = (c0 + 1 + self.pick(self.m - 1)) % self.m;
+                        let clbits = if self.pick(2) == 0 {
+                            vec![c0]
+                        } else {
+                            vec![c0, c1]
+                        };
+                        let value = self.pick(1 << clbits.len()) as u64;
+                        let (t, e) = (1 + self.pick(5), self.pick(4));
+                        Op::IfElse {
+                            condition: Condition::register(clbits, value),
+                            then_ops: self.ops(t, depth + 1),
+                            else_ops: self.ops(e, depth + 1),
+                        }
+                    }
+                    _ => gate(Gate::X, q),
+                });
+            }
+            out
+        }
+    }
+    let mut rng = SeededRng::new(seed);
+    let n = 5 + (rng.next_f64() * 3.0) as usize;
+    let mut g = Gen {
+        rng,
+        n,
+        m: 14,
+        next_clbit: 0,
+        clifford,
+    };
+    let len = 15 + g.pick(30);
+    let ops = g.ops(len, 0);
+    let mut c = Circuit::new(n, 14);
+    for op in ops {
+        c.push(op).unwrap();
+    }
+    c
+}
+
+/// The straight-line circuit of the path a run took, from its final register (every
+/// clbit written at most once; unwritten clbits read 0).
+fn path(c: &Circuit, bits: &[bool]) -> Circuit {
+    fn walk(ops: &[Op], bits: &[bool], reg: &mut Vec<bool>, out: &mut Circuit) {
+        for op in ops {
+            match op {
+                Op::IfElse {
+                    condition,
+                    then_ops,
+                    else_ops,
+                } => {
+                    let body = if condition.holds(reg) {
+                        then_ops
+                    } else {
+                        else_ops
+                    };
+                    walk(body, bits, reg, out);
+                }
+                Op::Measure { clbit, .. } => {
+                    reg[*clbit] = bits[*clbit];
+                    out.push(op.clone()).unwrap();
+                }
+                _ => {
+                    out.push(op.clone()).unwrap();
+                }
+            }
+        }
+    }
+    let mut out = Circuit::new(c.num_qubits(), c.num_clbits());
+    walk(c.ops(), bits, &mut vec![false; c.num_clbits()], &mut out);
+    out
+}
+
+const FORCED_PARALLEL: SimOptions = SimOptions {
+    fuse: true,
+    fuse_two_qubit: true,
+    parallel_min_qubits: 0,
+    simd: true,
+    block_qubits: 0,
+    remap_min_qubits: usize::MAX,
+};
+
+/// Fused, with and without threads, blocking and remapping (results must agree bitwise).
+const EQUIVALENT: [SimOptions; 4] = [
+    SimOptions {
+        parallel_min_qubits: usize::MAX,
+        ..FORCED_PARALLEL
+    },
+    FORCED_PARALLEL,
+    SimOptions {
+        block_qubits: 3,
+        remap_min_qubits: 0,
+        ..FORCED_PARALLEL
+    },
+    SimOptions {
+        block_qubits: 3,
+        ..FORCED_PARALLEL
+    },
+];
+
+#[test]
+fn a_conditioned_run_is_its_path_run_as_a_plain_circuit() {
+    let mut paths_seen = std::collections::HashSet::new();
+    for seed in 0..120 {
+        let c = random_path_circuit(seed, false);
+        for options in EQUIVALENT
+            .into_iter()
+            .chain([SimOptions::PLAIN, SimOptions::default()])
+        {
+            let mut sv = StateVector::zero_with(c.num_qubits(), options).unwrap();
+            let bits = sv.run_circuit(&c, &mut SeededRng::new(seed)).unwrap();
+            let straight = path(&c, &bits);
+            assert!(!straight.has_conditions());
+            paths_seen.insert(format!("{seed}:{bits:?}"));
+            let mut want = StateVector::zero_with(c.num_qubits(), options).unwrap();
+            let want_bits = want
+                .run_circuit(&straight, &mut SeededRng::new(seed))
+                .unwrap();
+            assert_eq!(bits, want_bits, "seed {seed}");
+            assert_eq!(
+                sv.amplitudes(),
+                want.amplitudes(),
+                "seed {seed}, {options:?}"
+            );
+        }
+        let mut dm = DensityMatrix::zero(c.num_qubits()).unwrap();
+        let bits = dm.run_circuit(&c, &mut SeededRng::new(seed)).unwrap();
+        let mut want = DensityMatrix::zero(c.num_qubits()).unwrap();
+        assert_eq!(
+            want.run_circuit(&path(&c, &bits), &mut SeededRng::new(seed))
+                .unwrap(),
+            bits
+        );
+        assert_eq!(dm.matrix(), want.matrix(), "seed {seed}");
+        let mut mps = MpsState::zero(c.num_qubits());
+        let bits = mps.run_circuit(&c, &mut SeededRng::new(seed)).unwrap();
+        let mut want = MpsState::zero(c.num_qubits());
+        assert_eq!(
+            want.run_circuit(&path(&c, &bits), &mut SeededRng::new(seed))
+                .unwrap(),
+            bits
+        );
+        assert_eq!(
+            mps.amplitudes().unwrap(),
+            want.amplitudes().unwrap(),
+            "seed {seed}"
+        );
+    }
+    assert!(paths_seen.len() > 100);
+}
+
+#[test]
+fn stabilizer_conditioned_runs_follow_their_paths() {
+    for seed in 0..120 {
+        let c = random_path_circuit(seed, true);
+        let b = StabilizerBackend::default();
+        let bits = b.run_shot(&c, &mut SeededRng::new(seed)).unwrap();
+        assert_eq!(
+            b.run_shot(&path(&c, &bits), &mut SeededRng::new(seed))
+                .unwrap(),
+            bits
+        );
+    }
+}
+
+#[test]
+fn conditioned_runs_do_not_depend_on_threads_blocking_or_remapping() {
+    for seed in 0..120 {
+        let c = random_path_circuit(seed, false);
+        let runs: Vec<(Vec<bool>, Vec<Complex64>)> = EQUIVALENT
+            .into_iter()
+            .map(|options| {
+                let mut sv = StateVector::zero_with(c.num_qubits(), options).unwrap();
+                let bits = sv.run_circuit(&c, &mut SeededRng::new(seed)).unwrap();
+                (bits, sv.amplitudes().to_vec())
+            })
+            .collect();
+        for r in &runs[1..] {
+            assert_eq!(r, &runs[0], "seed {seed}");
+        }
+        let shots = |options: SimOptions| {
+            let mut out = Vec::new();
+            StateVectorBackend::default()
+                .with_options(options)
+                .run_shots(&c, 64, &mut SeededRng::new(seed), &mut |b| {
+                    out.push(b.to_vec())
+                })
+                .unwrap();
+            out
+        };
+        let first = shots(EQUIVALENT[0]);
+        for options in &EQUIVALENT[1..] {
+            assert_eq!(shots(*options), first, "seed {seed}");
+        }
+    }
+}

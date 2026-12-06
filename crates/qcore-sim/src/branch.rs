@@ -264,7 +264,7 @@ mod tests {
         Backend, DensityMatrixBackend, RandomSource, SeededRng, SimOptions, StabilizerBackend,
         StateVectorBackend,
     };
-    use qcore_ir::{Circuit, TimeUnit};
+    use qcore_ir::{Circuit, Condition, Gate, Op, TimeUnit};
 
     /// A random circuit on 2–5 qubits with measurements, resets and delays anywhere.
     fn random_circuit(seed: u64, clifford: bool) -> Circuit {
@@ -295,6 +295,84 @@ mod tests {
             c.measure(q, q).unwrap();
         }
         c
+    }
+
+    /// A random circuit on 2–5 qubits with measurements, resets and conditional blocks
+    /// (nested, with measurements in their bodies) anywhere.
+    fn random_conditioned(seed: u64, clifford: bool) -> Circuit {
+        let mut rng = SeededRng::new(seed ^ 0x5eed);
+        let mut pick = |k: usize| (rng.next_f64() * k as f64) as usize;
+        let n = 2 + pick(4);
+        let m = n + 3;
+        fn ops(
+            pick: &mut dyn FnMut(usize) -> usize,
+            n: usize,
+            m: usize,
+            len: usize,
+            depth: usize,
+            clifford: bool,
+        ) -> Vec<Op> {
+            (0..len)
+                .map(|_| {
+                    let q = pick(n);
+                    let other = (q + 1 + pick(n - 1)) % n;
+                    let one = |gate| Op::Gate { gate, target: q };
+                    match pick(if depth < 2 { 9 } else { 8 }) {
+                        0 => one(Gate::H),
+                        1 => one(Gate::S),
+                        2 => Op::Cx {
+                            control: q,
+                            target: other,
+                        },
+                        3 => Op::Measure {
+                            qubit: q,
+                            clbit: pick(m),
+                        },
+                        4 => Op::Reset { qubit: q },
+                        5 => one(Gate::X),
+                        6 if !clifford => one(Gate::Ry(qcore_ir::Angle::Value(
+                            0.3 + pick(20) as f64 * 0.1,
+                        ))),
+                        6 | 7 => Op::Cz { a: q, b: other },
+                        _ => {
+                            let width = 1 + pick(2);
+                            let clbits: Vec<usize> =
+                                (0..width).map(|i| (pick(m) + i) % m).collect();
+                            let clbits = if width == 2 && clbits[0] == clbits[1] {
+                                vec![clbits[0]]
+                            } else {
+                                clbits
+                            };
+                            let value = pick(1 << clbits.len()) as u64;
+                            let then_len = pick(4);
+                            let else_len = pick(3);
+                            Op::IfElse {
+                                condition: Condition::register(clbits, value),
+                                then_ops: ops(pick, n, m, then_len, depth + 1, clifford),
+                                else_ops: ops(pick, n, m, else_len, depth + 1, clifford),
+                            }
+                        }
+                    }
+                })
+                .collect()
+        }
+        let len = 6 + pick(20);
+        let mut c = Circuit::new(n, m);
+        for op in ops(&mut pick, n, m, len, 0, clifford) {
+            c.push(op).unwrap();
+        }
+        for q in 0..n {
+            c.measure(q, q).unwrap();
+        }
+        c
+    }
+
+    /// Both generators for one seed: plain, then with conditional blocks.
+    fn circuits(seed: u64, clifford: bool) -> [Circuit; 2] {
+        [
+            random_circuit(seed, clifford),
+            random_conditioned(seed, clifford),
+        ]
     }
 
     /// Budgets: nothing fits, a few nodes and one state, a tight tree, the default.
@@ -330,8 +408,7 @@ mod tests {
 
     #[test]
     fn statevector_tree_gives_the_per_shot_bits_for_every_budget() {
-        for seed in 0..60 {
-            let c = random_circuit(seed, false);
+        for (seed, c) in (0..60).flat_map(|seed| circuits(seed, false).map(|c| (seed, c))) {
             let state = 16 << c.num_qubits();
             for options in [SimOptions::default(), SimOptions::PLAIN] {
                 for noise in [None, Some(readout())] {
@@ -354,8 +431,7 @@ mod tests {
 
     #[test]
     fn stabilizer_tree_gives_the_per_shot_bits_for_every_budget() {
-        for seed in 0..60 {
-            let c = random_circuit(seed, true);
+        for (seed, c) in (0..60).flat_map(|seed| circuits(seed, true).map(|c| (seed, c))) {
             let n = c.num_qubits();
             let state = 16 * (2 * n + 1) + 2 * n + 1;
             for noise in [None, Some(readout())] {
@@ -388,8 +464,7 @@ mod tests {
             .unwrap()
             .with_delay_relaxation(20e-6, 30e-6, 0.0, None)
             .unwrap();
-        for seed in 0..16 {
-            let c = random_circuit(seed, false);
+        for (seed, c) in (0..16).flat_map(|seed| circuits(seed, false).map(|c| (seed, c))) {
             let state = 16 << (2 * c.num_qubits());
             for options in [SimOptions::default(), SimOptions::PLAIN] {
                 for noise in [None, Some(noisy.clone()), Some(idle.clone())] {

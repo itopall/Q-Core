@@ -26,6 +26,8 @@
 //!   features, and a seed gives the
 //!   same counts for a given Q-Core version and [`MpsOptions`].
 
+use crate::branch;
+use crate::frames::Frames;
 use crate::gates::{self, Mat2};
 use crate::linalg;
 use crate::noise::{self, NoiseModel, Step};
@@ -621,6 +623,8 @@ impl MpsState {
                 }
             }
             Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => {}
+            // `run_ops` expands conditional blocks before any op gets here.
+            Op::IfElse { .. } => return Err(SimError::NonUnitaryCircuit),
         }
         Ok(())
     }
@@ -1010,14 +1014,15 @@ impl MpsState {
         }
         statevector::check_bound(circuit)?;
         let mut clbits = vec![false; circuit.num_clbits()];
-        self.run_ops(circuit, None, rng, &mut clbits)?;
+        self.run_ops(circuit, None, None, rng, &mut clbits)?;
         Ok(clbits)
     }
 
     /// As [`MpsState::run_circuit`], with the errors of `noise`: each noisy gate's error
     /// is drawn when the gate runs (Pauli channels one draw, Kraus channels sampled from
     /// the state), then the readout error takes one draw per measured clbit, in clbit
-    /// order. This is the draw order of one shot of [`MpsBackend`].
+    /// order — or, in a circuit with conditional blocks, one draw right after each
+    /// measurement. This is the draw order of one shot of [`MpsBackend`].
     pub fn run_circuit_with_noise(
         &mut self,
         circuit: &Circuit,
@@ -1033,27 +1038,33 @@ impl MpsState {
         statevector::check_bound(circuit)?;
         let mut clbits = vec![false; circuit.num_clbits()];
         let gate_noise = Some(noise).filter(|n| n.has_gate_errors());
-        self.run_ops(circuit, gate_noise, rng, &mut clbits)?;
+        let readout = circuit.has_conditions().then_some(noise);
+        self.run_ops(circuit, gate_noise, readout, rng, &mut clbits)?;
         noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
         Ok(clbits)
     }
 
     /// Runs the ops, with the errors from `noise` sampled at each noisy op (before a
-    /// measurement, after any other op), in the order of the op's chain.
+    /// measurement, after any other op), in the order of the op's chain. A conditional
+    /// block runs the body its condition selects when it is reached. With `readout`,
+    /// each measurement's readout error is drawn right after it (circuits with
+    /// conditional blocks, D3 of `docs/dynamic-circuits.md`).
     fn run_ops(
         &mut self,
         circuit: &Circuit,
         noise: Option<&NoiseModel>,
+        readout: Option<&NoiseModel>,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
+        let mut frames = Frames::new(circuit.ops());
         if noise.is_none() && self.options.fuse {
             let mut fuser = Fuser::new(self.num_qubits());
-            for op in circuit.ops() {
+            while let Some(op) = frames.next(clbits) {
                 match *op {
                     Op::Measure { qubit, clbit } => {
                         fuser.flush_qubit(self, qubit)?;
-                        clbits[clbit] = self.measure(qubit, rng);
+                        clbits[clbit] = self.measure_read(qubit, readout, rng);
                     }
                     Op::Reset { qubit } => {
                         fuser.flush_qubit(self, qubit)?;
@@ -1064,12 +1075,14 @@ impl MpsState {
             }
             return fuser.flush_all(self);
         }
-        for op in circuit.ops() {
+        while let Some(op) = frames.next(clbits) {
             if noise::is_before(op) {
                 self.apply_errors(op, noise, rng)?;
             }
             match *op {
-                Op::Measure { qubit, clbit } => clbits[clbit] = self.measure(qubit, rng),
+                Op::Measure { qubit, clbit } => {
+                    clbits[clbit] = self.measure_read(qubit, readout, rng);
+                }
                 Op::Reset { qubit } => self.reset(qubit, rng),
                 _ => self.apply_unitary(op)?,
             }
@@ -1078,6 +1091,21 @@ impl MpsState {
             }
         }
         Ok(())
+    }
+
+    /// Measures `qubit`; with `readout`, then draws its readout error (one draw when
+    /// the qubit has one) and returns the bit as read.
+    fn measure_read(
+        &mut self,
+        qubit: Qubit,
+        readout: Option<&NoiseModel>,
+        rng: &mut dyn RandomSource,
+    ) -> bool {
+        let bit = self.measure(qubit, rng);
+        match readout.and_then(|m| m.flip_probability(qubit, bit)) {
+            Some(p) => bit ^ branch::draw(rng, 1.0 - p, p),
+            None => bit,
+        }
     }
 
     /// Samples and applies the error chain of `op`, in order.
@@ -1163,6 +1191,8 @@ impl Fuser {
             Op::Measure { .. } | Op::Reset { .. } => {
                 unreachable!("the caller handles measure and reset")
             }
+            // `run_ops` expands conditional blocks before any op gets here.
+            Op::IfElse { .. } => return Err(SimError::NonUnitaryCircuit),
         };
         match (self.owner[a], self.owner[b]) {
             (Some(x), Some(y)) if x == y => {

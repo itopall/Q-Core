@@ -42,7 +42,8 @@ pub enum Op {
 - `Circuit::push` validates the condition (clbits non-empty, in range, distinct, at
   most 64; `value < 2^len`) and every body op with the same rules as a top-level op,
   recursively, nesting at most 16 levels deep. New `IrError` variants:
-  `EmptyCondition`, `DuplicateClbit`, `ConditionValueOutOfRange`, `NestingTooDeep`.
+  `EmptyCondition`, `ConditionTooWide` (more than 64 clbits; added in #151),
+  `DuplicateClbit`, `ConditionValueOutOfRange`, `NestingTooDeep`.
   Empty bodies are valid (an empty `else_ops` is a plain `if`).
 - `Op::qubits()` of an `IfElse` is the sorted union of both bodies' qubits;
   `Op::is_non_unitary()` is true for it, so every path that requires a unitary

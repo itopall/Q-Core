@@ -191,6 +191,41 @@ impl Duration {
     }
 }
 
+/// Deepest nesting of [`Op::IfElse`] blocks [`Circuit::push`] accepts.
+pub const MAX_NESTING: usize = 16;
+
+/// A classical condition: true when `clbits[i]` equals bit `i` of `value` for every
+/// `i` (little-endian, as Qiskit compares a register with an integer). A single clbit
+/// is a register of length one. [`Circuit::push`] checks it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Condition {
+    pub clbits: Vec<Clbit>,
+    pub value: u64,
+}
+
+impl Condition {
+    /// True when `clbit` holds `value`.
+    pub fn bit(clbit: Clbit, value: bool) -> Self {
+        Self {
+            clbits: vec![clbit],
+            value: u64::from(value),
+        }
+    }
+
+    /// True when the register `clbits` (bit `i` of `value` is `clbits[i]`) equals `value`.
+    pub fn register(clbits: Vec<Clbit>, value: u64) -> Self {
+        Self { clbits, value }
+    }
+
+    /// Evaluates the condition on `register` (every clbit in range, as `push` checked).
+    pub fn holds(&self, register: &[bool]) -> bool {
+        self.clbits
+            .iter()
+            .enumerate()
+            .all(|(i, &c)| register[c] == (self.value >> i & 1 == 1))
+    }
+}
+
 /// One instruction of a circuit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -230,12 +265,35 @@ pub enum Op {
         duration: Duration,
     },
     Barrier,
+    /// Runs `then_ops` when `condition` holds on the classical register at this point,
+    /// else `else_ops` (either may be empty). Bodies may hold any op, nested blocks
+    /// included, up to [`MAX_NESTING`] levels.
+    IfElse {
+        condition: Condition,
+        then_ops: Vec<Op>,
+        else_ops: Vec<Op>,
+    },
 }
 
 impl Op {
     /// Qubits this operation acts on.
+    /// For an [`Op::IfElse`], the sorted union of both bodies' qubits.
     pub fn qubits(&self) -> Vec<Qubit> {
         match *self {
+            Op::IfElse {
+                ref then_ops,
+                ref else_ops,
+                ..
+            } => {
+                let mut qubits: Vec<Qubit> = then_ops
+                    .iter()
+                    .chain(else_ops)
+                    .flat_map(Op::qubits)
+                    .collect();
+                qubits.sort_unstable();
+                qubits.dedup();
+                qubits
+            }
             Op::Mcp { ref qubits, .. } => qubits.clone(),
             Op::Gate { target, .. } => vec![target],
             Op::Cx { control, target } => vec![control, target],
@@ -247,9 +305,27 @@ impl Op {
         }
     }
 
-    /// True for operations that are not unitary (measure, reset).
+    /// True for operations that are not unitary (measure, reset) and for conditional
+    /// blocks, which read the classical register.
     pub fn is_non_unitary(&self) -> bool {
-        matches!(self, Op::Measure { .. } | Op::Reset { .. })
+        matches!(
+            self,
+            Op::Measure { .. } | Op::Reset { .. } | Op::IfElse { .. }
+        )
+    }
+
+    /// Calls `f` on this op and, for an [`Op::IfElse`], on every op of its bodies
+    /// (then before else), depth first.
+    pub fn visit(&self, f: &mut dyn FnMut(&Op)) {
+        f(self);
+        if let Op::IfElse {
+            then_ops, else_ops, ..
+        } = self
+        {
+            for op in then_ops.iter().chain(else_ops) {
+                op.visit(f);
+            }
+        }
     }
 
     /// The angle this operation carries, if any.
@@ -309,6 +385,23 @@ pub enum IrError {
     EmptyObservable,
     /// A delay's duration is negative, not finite, or a non-integer number of `dt`.
     InvalidDuration,
+    /// A condition lists no clbit.
+    EmptyCondition,
+    /// A condition lists more than 64 clbits.
+    ConditionTooWide {
+        len: usize,
+    },
+    /// A condition lists a clbit twice.
+    DuplicateClbit {
+        clbit: Clbit,
+    },
+    /// A condition's value has a bit set at or above its number of clbits.
+    ConditionValueOutOfRange {
+        value: u64,
+        len: usize,
+    },
+    /// Conditional blocks nest deeper than [`MAX_NESTING`].
+    NestingTooDeep,
 }
 
 impl fmt::Display for IrError {
@@ -352,6 +445,20 @@ impl fmt::Display for IrError {
             IrError::InvalidDuration => write!(
                 f,
                 "delay duration must be finite and non-negative, and an integer in dt"
+            ),
+            IrError::EmptyCondition => write!(f, "condition needs at least one clbit"),
+            IrError::ConditionTooWide { len } => {
+                write!(f, "condition supports at most 64 clbits, got {len}")
+            }
+            IrError::DuplicateClbit { clbit } => {
+                write!(f, "clbit {clbit} used twice in one condition")
+            }
+            IrError::ConditionValueOutOfRange { value, len } => {
+                write!(f, "condition value {value} does not fit in {len} clbits")
+            }
+            IrError::NestingTooDeep => write!(
+                f,
+                "conditional blocks nest deeper than {MAX_NESTING} levels"
             ),
         }
     }
@@ -397,13 +504,50 @@ impl Circuit {
         &self.ops
     }
 
-    /// True when the circuit contains a measurement or reset.
+    /// True when the circuit contains a measurement, reset or conditional block.
     pub fn has_non_unitary(&self) -> bool {
         self.ops.iter().any(Op::is_non_unitary)
     }
 
-    /// Validates `op` against this circuit's sizes, then appends it.
+    /// True when the circuit contains an [`Op::IfElse`].
+    pub fn has_conditions(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::IfElse { .. }))
+    }
+
+    /// Calls `f` on every op, the ops inside conditional blocks included (see [`Op::visit`]).
+    pub fn visit_ops(&self, f: &mut dyn FnMut(&Op)) {
+        for op in &self.ops {
+            op.visit(f);
+        }
+    }
+
+    /// Validates `op` against this circuit's sizes, then appends it. The ops of an
+    /// [`Op::IfElse`] are validated by the same rules, recursively.
     pub fn push(&mut self, op: Op) -> Result<&mut Self, IrError> {
+        let num_params = self.check(&op, 0)?;
+        self.num_params = self.num_params.max(num_params);
+        self.ops.push(op);
+        Ok(self)
+    }
+
+    /// Checks `op` at nesting `depth`; returns the number of parameters it needs.
+    fn check(&self, op: &Op, depth: usize) -> Result<usize, IrError> {
+        if let Op::IfElse {
+            condition,
+            then_ops,
+            else_ops,
+        } = op
+        {
+            if depth >= MAX_NESTING {
+                return Err(IrError::NestingTooDeep);
+            }
+            self.check_condition(condition)?;
+            let mut num_params = 0;
+            for body_op in then_ops.iter().chain(else_ops) {
+                num_params = num_params.max(self.check(body_op, depth + 1)?);
+            }
+            return Ok(num_params);
+        }
         let qubits = op.qubits();
         for (i, &q) in qubits.iter().enumerate() {
             if q >= self.num_qubits {
@@ -416,7 +560,7 @@ impl Circuit {
                 return Err(IrError::DuplicateQubit { qubit: q });
             }
         }
-        match op {
+        match *op {
             Op::Mcp { ref qubits, .. } if qubits.is_empty() => return Err(IrError::EmptyQubitList),
             Op::Measure { clbit, .. } if clbit >= self.num_clbits => {
                 return Err(IrError::ClbitOutOfRange {
@@ -429,16 +573,44 @@ impl Circuit {
             }
             _ => {}
         }
+        let mut num_params = 0;
         if let Some(angle) = op.angle() {
             if !angle.is_finite() {
                 return Err(IrError::NonFiniteAngle);
             }
             if let Some(index) = angle.param_index() {
-                self.num_params = self.num_params.max(index + 1);
+                num_params = index + 1;
             }
         }
-        self.ops.push(op);
-        Ok(self)
+        Ok(num_params)
+    }
+
+    fn check_condition(&self, condition: &Condition) -> Result<(), IrError> {
+        let len = condition.clbits.len();
+        if len == 0 {
+            return Err(IrError::EmptyCondition);
+        }
+        if len > 64 {
+            return Err(IrError::ConditionTooWide { len });
+        }
+        for (i, &clbit) in condition.clbits.iter().enumerate() {
+            if clbit >= self.num_clbits {
+                return Err(IrError::ClbitOutOfRange {
+                    clbit,
+                    num_clbits: self.num_clbits,
+                });
+            }
+            if condition.clbits[..i].contains(&clbit) {
+                return Err(IrError::DuplicateClbit { clbit });
+            }
+        }
+        if len < 64 && condition.value >> len != 0 {
+            return Err(IrError::ConditionValueOutOfRange {
+                value: condition.value,
+                len,
+            });
+        }
+        Ok(())
     }
 
     /// A copy with every parameter replaced by `values[index]`; the result has no parameters.
@@ -452,28 +624,11 @@ impl Circuit {
         if values.iter().any(|v| !v.is_finite()) {
             return Err(IrError::NonFiniteAngle);
         }
-        let ops = self
-            .ops
-            .iter()
-            .map(|op| match *op {
-                Op::Gate { gate, target } => Op::Gate {
-                    gate: gate
-                        .angle()
-                        .map_or(gate, |a| gate.with_angle(a.bind(values))),
-                    target,
-                },
-                Op::Mcp { ref qubits, lambda } => Op::Mcp {
-                    qubits: qubits.clone(),
-                    lambda: lambda.bind(values),
-                },
-                ref other => other.clone(),
-            })
-            .collect();
         Ok(Circuit {
             num_qubits: self.num_qubits,
             num_clbits: self.num_clbits,
             num_params: 0,
-            ops,
+            ops: self.ops.iter().map(|op| bind_op(op, values)).collect(),
         })
     }
 
@@ -600,12 +755,52 @@ impl Circuit {
         self.push(Op::Barrier)
     }
 
+    /// Runs `then_ops` when `condition` holds, else `else_ops` (see [`Op::IfElse`]).
+    pub fn if_else(
+        &mut self,
+        condition: Condition,
+        then_ops: Vec<Op>,
+        else_ops: Vec<Op>,
+    ) -> Result<&mut Self, IrError> {
+        self.push(Op::IfElse {
+            condition,
+            then_ops,
+            else_ops,
+        })
+    }
+
     /// Measures qubit `i` into clbit `i` for every qubit.
     pub fn measure_all(&mut self) -> Result<&mut Self, IrError> {
         for q in 0..self.num_qubits {
             self.measure(q, q)?;
         }
         Ok(self)
+    }
+}
+
+/// `op` with every parameter replaced by `values[index]` (inside conditional blocks too).
+fn bind_op(op: &Op, values: &[f64]) -> Op {
+    match *op {
+        Op::Gate { gate, target } => Op::Gate {
+            gate: gate
+                .angle()
+                .map_or(gate, |a| gate.with_angle(a.bind(values))),
+            target,
+        },
+        Op::Mcp { ref qubits, lambda } => Op::Mcp {
+            qubits: qubits.clone(),
+            lambda: lambda.bind(values),
+        },
+        Op::IfElse {
+            ref condition,
+            ref then_ops,
+            ref else_ops,
+        } => Op::IfElse {
+            condition: condition.clone(),
+            then_ops: then_ops.iter().map(|op| bind_op(op, values)).collect(),
+            else_ops: else_ops.iter().map(|op| bind_op(op, values)).collect(),
+        },
+        ref other => other.clone(),
     }
 }
 
@@ -774,5 +969,148 @@ mod tests {
         }
         assert_eq!(TimeUnit::from_name("µs"), Some(TimeUnit::Us));
         assert_eq!(TimeUnit::from_name("ps"), None);
+    }
+
+    fn x_op(target: Qubit) -> Op {
+        Op::Gate {
+            gate: Gate::X,
+            target,
+        }
+    }
+
+    #[test]
+    fn conditions_compare_clbits_with_the_value_bits() {
+        let reg = [true, false, true];
+        assert!(Condition::bit(0, true).holds(&reg));
+        assert!(Condition::bit(1, false).holds(&reg));
+        assert!(!Condition::bit(2, false).holds(&reg));
+        // Bit i of the value is clbits[i]: c2 c0 = 1 1, c1 c2 = 0 1.
+        assert!(Condition::register(vec![0, 2], 0b11).holds(&reg));
+        assert!(Condition::register(vec![1, 2], 0b10).holds(&reg));
+        assert!(!Condition::register(vec![1, 2], 0b01).holds(&reg));
+    }
+
+    #[test]
+    fn if_else_validates_its_condition_and_bodies() {
+        let mut c = Circuit::new(2, 2);
+        let err = |c: &mut Circuit, cond: Condition, ops: Vec<Op>| {
+            c.if_else(cond, ops, Vec::new()).map(|_| ()).unwrap_err()
+        };
+        assert_eq!(
+            err(&mut c, Condition::register(vec![], 0), vec![]),
+            IrError::EmptyCondition
+        );
+        assert_eq!(
+            err(&mut c, Condition::bit(2, true), vec![]),
+            IrError::ClbitOutOfRange {
+                clbit: 2,
+                num_clbits: 2
+            }
+        );
+        assert_eq!(
+            err(&mut c, Condition::register(vec![1, 1], 0), vec![]),
+            IrError::DuplicateClbit { clbit: 1 }
+        );
+        assert_eq!(
+            err(&mut c, Condition::register(vec![0, 1], 4), vec![]),
+            IrError::ConditionValueOutOfRange { value: 4, len: 2 }
+        );
+        assert_eq!(
+            err(&mut c, Condition::register((0..65).collect(), 0), vec![]),
+            IrError::ConditionTooWide { len: 65 }
+        );
+        assert_eq!(
+            err(&mut c, Condition::bit(0, true), vec![x_op(2)]),
+            IrError::QubitOutOfRange {
+                qubit: 2,
+                num_qubits: 2
+            }
+        );
+        assert_eq!(
+            err(
+                &mut c,
+                Condition::bit(0, true),
+                vec![Op::Measure { qubit: 0, clbit: 5 }]
+            ),
+            IrError::ClbitOutOfRange {
+                clbit: 5,
+                num_clbits: 2
+            }
+        );
+        assert!(c.ops().is_empty(), "a rejected block is not appended");
+        // Bodies may use the same qubit in separate ops, and may be empty.
+        c.if_else(
+            Condition::register(vec![1, 0], 2),
+            vec![x_op(1), x_op(1), Op::Measure { qubit: 1, clbit: 0 }],
+            vec![x_op(0)],
+        )
+        .unwrap()
+        .if_else(Condition::bit(1, false), vec![], vec![])
+        .unwrap();
+        assert_eq!(c.ops()[0].qubits(), vec![0, 1]);
+        assert!(c.has_conditions() && c.has_non_unitary());
+        let mut seen = 0;
+        c.visit_ops(&mut |_| seen += 1);
+        assert_eq!(seen, 6);
+    }
+
+    #[test]
+    fn nesting_is_limited() {
+        let nest = |depth: usize| {
+            let mut op = x_op(0);
+            for _ in 0..depth {
+                op = Op::IfElse {
+                    condition: Condition::bit(0, true),
+                    then_ops: vec![op],
+                    else_ops: Vec::new(),
+                };
+            }
+            op
+        };
+        let mut c = Circuit::new(1, 1);
+        assert!(c.push(nest(MAX_NESTING)).is_ok());
+        assert_eq!(
+            c.push(nest(MAX_NESTING + 1)).map(|_| ()),
+            Err(IrError::NestingTooDeep)
+        );
+    }
+
+    #[test]
+    fn parameters_in_bodies_are_counted_and_bound() {
+        let mut c = Circuit::new(1, 1);
+        c.if_else(
+            Condition::bit(0, true),
+            vec![Op::Gate {
+                gate: Gate::Rx(Angle::param(2)),
+                target: 0,
+            }],
+            vec![Op::Gate {
+                gate: Gate::Rz(Angle::Value(f64::NAN)),
+                target: 0,
+            }],
+        )
+        .map(|_| ())
+        .unwrap_err();
+        c.if_else(
+            Condition::bit(0, true),
+            vec![],
+            vec![Op::Gate {
+                gate: Gate::Rx(Angle::param(2)),
+                target: 0,
+            }],
+        )
+        .unwrap();
+        assert_eq!(c.num_params(), 3);
+        let bound = c.bind(&[0.0, 0.0, 0.5]).unwrap();
+        let Op::IfElse { else_ops, .. } = &bound.ops()[0] else {
+            panic!("an IfElse stays an IfElse")
+        };
+        assert_eq!(
+            else_ops[0],
+            Op::Gate {
+                gate: Gate::Rx(Angle::Value(0.5)),
+                target: 0
+            }
+        );
     }
 }

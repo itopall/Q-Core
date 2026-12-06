@@ -709,7 +709,7 @@ fn gate_name(op: &Op) -> Option<&'static str> {
         Op::Measure { .. } => "measure",
         Op::Reset { .. } => "reset",
         Op::Delay { .. } => "delay",
-        Op::Barrier => return None,
+        Op::Barrier | Op::IfElse { .. } => return None,
     })
 }
 
@@ -1282,9 +1282,11 @@ impl NoiseModel {
 
     /// Runs `circuit` on `state` with this model's errors, writing measurements into
     /// `clbits`: Kraus models sample during the run ([`Self::run_trajectory`]), Pauli-only
-    /// models pre-sample their errors (one draw per noisy op, in op order), then the
-    /// readout error takes one draw per measured clbit, in clbit order. This is the draw
-    /// order of one shot of the state-vector backend.
+    /// models pre-sample their errors (one draw per noisy op, in op order, the ops of
+    /// both bodies of a conditional block included), then the readout error takes one
+    /// draw per measured clbit, in clbit order — or, in a circuit with conditional
+    /// blocks, one draw right after each measurement. This is the draw order of one
+    /// shot of the state-vector backend.
     pub(crate) fn run(
         &self,
         state: &mut StateVector,
@@ -1292,12 +1294,13 @@ impl NoiseModel {
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
+        let readout = circuit.has_conditions().then_some(self);
         if self.has_kraus() {
             self.run_trajectory(state, circuit, rng, clbits)?;
         } else if self.has_gate_errors() {
-            state.run_ops(&self.sample_errors(circuit, rng)?, rng, clbits)?;
+            state.run_ops(&self.sample_errors(circuit, rng)?, rng, clbits, readout)?;
         } else {
-            state.run_ops(circuit, rng, clbits)?;
+            state.run_ops(circuit, rng, clbits, readout)?;
         }
         self.misread(clbits, &measured_clbits(circuit), rng);
         Ok(())
@@ -1306,7 +1309,9 @@ impl NoiseModel {
     /// Runs `circuit` on `state` with Kraus errors sampled during the run: gates between
     /// noisy points run fused; at each Kraus channel the queued ops run and a Kraus
     /// operator is sampled (one draw); Pauli errors are sampled when their op is reached
-    /// (one draw per channel) and queued as gates. Measurements write into `clbits`.
+    /// (one draw per channel) and queued as gates. At a conditional block the queued ops
+    /// run, the condition is read, and only the selected body runs (with its errors).
+    /// Measurements write into `clbits`.
     pub(crate) fn run_trajectory(
         &self,
         state: &mut StateVector,
@@ -1314,66 +1319,63 @@ impl NoiseModel {
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
-        let (n, m) = (circuit.num_qubits(), circuit.num_clbits());
-        let valid =
-            "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers";
-        let mut queued = Circuit::new(n, m);
-        for op in circuit.ops() {
-            let before = is_before(op);
-            if !before {
-                queued.push(op.clone()).expect(valid);
-            }
-            for step in self.steps(op, rng)? {
-                match step {
-                    Step::Paulis(paulis) => {
-                        for p in paulis {
-                            queued.push(p).expect(valid);
-                        }
-                    }
-                    Step::Kraus(channel, q) => {
-                        state.run_ops(&queued, rng, clbits)?;
-                        queued = Circuit::new(n, m);
-                        channel.apply(state, q, rng);
-                    }
-                    Step::TwoQubitKraus(channel, q0, q1) => {
-                        state.run_ops(&queued, rng, clbits)?;
-                        queued = Circuit::new(n, m);
-                        channel.apply(state, q0, q1, rng);
-                    }
-                }
-            }
-            if before {
-                queued.push(op.clone()).expect(valid);
-            }
-        }
-        state.run_ops(&queued, rng, clbits)
+        let mut t = Trajectory {
+            model: self,
+            readout: circuit.has_conditions().then_some(self),
+            queued: Circuit::new(circuit.num_qubits(), circuit.num_clbits()),
+        };
+        t.run(state, circuit.ops(), rng, clbits)?;
+        t.flush(state, rng, clbits)
     }
 
     /// The circuit with one sampled error at each noisy op, as X/Y/Z gates (before a
-    /// measurement, after any other op); one draw from `rng` per noisy op, in op order.
+    /// measurement, after any other op); one draw from `rng` per noisy op, in op order,
+    /// through both bodies of every conditional block (then before else), so the draws
+    /// do not depend on the outcomes. The errors of a body that does not run are dropped.
     pub(crate) fn sample_errors(
         &self,
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
     ) -> Result<Circuit, SimError> {
-        let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
-        let valid =
-            "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers";
         debug_assert!(!self.has_kraus(), "Kraus errors are sampled during the run");
-        for op in circuit.ops() {
+        let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+        for op in self.sample_ops(circuit.ops(), rng)? {
+            out.push(op).expect(
+                "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers",
+            );
+        }
+        Ok(out)
+    }
+
+    fn sample_ops(&self, ops: &[Op], rng: &mut dyn RandomSource) -> Result<Vec<Op>, SimError> {
+        let mut out = Vec::with_capacity(ops.len());
+        for op in ops {
+            if let Op::IfElse {
+                condition,
+                then_ops,
+                else_ops,
+            } = op
+            {
+                let then_ops = self.sample_ops(then_ops, rng)?;
+                let else_ops = self.sample_ops(else_ops, rng)?;
+                out.push(Op::IfElse {
+                    condition: condition.clone(),
+                    then_ops,
+                    else_ops,
+                });
+                continue;
+            }
             let before = is_before(op);
             if !before {
-                out.push(op.clone()).expect(valid);
+                out.push(op.clone());
             }
             for step in self.steps(op, rng)? {
                 if let Step::Paulis(paulis) = step {
-                    for p in paulis {
-                        out.push(p).expect(valid);
-                    }
+                    out.extend(paulis);
                 }
             }
             if before {
-                out.push(op.clone()).expect(valid);
+                out.push(op.clone());
             }
         }
         Ok(out)
@@ -1386,6 +1388,14 @@ impl NoiseModel {
             .find(|(q, _)| *q == qubit)
             .map(|(_, e)| e)
             .or(self.readout.as_ref())
+    }
+
+    /// The probability that a measurement of `qubit` with outcome `bit` is read as the
+    /// other value, if the qubit has a readout error (drawn at the measurement in a
+    /// circuit with conditional blocks, as one outcome-tree point).
+    pub(crate) fn flip_probability(&self, qubit: Qubit, bit: bool) -> Option<f64> {
+        self.readout_for(qubit)
+            .map(|r| if bit { r.p0_given_1 } else { r.p1_given_0 })
     }
 
     /// Applies the readout errors to every clbit a measurement writes (`measured[c]` is
@@ -1402,6 +1412,82 @@ impl NoiseModel {
                 *bit = r.read(*bit, rng);
             }
         }
+    }
+}
+
+/// The state of one Kraus trajectory ([`NoiseModel::run_trajectory`]): the ops queued
+/// since the last Kraus channel or conditional block.
+struct Trajectory<'m> {
+    model: &'m NoiseModel,
+    readout: Option<&'m NoiseModel>,
+    queued: Circuit,
+}
+
+impl Trajectory<'_> {
+    const VALID: &'static str =
+        "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers";
+
+    /// Runs the queued ops and empties the queue.
+    fn flush(
+        &mut self,
+        state: &mut StateVector,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+    ) -> Result<(), SimError> {
+        let (n, m) = (self.queued.num_qubits(), self.queued.num_clbits());
+        let queued = std::mem::replace(&mut self.queued, Circuit::new(n, m));
+        state.run_ops(&queued, rng, clbits, self.readout)
+    }
+
+    fn run(
+        &mut self,
+        state: &mut StateVector,
+        ops: &[Op],
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+    ) -> Result<(), SimError> {
+        for op in ops {
+            if let Op::IfElse {
+                condition,
+                then_ops,
+                else_ops,
+            } = op
+            {
+                self.flush(state, rng, clbits)?;
+                let body = if condition.holds(clbits) {
+                    then_ops
+                } else {
+                    else_ops
+                };
+                self.run(state, body, rng, clbits)?;
+                continue;
+            }
+            let before = is_before(op);
+            if !before {
+                self.queued.push(op.clone()).expect(Self::VALID);
+            }
+            for step in self.model.steps(op, rng)? {
+                match step {
+                    Step::Paulis(paulis) => {
+                        for p in paulis {
+                            self.queued.push(p).expect(Self::VALID);
+                        }
+                    }
+                    Step::Kraus(channel, q) => {
+                        self.flush(state, rng, clbits)?;
+                        channel.apply(state, q, rng);
+                    }
+                    Step::TwoQubitKraus(channel, q0, q1) => {
+                        self.flush(state, rng, clbits)?;
+                        channel.apply(state, q0, q1, rng);
+                    }
+                }
+            }
+            if before {
+                self.queued.push(op.clone()).expect(Self::VALID);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1442,9 +1528,15 @@ fn pauli_op(p: Pauli, target: Qubit) -> Op {
 }
 
 /// For each clbit, the qubit whose measurement writes it last (`None` if never
-/// measured).
+/// measured): the clbits [`NoiseModel::misread`] applies readout errors to at the end
+/// of a shot. All `None` for a circuit with conditional blocks, whose readout errors
+/// are drawn at each measurement instead, so a condition reads the misread bit
+/// (`docs/dynamic-circuits.md`, D3).
 pub(crate) fn measured_clbits(circuit: &Circuit) -> Vec<Option<Qubit>> {
     let mut measured = vec![None; circuit.num_clbits()];
+    if circuit.has_conditions() {
+        return measured;
+    }
     for op in circuit.ops() {
         if let Op::Measure { qubit, clbit } = *op {
             measured[clbit] = Some(qubit);

@@ -372,7 +372,7 @@ fn run(c: &Circuit, v: Variant, noise: Noise) -> StateVector {
     let n = c.num_qubits();
     let mut sv = StateVector::zero_with(2 * n, SimOptions::default()).unwrap();
     if v == Variant::RowCol && noise == Noise::None {
-        sv.run_ops(&rowcol_circuit(c), &mut SeededRng::new(0), &mut [])
+        sv.run_ops(&rowcol_circuit(c), &mut SeededRng::new(0), &mut [], None)
             .unwrap();
         return sv;
     }
