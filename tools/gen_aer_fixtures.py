@@ -58,6 +58,14 @@ simulated with AerSimulator(method="statevector"), and written to:
   commuting groups, basis change, measurement), each group's outcome distribution
   from AerSimulator(method="density_matrix"), plus the exact noiseless value from
   qiskit.quantum_info.Statevector.
+- fixtures/aer/m11_feed_forward.json — dynamic circuits (teleportation, one repeat-until-success
+  round, a three-qubit bit-flip code), Qiskit's own qasm3.dumps text with if_test on a
+  clbit, if_test on register values and if_else, each noiseless and noisy (one case with a
+  readout error that a later if_test reads): the exact probability of each final clbit string
+  and the outcome-averaged state from a deferred-measurement twin on
+  AerSimulator(method="density_matrix"), each outcome path's normalised state, Pauli
+  expectations, and the probe that Aer's conditions read the misread bit. The generator
+  checks every case against Aer's own run of the dynamic circuit (counts, shot states).
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -94,6 +102,7 @@ OUT_M8 = FIXTURES / "m8_density_matrix.json"
 OUT_M9 = FIXTURES / "m9_noise_parity.json"
 OUT_ESTIMATOR = FIXTURES / "estimator.json"
 OUT_DELAY = FIXTURES / "delay_noise.json"
+OUT_M11 = FIXTURES / "m11_feed_forward.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -221,6 +230,7 @@ def main():
     write_m9()
     write_delay()
     write_estimator()
+    write_m11()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -1790,6 +1800,413 @@ def write_estimator():
                                         "measured group; qiskit.quantum_info.Statevector for the noiseless value")
     OUT_ESTIMATOR.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} estimator cases to {OUT_ESTIMATOR}")
+
+
+# ---------------------------------------------------------------- M11: classical feed-forward
+#
+# Circuits with `if_test` / `if_else` on measured clbits. Aer's density_matrix method
+# samples every mid-circuit measurement, so one run's final state is one outcome path.
+# The exact reference is therefore the outcome tree: `outcome_tree` runs every gate
+# segment on Aer (set_density_matrix -> gates under the noise model -> save_density_matrix)
+# and only projects (P rho P) and resolves the conditions between segments. Each leaf's
+# normalised state is then checked against the per-shot density matrices of a plain Aer run
+# of the whole circuit, and the leaf probabilities against its sampled counts (5σ).
+
+M11_SHOTS = 20_000
+
+
+def teleportation(theta, phi):
+    """Teleport q0 = Rz(phi) Ry(theta)|0⟩ to q2: Z on c[0], X on c[1], each its own `if`."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(3, "q"), ClassicalRegister(2, "c")
+    qc = QuantumCircuit(q, c)
+    qc.ry(theta, 0)
+    qc.rz(phi, 0)
+    qc.h(1)
+    qc.cx(1, 2)
+    qc.cx(0, 1)
+    qc.h(0)
+    qc.measure(0, c[0])
+    qc.measure(1, c[1])
+    with qc.if_test((c[1], 1)):
+        qc.x(2)
+    with qc.if_test((c[0], 1)):
+        qc.z(2)
+    return qc
+
+
+def repeat_until_success_round():
+    """One round: a phase kicked onto an ancilla; outcome 1 (failure) undoes the target's
+    rotation, outcome 0 (success) applies a different one, as `if` / `else`."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(1, "c")
+    qc = QuantumCircuit(q, c)
+    qc.ry(1.1, 0)
+    qc.h(1)
+    qc.cp(0.9, 1, 0)
+    qc.h(1)
+    qc.measure(1, c[0])
+    with qc.if_test((c[0], 1)) as failure:
+        qc.rz(-0.45, 0)
+        qc.x(0)
+    with failure:
+        qc.ry(0.3, 0)
+        qc.s(0)
+    return qc
+
+
+def bit_flip_code(error):
+    """Encode ry(0.8) rz(0.5)|0⟩ on q0..q2, inject `error(qc)`, measure the syndrome of
+    (q0,q1) and (q1,q2) on q3/q4 into a 2-bit register, correct on register values."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, syn = QuantumRegister(5, "q"), ClassicalRegister(2, "syn")
+    qc = QuantumCircuit(q, syn)
+    qc.ry(0.8, 0)
+    qc.rz(0.5, 0)
+    qc.cx(0, 1)
+    qc.cx(0, 2)
+    error(qc)
+    qc.cx(0, 3)
+    qc.cx(1, 3)
+    qc.cx(1, 4)
+    qc.cx(2, 4)
+    qc.measure(3, syn[0])
+    qc.measure(4, syn[1])
+    with qc.if_test((syn, 1)):
+        qc.x(0)
+    with qc.if_test((syn, 3)):
+        qc.x(1)
+    with qc.if_test((syn, 2)):
+        qc.x(2)
+    return qc
+
+
+def _partial_flip_q1(qc):
+    qc.rx(1.2, 1)
+
+
+def _flip_q0(qc):
+    qc.x(0)
+
+
+def _flip_q2(qc):
+    qc.x(2)
+
+
+M11_NOISE_TELEPORT = {"one_qubit": {"depolarizing": 0.02}, "two_qubit": {"depolarizing": 0.05}}
+M11_NOISE_RUS = {"one_qubit": {"amplitude_damping": 0.06},
+                 "two_qubit": {"pauli": {"XI": 0.03, "ZZ": 0.02}}}
+M11_NOISE_CODE = {"one_qubit": {"depolarizing": 0.01}, "two_qubit": {"depolarizing": 0.03}}
+
+def m11_cases():
+    """(name, circuit, noise spec or None); built on demand, so the circuits do not shift
+    the global ids Qiskit gives the custom gates of the fixtures written before."""
+    return [
+        ("teleportation", teleportation(1.1, 0.7), None),
+        ("teleportation_depolarizing", teleportation(1.1, 0.7), M11_NOISE_TELEPORT),
+        ("rus_round", repeat_until_success_round(), None),
+        ("rus_round_damping_pauli", repeat_until_success_round(), M11_NOISE_RUS),
+        ("bit_flip_code_partial_flip_q1", bit_flip_code(_partial_flip_q1), None),
+        ("bit_flip_code_partial_flip_q1_depolarizing", bit_flip_code(_partial_flip_q1), M11_NOISE_CODE),
+        ("bit_flip_code_x_q0", bit_flip_code(_flip_q0), None),
+        ("bit_flip_code_x_q0_depolarizing", bit_flip_code(_flip_q0), M11_NOISE_CODE),
+        ("bit_flip_code_x_q2", bit_flip_code(_flip_q2), None),
+        ("bit_flip_code_x_q2_depolarizing", bit_flip_code(_flip_q2), M11_NOISE_CODE),
+        ("teleportation_readout_depolarizing", teleportation(1.1, 0.7),
+         dict(M11_NOISE_TELEPORT, readout=[0.08, 0.12])),
+    ]
+
+
+def _condition_holds(condition, cbits, cindex):
+    from qiskit import ClassicalRegister
+
+    target, value = condition
+    if isinstance(target, ClassicalRegister):
+        return sum(cbits[cindex[b]] << k for k, b in enumerate(target)) == value
+    return cbits[cindex[target]] == value
+
+
+def outcome_tree(qc, nm):
+    """Every outcome path of `qc` as {bitstring: (probability, normalised density matrix)},
+    gates and noise on Aer, projections between segments in numpy. Every clbit is written
+    at most once, so a path is identified by the final clbit string (highest clbit first)."""
+    import numpy as np
+    from qiskit.circuit import IfElseOp
+    from qiskit.quantum_info import DensityMatrix
+    from qiskit_aer.library import SetDensityMatrix
+
+    n = qc.num_qubits
+    qindex = {q: i for i, q in enumerate(qc.qubits)}
+    cindex = {c: i for i, c in enumerate(qc.clbits)}
+    sim = AerSimulator(method="density_matrix", noise_model=nm)
+    leaves = {}
+
+    def flush(segment, rho):
+        if not segment:
+            return rho
+        seg = QuantumCircuit(n)
+        seg.append(SetDensityMatrix(DensityMatrix(rho)), range(n))
+        for operation, qubits in segment:
+            seg.append(operation, qubits)
+        seg.save_density_matrix()
+        return np.asarray(sim.run(seg).result().data()["density_matrix"])
+
+    def go(i, rho, weight, cbits, written, segment):
+        data = qc.data
+        while i < len(data):
+            inst = data[i]
+            op = inst.operation
+            if op.name == "measure":
+                rho = flush(segment, rho)
+                (q,), (c,) = [qindex[x] for x in inst.qubits], [cindex[x] for x in inst.clbits]
+                assert c not in written, "fixture circuits write every clbit once"
+                idx = np.arange(2**n)
+                for outcome in (0, 1):
+                    keep = ((idx >> q) & 1) == outcome
+                    branch = np.where(np.outer(keep, keep), rho, 0)
+                    p = float(np.real(np.trace(branch)))
+                    if p > 1e-14:
+                        nxt = list(cbits)
+                        nxt[c] = outcome
+                        go(i + 1, branch / p, weight * p, nxt, written | {c}, [])
+                return
+            if isinstance(op, IfElseOp):
+                block = op.blocks[0] if _condition_holds(op.condition, cbits, cindex) else (
+                    op.blocks[1] if len(op.blocks) > 1 else None)
+                if block is not None:
+                    mapping = [qindex[x] for x in inst.qubits]
+                    for sub in block.data:
+                        assert sub.operation.name not in ("measure", "if_else"), "no nested control flow"
+                        segment = segment + [(sub.operation, [mapping[block.find_bit(x).index] for x in sub.qubits])]
+            else:
+                assert op.name != "barrier", "fixture circuits have no barriers"
+                segment = segment + [(op, [qindex[x] for x in inst.qubits])]
+            i += 1
+        rho = flush(segment, rho)
+        key = "".join(str(b) for b in reversed(cbits))
+        assert key not in leaves, key
+        leaves[key] = (weight, rho)
+
+    zero = np.zeros((2**n, 2**n), dtype=complex)
+    zero[0, 0] = 1.0
+    go(0, zero, 1.0, [0] * qc.num_clbits, frozenset(), [])
+    assert abs(sum(w for w, _ in leaves.values()) - 1.0) < 1e-12
+    return leaves
+
+
+def noise_kraus(spec, gate):
+    """Kraus operators of the error Aer's model applies after the one-qubit `gate` (None
+    without one): the same error entries `rules_noise_model` adds."""
+    from qiskit.quantum_info import Kraus
+
+    assert gate.num_qubits == 1, "conditioned gates of the fixtures are one-qubit"
+    if "one_qubit" not in spec or gate.name not in ONE_QUBIT_GATES:
+        return None
+    return list(Kraus(quantum_error(spec["one_qubit"]).to_quantumchannel()).data)
+
+
+def deferred_twin(qc, spec):
+    """The deferred-measurement twin of the dynamic circuit `qc`, to run on Aer's
+    density_matrix method without any measurement: `measure q -> c` is a CX from q onto a
+    fresh record qubit (after it, the readout confusion of `spec` as a classical flip
+    channel on the record), a conditioned gate is the gate on the target when the records
+    of the condition read its value (the complement for `else`), and its noise is a Kraus
+    instruction {P_other ⊗ I, P_match ⊗ K_i} on (target, records), so it applies only when
+    the branch runs. CX and controlled gates are unitary matrices, which the noise model
+    does not name; unconditioned gates keep their names. Returns (circuit, records) with
+    `records[c]` the record qubit of clbit c's last write."""
+    import numpy as np
+    from qiskit.circuit import IfElseOp
+    from qiskit.circuit.library import CXGate
+    from qiskit.circuit.library import UnitaryGate
+    from qiskit.quantum_info import Kraus
+
+    n = qc.num_qubits
+    measures = sum(1 for inst in qc.data if inst.operation.name == "measure")
+    twin = QuantumCircuit(n + measures)
+    qindex = {q: i for i, q in enumerate(qc.qubits)}
+    cindex = {c: i for i, c in enumerate(qc.clbits)}
+    records = {}
+    cx = np.asarray(CXGate().to_matrix())
+    next_record = n
+    for inst in qc.data:
+        op = inst.operation
+        qubits = [qindex[x] for x in inst.qubits]
+        if op.name == "measure":
+            rec = next_record
+            next_record += 1
+            twin.append(UnitaryGate(cx), [qubits[0], rec])
+            if "readout" in spec:
+                p01, p10 = spec["readout"]
+                twin.append(Kraus([np.sqrt(1 - p01) * np.diag([1.0, 0.0]),
+                                   np.sqrt(p01) * np.array([[0.0, 0.0], [1.0, 0.0]]),
+                                   np.sqrt(1 - p10) * np.diag([0.0, 1.0]),
+                                   np.sqrt(p10) * np.array([[0.0, 1.0], [0.0, 0.0]])]), [rec])
+            records[cindex[inst.clbits[0]]] = rec
+        elif isinstance(op, IfElseOp):
+            target, value = op.condition
+            bits = list(target) if hasattr(target, "__len__") else [target]
+            controls = [records[cindex[b]] for b in bits]
+            match = np.zeros(2 ** len(controls))
+            match[int(value)] = 1.0  # `True` would index as a mask; bit i of the value is bit i of the register
+            for block, matching in zip(op.blocks, (True, False)):
+                projector = np.diag(match if matching else 1.0 - match)
+                other = np.eye(len(match)) - projector
+                mapping = [qindex[x] for x in inst.qubits]
+                for sub in block.data:
+                    assert sub.operation.name not in ("measure", "if_else"), "no nested control flow"
+                    (t,) = [mapping[block.find_bit(x).index] for x in sub.qubits]
+                    qargs = [t] + controls
+                    gate = np.asarray(sub.operation.to_matrix())
+                    twin.append(UnitaryGate(np.kron(projector, gate) + np.kron(other, np.eye(2))), qargs)
+                    ks = noise_kraus(spec, sub.operation)
+                    if ks is not None:
+                        twin.append(Kraus([np.kron(projector, k) for k in ks] + [np.kron(other, np.eye(2))]), qargs)
+        else:
+            assert op.name != "barrier", "fixture circuits have no barriers"
+            twin.append(op, qubits)
+    return twin, records
+
+
+def twin_reference(qc, spec, nm):
+    """Exact reference from the twin on Aer's density_matrix method: the probability of
+    each final clbit string (the diagonal over the records of the last writes) and the
+    outcome-averaged state of the system qubits (the records traced out)."""
+    import numpy as np
+    from qiskit.quantum_info import DensityMatrix, partial_trace
+
+    twin, records = deferred_twin(qc, spec if spec is not None else {})
+    n, total = qc.num_qubits, twin.num_qubits
+    twin.save_density_matrix()
+    rho = np.asarray(AerSimulator(method="density_matrix", noise_model=nm).run(twin).result().data()["density_matrix"])
+    system = partial_trace(DensityMatrix(rho), list(range(n, total))).data
+    probabilities = {}
+    for i, p in enumerate(np.real(np.diag(rho))):
+        bits = [(i >> records[c]) & 1 if c in records else 0 for c in range(qc.num_clbits)]
+        key = "".join(str(b) for b in reversed(bits))
+        probabilities[key] = probabilities.get(key, 0.0) + float(p)
+    probabilities = {k: p for k, p in probabilities.items() if p > 1e-15}
+    assert abs(sum(probabilities.values()) - 1.0) < 1e-12
+    return probabilities, system
+
+
+def check_against_aer(name, qc, nm, probabilities, average, leaves):
+    """The twin's reference against Aer's own run of the dynamic circuit: sampled path
+    frequencies (5σ) and the mean of the per-shot states (0.02, 5σ of an element's mean).
+    With `leaves` (no readout error, so a path fixes the state): the tree's states against
+    the per-shot states and Aer's `conditional=True` saves (1e-10), and the tree's average
+    against the twin's (1e-10)."""
+    import numpy as np
+
+    run = qc.copy()
+    run.save_density_matrix(pershot=True, label="shots")
+    run.save_density_matrix(conditional=True, label="cond")
+    run.save_probabilities_dict(conditional=True, label="cond_probabilities")
+    result = AerSimulator(method="density_matrix", noise_model=nm).run(
+        run, shots=M11_SHOTS, seed_simulator=11, memory=True).result()
+    data = result.data()
+    memory = [m.replace(" ", "") for m in result.get_memory()]
+    seen = {}
+    for bits in memory:
+        seen[bits] = seen.get(bits, 0) + 1
+    for bits in set(seen) | set(probabilities):
+        p = probabilities.get(bits, 0.0)
+        sigma = math.sqrt(max(p * (1 - p), 1e-12) / M11_SHOTS)
+        assert abs(seen.get(bits, 0) / M11_SHOTS - p) <= 5 * sigma + 1e-9, f"{name}: {bits} Aer {seen.get(bits, 0) / M11_SHOTS} vs twin {p}"
+    mean = np.mean([np.asarray(r) for r in data["shots"]], axis=0)
+    assert float(np.max(np.abs(mean - average))) < 0.02, f"{name}: mean of Aer's shot states differs from the twin"
+    if leaves is None:
+        return
+    assert set(leaves) == set(probabilities), name
+    for bits, (p, rho) in leaves.items():
+        assert abs(p - probabilities[bits]) < 1e-12, f"{name}: {bits} tree {p} vs twin {probabilities[bits]}"
+    tree_average = sum(w * rho for w, rho in leaves.values())
+    assert float(np.max(np.abs(tree_average - average))) < 1e-10, f"{name}: tree and twin averages differ"
+    for bits, rho in zip(memory, data["shots"]):
+        diff = float(np.max(np.abs(np.asarray(rho) - leaves[bits][1])))
+        assert diff < 1e-10, f"{name}: path {bits} differs from Aer's shot state by {diff}"
+    width = qc.num_clbits
+    for key, rho in data["cond"].items():
+        bits = format(int(key, 16), f"0{width}b")
+        diff = float(np.max(np.abs(np.asarray(rho) - leaves[bits][1])))
+        assert diff < 1e-10, f"{name}: conditional state {bits} differs by {diff}"
+        diag = np.real(np.diag(leaves[bits][1]))
+        for index, p in data["cond_probabilities"][key].items():
+            assert abs(p - diag[index]) < 1e-10, f"{name}: conditional probabilities {bits}"
+
+
+def readout_condition_probe():
+    """Aer's conditions read the recorded (misread) bit, not the true outcome: qubit 0 is
+    read wrongly with certainty, qubit 1 is read correctly and flipped when clbit 0 is 1."""
+    from qiskit_aer.noise import NoiseModel, ReadoutError
+
+    rows = []
+    for true_bit in (0, 1):
+        qc = QuantumCircuit(2, 2)
+        if true_bit:
+            qc.x(0)
+        qc.measure(0, 0)
+        with qc.if_test((qc.clbits[0], 1)):
+            qc.x(1)
+        qc.measure(1, 1)
+        nm = NoiseModel()
+        nm.add_readout_error(ReadoutError([[0.0, 1.0], [1.0, 0.0]]), [0])
+        counts = AerSimulator(method="density_matrix", noise_model=nm).run(
+            qc, shots=256, seed_simulator=3).result().get_counts()
+        misread = 1 - true_bit
+        expected = f"{misread}{misread}"  # clbit 1 = clbit 0 only if the condition read the misread bit
+        assert counts == {expected: 256}, counts
+        rows.append({"true_outcome": true_bit, "recorded": misread, "counts": counts,
+                     "condition_read": "recorded"})
+    return {"name": "condition_reads_the_misread_bit", "rows": rows}
+
+
+def write_m11():
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+
+    def pairs(rho):
+        return [[float(z.real), float(z.imag)] for z in np.asarray(rho).reshape(-1)]
+
+    rng = np.random.default_rng(11)
+    cases = []
+    for name, qc, spec in m11_cases():
+        tqc = to_qcore_basis(qc)
+        nm = rules_noise_model(spec) if spec is not None else None
+        probabilities, average = twin_reference(tqc, spec, nm)
+        # With a readout error a path no longer fixes the state, so no per-path states.
+        leaves = None if spec is not None and "readout" in spec else outcome_tree(tqc, nm)
+        check_against_aer(name, tqc, nm, probabilities, average, leaves)
+        n = tqc.num_qubits
+        expectations = [{"label": label, "value": float(np.real(np.trace(average @ Pauli(label).to_matrix())))}
+                        for label in density_matrix_labels(n, rng)]
+        case = {"name": name, "num_qubits": n, "num_clbits": tqc.num_clbits,
+                "qasm": qasm3.dumps(tqc), "noise": spec,
+                "probabilities": probabilities, "density_matrix": pairs(average)}
+        if leaves is not None:
+            case["branches"] = [{"clbits": bits, "probability": float(w), "density_matrix": pairs(rho)}
+                                for bits, (w, rho) in sorted(leaves.items())]
+        case["expectations"] = expectations
+        cases.append(case)
+    probe = readout_condition_probe()
+    generator = dict(GENERATOR, method="deferred-measurement twin on AerSimulator(method='density_matrix') "
+                                       "(CX onto a record qubit per measure, readout confusion as a flip "
+                                       "channel on the record, conditioned gates as controlled unitaries "
+                                       "with their noise as Kraus on target + records): probabilities of "
+                                       "the final clbit string (highest clbit first) and density_matrix, "
+                                       "the outcome-averaged state of the circuit's qubits, row-major as "
+                                       "[re, im] pairs; branches (cases without readout error) hold each "
+                                       "path's normalised state from gate segments run on Aer with "
+                                       "projections between them; expectations Tr(rho P) of the averaged "
+                                       f"state; every case checked against Aer's run of the dynamic "
+                                       f"circuit ({M11_SHOTS} shots: counts 5σ, mean shot state 0.02; "
+                                       "per path, per-shot and conditional=True states 1e-10)")
+    OUT_M11.write_text(json.dumps({"generator": generator, "cases": cases, "aer_probes": [probe]},
+                                  indent=1) + "\n")
+    print(f"wrote {len(cases)} feed-forward cases to {OUT_M11}")
 
 
 if __name__ == "__main__":
