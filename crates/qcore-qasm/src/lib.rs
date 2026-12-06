@@ -241,7 +241,11 @@ c[2] = measure b[0];
                 2,
                 "unknown parameter or constant `theta`",
             ),
-            ("qubit[1] q;\nif (c) x q[0];", 2, "`if` is not supported"),
+            (
+                "qubit[1] q;\nwhile (c) x q[0];",
+                2,
+                "`while` is not supported",
+            ),
             ("qubit[1] q;\nx q[1];", 2, "out of range"),
             ("qubit[1] q;\nx r[0];", 2, "undeclared register"),
             ("qubit[1] q;\nrz(1/0) q[0];", 2, "division by zero"),

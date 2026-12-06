@@ -854,6 +854,110 @@ impl branch::Walker for Walker<'_> {
     }
 }
 
+/// The result of [`DensityMatrix::outcome_average`]: a dynamic circuit's exact
+/// output, averaged over every outcome of its measurements and readout errors.
+#[derive(Clone, Debug)]
+pub struct OutcomeAverage {
+    /// Each final register value that occurs, with its probability (summing to 1 up
+    /// to the dropped branches), ordered by the register as a `Vec<bool>` (clbit 0
+    /// first).
+    pub registers: Vec<(Vec<bool>, f64)>,
+    /// `Σ p ρ` over the outcome paths: the state a shot leaves, averaged.
+    pub rho: DensityMatrix,
+    /// The number of outcome paths walked.
+    pub paths: usize,
+}
+
+impl DensityMatrix {
+    /// Default limit on the outcome paths [`DensityMatrix::outcome_average`] walks.
+    pub const DEFAULT_MAX_BRANCHES: usize = 1 << 16;
+
+    /// A branch whose probability given its parent is at most this is dropped: such
+    /// outcomes are rounding of impossible ones, and following them would divide by
+    /// rounding noise and multiply the paths.
+    pub const NEGLIGIBLE_BRANCH: f64 = 1e-15;
+
+    /// The exact output of a bound `circuit` with measurements, conditional blocks and
+    /// `noise` (gate errors as channels, readout errors as branches): the probability of
+    /// every final register value and the state averaged over all outcomes
+    /// (`docs/dynamic-circuits.md`, D5). Walks the outcome tree depth first, both
+    /// branches of every measurement and readout error, with one ρ per level of the
+    /// current path; at most [`Self::DEFAULT_MAX_BRANCHES`] paths, else
+    /// [`SimError::TooManyBranches`]. Readout errors act on the bit each measurement
+    /// writes (as in conditioned circuits), which gives the final registers the same
+    /// distribution as the shot backends' end-of-shot draws.
+    pub fn outcome_average(
+        circuit: &Circuit,
+        noise: Option<&NoiseModel>,
+        options: SimOptions,
+    ) -> Result<OutcomeAverage, SimError> {
+        Self::outcome_average_with_limit(circuit, noise, options, Self::DEFAULT_MAX_BRANCHES)
+    }
+
+    /// [`Self::outcome_average`] with at most `max_branches` outcome paths.
+    pub fn outcome_average_with_limit(
+        circuit: &Circuit,
+        noise: Option<&NoiseModel>,
+        options: SimOptions,
+        max_branches: usize,
+    ) -> Result<OutcomeAverage, SimError> {
+        use branch::Walker as _;
+        statevector::check_bound(circuit)?;
+        let n = circuit.num_qubits();
+        let dm = Self::zero_with(n, options)?;
+        let mut cursor = Cursor::new(circuit, noise, &dm);
+        cursor.readout = noise;
+        let start = Walker {
+            dm,
+            cursor,
+            clbits: vec![false; circuit.num_clbits()],
+        };
+        let dim = 1usize << n;
+        let mut sum = vec![ZERO; dim * dim];
+        let mut registers = std::collections::BTreeMap::<Vec<bool>, f64>::new();
+        let mut paths = 0;
+        let mut stack = vec![(start, 1.0)];
+        while let Some((mut w, mut weight)) = stack.pop() {
+            loop {
+                match w.advance()? {
+                    Point::End => break,
+                    Point::Fixed(bit) => w.resolve(bit),
+                    Point::Draw { p0, p1 } => {
+                        let total = p0 + p1;
+                        let (q0, q1) = (p0 / total, p1 / total);
+                        match (q0 > Self::NEGLIGIBLE_BRANCH, q1 > Self::NEGLIGIBLE_BRANCH) {
+                            (true, true) => {
+                                let mut other = w.clone();
+                                other.resolve(true);
+                                stack.push((other, weight * q1));
+                                w.resolve(false);
+                                weight *= q0;
+                            }
+                            (false, true) => w.resolve(true),
+                            _ => w.resolve(false),
+                        }
+                    }
+                }
+            }
+            paths += 1;
+            if paths > max_branches {
+                return Err(SimError::TooManyBranches { max: max_branches });
+            }
+            for (acc, x) in sum.iter_mut().zip(w.dm.matrix()) {
+                *acc += x * weight;
+            }
+            *registers.entry(w.clbits.clone()).or_insert(0.0) += weight;
+        }
+        let mut rho = Self::zero_with(n, options)?;
+        rho.rho.amplitudes_mut().copy_from_slice(&sum);
+        Ok(OutcomeAverage {
+            registers: registers.into_iter().collect(),
+            rho,
+            paths,
+        })
+    }
+}
+
 /// Exact mixed-state backend. Memory is 16 · 4^n bytes: 256 MiB at the default
 /// limit of 12 qubits, 4 GiB at the hard limit of 14.
 #[derive(Clone, Debug)]

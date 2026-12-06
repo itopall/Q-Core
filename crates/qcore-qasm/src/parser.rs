@@ -2,7 +2,7 @@
 
 use crate::lexer::{lex, Tok, Token};
 use crate::ParseError;
-use qcore_ir::{Angle, Circuit, Duration, Gate, Op, TimeUnit};
+use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, Op, TimeUnit};
 use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// `(parameters, qubits)` of every supported gate from `stdgates.inc`, plus the
@@ -42,9 +42,8 @@ fn split_controls(name: &str) -> (&str, usize) {
 
 /// OpenQASM features outside the subset, named in the error message.
 const UNSUPPORTED: &[&str] = &[
-    "def", "defcal", "cal", "if", "else", "for", "while", "switch", "output", "const", "let",
-    "float", "int", "uint", "angle", "bool", "duration", "stretch", "box", "gphase", "opaque",
-    "return", "extern",
+    "def", "defcal", "cal", "for", "while", "switch", "output", "const", "let", "float", "int",
+    "uint", "angle", "bool", "duration", "stretch", "box", "gphase", "opaque", "return", "extern",
 ];
 
 /// Gate modifiers.
@@ -425,6 +424,8 @@ struct Parser {
     site: (usize, usize),
     /// Ops with the position of the statement that produced them.
     ops: Vec<(Op, usize, usize)>,
+    /// How many `if` bodies enclose the statement being parsed.
+    if_depth: usize,
 }
 
 /// Largest accepted physical qubit index; far above anything a state vector can hold.
@@ -828,6 +829,12 @@ impl Parser {
                 )
             }
         };
+        const DECLARATIONS: &[&str] = &[
+            "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate",
+        ];
+        if self.if_depth > 0 && DECLARATIONS.contains(&word.as_str()) {
+            return self.err(&t, format!("`{word}` is not allowed inside an `if` body"));
+        }
         match word.as_str() {
             "OPENQASM" => {
                 self.next();
@@ -897,6 +904,8 @@ impl Parser {
                 Ok(())
             }
             "delay" => self.delay(&t),
+            "if" => self.if_statement(&t),
+            "else" => self.err(&t, "`else` without a preceding `if`"),
             "barrier" => {
                 self.next();
                 if !self.is_sym(";") {
@@ -927,6 +936,149 @@ impl Parser {
             }
             _ => self.err(&t, format!("unknown gate or statement `{word}` (supported gates: the standard gates of stdgates.inc, `U`, and gates defined with `gate`)")),
         }
+    }
+
+    /// `if (condition) body [else body]`, a body being one statement or a `{ … }` block of
+    /// statements (no declarations), nested `if`s included.
+    fn if_statement(&mut self, at: &Token) -> Result<(), ParseError> {
+        self.next();
+        self.expect_sym("(")?;
+        let condition = self.condition()?;
+        self.expect_sym(")")?;
+        let then_ops = self.if_body()?;
+        let else_ops = if matches!(&self.peek().tok, Tok::Ident(w) if w == "else") {
+            self.next();
+            self.if_body()?
+        } else {
+            Vec::new()
+        };
+        self.ops.push((
+            Op::IfElse {
+                condition,
+                then_ops,
+                else_ops,
+            },
+            at.line,
+            at.col,
+        ));
+        Ok(())
+    }
+
+    /// The ops of one `if` or `else` body.
+    fn if_body(&mut self) -> Result<Vec<Op>, ParseError> {
+        let outer = std::mem::take(&mut self.ops);
+        self.if_depth += 1;
+        let parsed = self.if_body_statements();
+        self.if_depth -= 1;
+        let body = std::mem::replace(&mut self.ops, outer);
+        parsed?;
+        Ok(body.into_iter().map(|(op, _, _)| op).collect())
+    }
+
+    fn if_body_statements(&mut self) -> Result<(), ParseError> {
+        if !self.is_sym("{") {
+            return self.statement(false);
+        }
+        let open = self.next();
+        while !self.is_sym("}") {
+            if self.peek().tok == Tok::Eof {
+                return self.err(&open, "unclosed `{` of an `if` body");
+            }
+            self.statement(false)?;
+        }
+        self.next();
+        Ok(())
+    }
+
+    /// A condition: one term, or terms joined by `&&`, as one [`Condition`] on the
+    /// clbits the terms name.
+    fn condition(&mut self) -> Result<Condition, ParseError> {
+        let at = self.peek().clone();
+        let mut bits = self.condition_term()?;
+        while self.is_sym("&&") {
+            self.next();
+            bits.extend(self.condition_term()?);
+        }
+        let mut clbits: Vec<usize> = Vec::new();
+        let mut value = 0u64;
+        for (clbit, bit) in bits {
+            match clbits.iter().position(|&c| c == clbit) {
+                Some(k) if (value >> k & 1 == 1) == bit => {}
+                Some(_) => {
+                    return self.err(
+                        &at,
+                        format!("the condition requires clbit {clbit} to be both 0 and 1"),
+                    )
+                }
+                None => {
+                    if clbits.len() == 64 {
+                        return self.err(&at, "a condition may name at most 64 clbits");
+                    }
+                    value |= u64::from(bit) << clbits.len();
+                    clbits.push(clbit);
+                }
+            }
+        }
+        Ok(Condition::register(clbits, value))
+    }
+
+    /// One term of a condition, as `(clbit, required value)` pairs: `(cond)`, `!b`, `b`,
+    /// `b == 0|1|true|false`, or `reg == integer` (bit `k` of the integer is `reg[k]`).
+    fn condition_term(&mut self) -> Result<Vec<(usize, bool)>, ParseError> {
+        if self.is_sym("(") {
+            self.next();
+            let inner = self.condition()?;
+            self.expect_sym(")")?;
+            return Ok(inner
+                .clbits
+                .iter()
+                .enumerate()
+                .map(|(k, &c)| (c, inner.value >> k & 1 == 1))
+                .collect());
+        }
+        let negated = self.is_sym("!");
+        if negated {
+            self.next();
+        }
+        let at = self.peek().clone();
+        let operand = self.operand(Kind::Bit)?;
+        let clbits = operand.indices;
+        if !negated && self.is_sym("==") {
+            self.next();
+            let vt = self.next();
+            let value = match &vt.tok {
+                Tok::Num(v) if *v >= 0.0 && v.fract() == 0.0 && *v < 1.8e19 => *v as u64,
+                Tok::Ident(w) if w == "true" => 1,
+                Tok::Ident(w) if w == "false" => 0,
+                other => {
+                    return self.err(
+                        &vt,
+                        format!(
+                            "expected a non-negative integer or `true`/`false`, found {}",
+                            describe(other)
+                        ),
+                    )
+                }
+            };
+            if clbits.len() < 64 && value >> clbits.len() != 0 {
+                return self.err(
+                    &vt,
+                    format!("{value} does not fit in {} bits", clbits.len()),
+                );
+            }
+            return Ok(clbits
+                .iter()
+                .enumerate()
+                .map(|(k, &c)| (c, value >> k & 1 == 1))
+                .collect());
+        }
+        if clbits.len() != 1 {
+            return self.err(
+                &at,
+                "compare a register with an integer (`reg == k`); only a single bit is a condition by itself",
+            );
+        }
+        Ok(vec![(clbits[0], !negated)])
     }
 
     /// A statement inside a gate body: only (modified) gate calls.
@@ -1304,7 +1456,9 @@ fn describe(tok: &Tok) -> String {
 /// circuits); `$k` is qubit `k` and the circuit has `max k + 1` qubits.
 ///
 /// `input float[64]` parameters become `Angle::Param` indices in declaration order,
-/// so the result is a template to `bind`. `gate` definitions are inlined at every
+/// so the result is a template to `bind`. `if (condition) … else …` becomes an
+/// [`Op::IfElse`]; a condition is a bit (`c[i]`, `!c[i]`, `c[i] == 1`), a register
+/// compared with an integer (`c == 5`), or such terms joined by `&&`. `gate` definitions are inlined at every
 /// call; a body's statements are checked when it is called, and an invalid op it
 /// produces (such as a repeated qubit) is reported at the outermost call.
 pub fn parse(src: &str) -> Result<Circuit, ParseError> {
@@ -1320,6 +1474,7 @@ pub fn parse(src: &str) -> Result<Circuit, ParseError> {
         frames: Vec::new(),
         site: (0, 0),
         ops: Vec::new(),
+        if_depth: 0,
     };
     let mut first = true;
     while p.peek().tok != Tok::Eof {
