@@ -46,6 +46,9 @@ quantum advantage.
 - One GitHub issue per piece of work (label `enhancement`, `bug` or
   `documentation`), one branch per issue: `<type>/<issue>-<slug>`, created from
   an up-to-date `origin/main` with `--no-track`.
+- When a milestone splits into several PRs, order them by what each one's tests
+  read: Aer fixtures hold circuits as Qiskit's QASM text, so a test that reads one
+  lands with or after the parser support it needs.
 - Changes land through a draft PR that references the issue (`Closes #N`) and
   states what ran locally and what did not. The human owner approves every merge;
   merges are squash merges.
@@ -59,7 +62,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-When `bindings/python` or anything it exposes changes, also run (setup in `README.md`):
+When `bindings/python` or anything it exposes changes — behaviour included, such as
+what `parse` / `to_qasm3` accept or write, since the guide's Python examples run them —
+also run (setup in `README.md`):
 
 ```bash
 PYO3_PYTHON=$PWD/.venv-fixtures/bin/python cargo clippy --manifest-path bindings/python/Cargo.toml --all-targets -- -D warnings
