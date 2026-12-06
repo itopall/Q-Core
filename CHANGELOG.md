@@ -7,10 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-06
+
 Milestone M11, classical feed-forward (dynamic circuits), designed in
 [docs/dynamic-circuits.md](docs/dynamic-circuits.md)
 ([#145](https://github.com/itopall/Q-Core/issues/145),
-[#148](https://github.com/itopall/Q-Core/pull/148)).
+[#148](https://github.com/itopall/Q-Core/pull/148)): ops conditioned on measured bits
+in one circuit — teleportation corrections, syndrome correction, repeat-until-success
+rounds — on every backend, in sessions, in OpenQASM 3 and in Python, checked against
+Qiskit Aer, plus an exact, sampling-free output for such circuits. Like 0.7.0, it
+ships as prebuilt wheels and the sdist attached to the GitHub release; nothing is
+published to crates.io or PyPI.
 
 **Reproducibility.** Every circuit without a conditional block gives the same counts
 per seed as in 0.7.0 on every backend (checked bitwise on 4 080 shot sets across
@@ -52,6 +59,15 @@ variants (`EmptyCondition`, `ConditionTooWide`, `DuplicateClbit`,
   and noisy; Q-Core matches them within 1e-10 exactly and within 5σ on shots
   ([#149](https://github.com/itopall/Q-Core/issues/149),
   [#150](https://github.com/itopall/Q-Core/pull/150)).
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). New with M11: classical
+control stops at `if` / `else` — no `while`, `for`, `switch` or classical arithmetic
+in the IR or the OpenQASM subset — and a session has no register shared across
+`apply` calls; `outcome_average` walks every outcome path, so it is limited to 14
+qubits and 2^16 paths by default. The limitations listed for 0.7.0 still apply,
+except that the OpenQASM subset now reads and writes `if` / `else`.
 
 ## [0.7.0] — 2026-12-05
 
@@ -692,7 +708,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/itopall/Q-Core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/itopall/Q-Core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/itopall/Q-Core/releases/tag/v0.6.0
 [0.5.0]: https://github.com/itopall/Q-Core/releases/tag/v0.5.0
