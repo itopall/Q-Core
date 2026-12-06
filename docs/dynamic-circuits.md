@@ -1,9 +1,9 @@
 # Classical feed-forward (M11): design record
 
 **Status:** approved by the owner (#145, PR #148) with the proposed answer to each
-open point (recorded at the end). Two points depend on probes the M11 fixture work
-runs on the pinned Qiskit and Aer versions and stay marked *to confirm* until its
-report lands.
+open point (recorded at the end). The two Aer and Qiskit behaviours it rests on
+(D3, D6) were confirmed on the pinned versions (qiskit 2.6.2, qiskit-aer 0.17.2) by
+the M11 fixture work (#149, PR #150, `fixtures/aer/m11_feed_forward.json`).
 
 **Goal.** One `Circuit` can hold ops that run only when measured clbits hold a
 given value, so teleportation corrections, syndrome correction and
@@ -69,8 +69,10 @@ Today every readout error is drawn at the end of a shot: one draw per measured
 clbit, in clbit order, flipping the final value. A condition reads the register
 mid-shot, so in a circuit with an `IfElse` each measurement's readout error is drawn
 right after its outcome, and the register (and so every later condition) holds the
-misread value. *To confirm:* Aer's conditions see the misread bit, not the true
-outcome (fixture probe).
+misread value. Confirmed: Aer's conditions see the misread bit, not the true outcome
+(`aer_probes` in the M11 fixture, asserted by the generator: with qubit 0 always
+misread and `if (c[0]) x q[1];`, a true 0 read as 1 gives `11` in all 256 shots, a
+true 1 read as 0 gives `00`).
 
 Circuits without an `IfElse` keep the end-of-shot draws, so their counts per seed do
 not change.
@@ -131,12 +133,12 @@ checked in the generator against the dynamic circuit's Aer shot counts within 5Ï
   (declarations inside a body are an error). Conditions: `c[i]`, `!c[i]`,
   `c[i] == 0|1|true|false`, `reg == integer` (bit `k` of the integer is `reg[k]`),
   parentheses, and `&&` of bit terms.
-- `to_qasm3` writes one clbit as `c[i] == true|false`, the whole register `c` in order
-  as `c == k`, and any other clbit set as an `&&` of bit terms; `else` only when
-  non-empty.
-- *To confirm:* the exact text `qasm3.dumps` writes for `if_test` on a bit, on a
-  register and for `if_else` (fixture report); `tests/qiskit_exports.rs` gets those
-  exports.
+- `to_qasm3` writes as Qiskit does: one clbit as `c[i]` (value 1) or `!c[i]`
+  (value 0), the whole register `c` in order as `c == k`, any other clbit set as an
+  `&&` of bit terms; bodies always braced; `else` only when non-empty.
+- Confirmed text of `qasm3.dumps` (M11 fixture): `if (c[1]) {` on one clbit,
+  `if (syn == 1) {` on a register, `} else {` for `if_else`, bodies indented two
+  spaces. The fixture's QASM cases are the parser's Qiskit-export tests.
 
 ## D7. Python
 
