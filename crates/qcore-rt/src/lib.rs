@@ -12,11 +12,12 @@ pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};
 pub use qcore_sim::auto::Method;
+pub use qcore_sim::OutcomeAverage;
 
 use qcore_sim::auto::{self, Plan};
 use qcore_sim::{
-    Backend, MpsBackend, NoiseModel, SeededRng, SimError, StabilizerBackend, StateVector,
-    StateVectorBackend, TruncationReport,
+    Backend, DensityMatrix, MpsBackend, NoiseModel, SeededRng, SimError, SimOptions,
+    StabilizerBackend, StateVector, StateVectorBackend, TruncationReport,
 };
 use std::collections::BTreeMap;
 
@@ -340,6 +341,18 @@ fn record_auto<R: Recorder>(
                 .map(|(out, report)| (out, Method::Mps, Some(report)))
         }
     }
+}
+
+/// The exact output of a bound circuit with measurements, conditional blocks and
+/// optional `noise`, without sampling: every final register value with its probability
+/// and the density matrix averaged over all outcomes
+/// ([`DensityMatrix::outcome_average`], at most 14 qubits and
+/// [`DensityMatrix::DEFAULT_MAX_BRANCHES`] outcome paths).
+pub fn outcome_average(
+    circuit: &Circuit,
+    noise: Option<&NoiseModel>,
+) -> Result<OutcomeAverage, SimError> {
+    DensityMatrix::outcome_average(circuit, noise, SimOptions::default())
 }
 
 /// Exact `⟨ψ|O|ψ⟩` for the final state of a bound circuit without measurements.

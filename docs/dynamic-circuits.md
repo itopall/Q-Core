@@ -179,4 +179,6 @@ the `method="auto"` thresholds.
    change the counts of circuits with readout errors and mid-circuit measurements.)
 2. **Exact path (D5).** `outcome_average` is public API in Rust and Python.
 3. **Delivery.** Three implementation PRs, in order: IR + backends;
-   `outcome_average` + fixture tests; QASM + Python.
+   `outcome_average` + fixture tests; QASM + Python. The fixture keeps the circuits
+   as Qiskit's QASM text only, so the owner moved the QASM parser (`if` / `else` and
+   conditions) into the second PR (#152); `to_qasm3` and Python stay in #153.

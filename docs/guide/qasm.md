@@ -42,9 +42,9 @@ same = np.allclose(qcore.statevector(again.bind([0.7])), qcore.statevector(ansat
 print("round trip keeps the state:", same)
 
 try:
-    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nbit c;\nc = measure q;\nif (c) x q;\n')
+    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nbit c;\nc = measure q;\nwhile (c) x q;\n')
 except ValueError as err:
-    print("ValueError:", err)  # control flow is outside the subset
+    print("ValueError:", err)  # loops are outside the subset
 ```
 
 <!-- output: bindings/python/examples/qasm_roundtrip.py -->
@@ -61,7 +61,7 @@ c[1] = measure q[1];
 3 qubits, 9 ops
 {'001': 10}
 round trip keeps the state: True
-ValueError: line 5, column 1: OpenQASM feature `if` is not supported by Q-Core
+ValueError: line 5, column 1: OpenQASM feature `while` is not supported by Q-Core
 ```
 
 ## The supported subset
@@ -76,11 +76,15 @@ The parser reads what `qiskit.qasm3.dumps` emits:
   parameters (`input float[64] name;`) in affine expressions such as `2*theta - pi/4`;
 - `gate` definitions (inlined), `ctrl @`, `negctrl @`, `inv @` and `pow(k) @` for a
   constant integer `k`;
-- `delay[<number><unit>]` with a literal duration.
+- `delay[<number><unit>]` with a literal duration;
+- `if (condition) … else …` with bodies of the statements above (nested `if`
+  included); a condition is a bit (`c[0]`, `!c[0]`, `c[0] == 1`), a register compared
+  with an integer (`c == 5`, bit `k` of the integer is `c[k]`), or such terms joined
+  by `&&`.
 
 Gates outside Q-Core's own set are lowered to it, so `to_qasm3` and noise models see
 the lowered ops (a `ccx` becomes phases and one-qubit gates). Everything else —
-control flow (`if`, `for`, `while`), classical types, `duration`/`stretch` values,
+loops and `switch` (`for`, `while`), classical types, `duration`/`stretch` values,
 non-integer powers — is rejected with a line and column, as the example shows.
 
 ## From Qiskit to Q-Core

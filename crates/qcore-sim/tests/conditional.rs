@@ -562,3 +562,126 @@ fn conditioned_runs_do_not_depend_on_threads_blocking_or_remapping() {
         }
     }
 }
+
+// ------------------------------------------------------------------ outcome_average
+
+#[test]
+fn outcome_average_without_measurements_is_the_final_state() {
+    let noise = NoiseModel::new()
+        .with_one_qubit_kraus(KrausChannel::amplitude_damping(0.1).unwrap())
+        .with_two_qubit_error(PauliChannel::depolarizing(2, 0.05).unwrap())
+        .unwrap();
+    for seed in 0..20 {
+        // The unitary part of a random circuit (no measurement, reset or block).
+        let mut c = Circuit::new(5, 0);
+        let mut rng = SeededRng::new(seed);
+        for _ in 0..30 {
+            let q = (rng.next_f64() * 5.0) as usize;
+            let other = (q + 1 + (rng.next_f64() * 4.0) as usize) % 5;
+            match (rng.next_f64() * 3.0) as usize {
+                0 => c.h(q),
+                1 => c.ry(rng.next_f64() * 3.0, q),
+                _ => c.cx(q, other),
+            }
+            .unwrap();
+        }
+        for noise in [None, Some(&noise)] {
+            let mut avg = DensityMatrix::outcome_average(&c, noise, SimOptions::default()).unwrap();
+            let mut want =
+                DensityMatrix::from_circuit_with(&c, noise, SimOptions::default()).unwrap();
+            assert_eq!(avg.paths, 1);
+            assert_eq!(avg.registers, vec![(vec![], 1.0)]);
+            assert_eq!(avg.rho.matrix(), want.matrix(), "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn outcome_average_does_not_depend_on_threads_blocking_or_remapping() {
+    let noise = NoiseModel::new()
+        .with_two_qubit_error(PauliChannel::depolarizing(2, 0.05).unwrap())
+        .unwrap()
+        .with_readout_error(ReadoutError::new(0.05, 0.1).unwrap());
+    // Circuits with at most three measurements keep the paths (with readout flips) few.
+    let measures = |c: &Circuit| {
+        let mut n = 0;
+        c.visit_ops(&mut |op| n += usize::from(matches!(op, Op::Measure { .. })));
+        n
+    };
+    let small = (0..400)
+        .map(|seed| (seed, random_path_circuit(seed, false)))
+        .filter(|(_, c)| (2..=3).contains(&measures(c)) && c.has_conditions())
+        .take(10);
+    for (seed, c) in small {
+        let mut runs: Vec<_> = EQUIVALENT
+            .into_iter()
+            .map(|options| DensityMatrix::outcome_average(&c, Some(&noise), options).unwrap())
+            .collect();
+        let want_rho = runs[0].rho.matrix().to_vec();
+        let want_registers = runs[0].registers.clone();
+        let total: f64 = want_registers.iter().map(|(_, p)| p).sum();
+        assert!((total - 1.0).abs() < 1e-12, "seed {seed}: total {total}");
+        for run in &mut runs[1..] {
+            assert_eq!(run.registers, want_registers, "seed {seed}");
+            assert_eq!(run.rho.matrix(), &want_rho[..], "seed {seed}");
+        }
+        // The plain kernels round differently, within 1e-12.
+        let mut plain =
+            DensityMatrix::outcome_average(&c, Some(&noise), SimOptions::PLAIN).unwrap();
+        let d = plain
+            .rho
+            .matrix()
+            .iter()
+            .zip(&want_rho)
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0, f64::max);
+        assert!(d < 1e-12, "seed {seed}: {d:e}");
+    }
+}
+
+#[test]
+fn outcome_average_is_exact_on_small_cases() {
+    // |+⟩ measured with readout P(1|0) = 0.1, P(0|1) = 0.2, no condition: the
+    // end-of-shot draws of the shot backends have the same distribution.
+    let mut plus = Circuit::new(1, 1);
+    plus.h(0).unwrap().measure(0, 0).unwrap();
+    let readout = NoiseModel::new().with_readout_error(ReadoutError::new(0.1, 0.2).unwrap());
+    let avg = DensityMatrix::outcome_average(&plus, Some(&readout), SimOptions::default()).unwrap();
+    assert_eq!(avg.paths, 4);
+    let p1 = avg.registers.iter().find(|(b, _)| b[0]).unwrap().1;
+    assert!((p1 - (0.5 * 0.8 + 0.5 * 0.1)).abs() < 1e-15, "{p1}");
+    // Deterministic outcomes take one path: x, measure, a block that undoes it.
+    let mut fixed = Circuit::new(2, 2);
+    fixed.x(0).unwrap().measure(0, 0).unwrap();
+    fixed
+        .if_else(Condition::bit(0, true), vec![x(0), x(1)], vec![])
+        .unwrap();
+    fixed.measure(0, 1).unwrap();
+    let mut avg = DensityMatrix::outcome_average(&fixed, None, SimOptions::default()).unwrap();
+    assert_eq!(avg.paths, 1);
+    assert_eq!(avg.registers, vec![(vec![true, false], 1.0)]);
+    assert!((avg.rho.probabilities()[0b10] - 1.0).abs() < 1e-15);
+    // Teleportation: the averaged state of q2 is the input state.
+    let (a, b) = (1.1, 0.7);
+    let mut avg =
+        DensityMatrix::outcome_average(&teleport(a, b, true), None, SimOptions::default()).unwrap();
+    assert_eq!(avg.paths, 4);
+    assert!(avg.rho.probability(2) < 1e-14);
+    for (_, p) in &avg.registers {
+        assert!((p - 0.25).abs() < 1e-14);
+    }
+}
+
+#[test]
+fn outcome_average_stops_at_its_path_limit() {
+    let mut c = Circuit::new(6, 6);
+    for q in 0..6 {
+        c.h(q).unwrap().measure(q, q).unwrap();
+    }
+    let err =
+        DensityMatrix::outcome_average_with_limit(&c, None, SimOptions::default(), 63).unwrap_err();
+    assert_eq!(err, qcore_sim::SimError::TooManyBranches { max: 63 });
+    let avg =
+        DensityMatrix::outcome_average_with_limit(&c, None, SimOptions::default(), 64).unwrap();
+    assert_eq!((avg.paths, avg.registers.len()), (64, 64));
+}

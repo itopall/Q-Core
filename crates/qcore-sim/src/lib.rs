@@ -15,7 +15,7 @@ pub mod rng;
 pub mod stabilizer;
 pub mod statevector;
 
-pub use density::{DensityMatrix, DensityMatrixBackend};
+pub use density::{DensityMatrix, DensityMatrixBackend, OutcomeAverage};
 pub use mps::{MpsBackend, MpsOptions, MpsState, TruncationReport};
 pub use noise::{
     KrausChannel, NoiseError, NoiseModel, PauliChannel, QuantumError, ReadoutError,
@@ -99,6 +99,10 @@ pub enum SimError {
     InvalidDelayTime,
     /// Observable terms given as labels do not form a valid observable.
     InvalidObservable(qcore_ir::IrError),
+    /// [`DensityMatrix::outcome_average`] would walk more than `max` outcome paths.
+    TooManyBranches {
+        max: usize,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -160,6 +164,10 @@ impl fmt::Display for SimError {
                 write!(f, "a delay's duration in seconds is not finite")
             }
             SimError::InvalidObservable(e) => write!(f, "invalid observable: {e}"),
+            SimError::TooManyBranches { max } => write!(
+                f,
+                "the circuit has more than {max} outcome paths to average over"
+            ),
             SimError::UnsupportedNoise => {
                 write!(
                     f,
