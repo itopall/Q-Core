@@ -55,6 +55,13 @@ impl<'c> Frames<'c> {
         }
     }
 
+    /// True when the position is inside the body of a `While`, at any depth.
+    pub(crate) fn in_while(&self) -> bool {
+        self.stack
+            .iter()
+            .any(|f| matches!(f.kind, Kind::While { .. }))
+    }
+
     /// True when the next call of [`Frames::next`] reads the register first: the next
     /// op is an `IfElse`, `While` or `Switch`, or a `While` body ends. A caller that
     /// queues measurements runs them before such a call.

@@ -24,11 +24,13 @@
 //!   angles negated, the body repeated;
 //! - `delay[<number><unit>] qubits;` (units `dt`, `ns`, `us`/`µs`, `ms`, `s`; every
 //!   qubit declared so far without operands) becomes one `Op::Delay` per qubit;
-//!   `to_qasm3` writes it back as Qiskit does (`delay[100.0ns] q[0];`, `delay[20dt]`).
+//!   `to_qasm3` writes it back as Qiskit does (`delay[100.0ns] q[0];`, `delay[20dt]`);
+//! - classical control flow as Qiskit writes it: `if … else`, `while`, `for int _ in
+//!   [a:b]` / `[a:s:b]` (inclusive end; the body may not use the loop variable),
+//!   `break`, `continue`, and `int x;` … `x = c;` `switch (x) { case … default … }`.
 //!
-//! Everything else (control flow, classical types and `duration`/`stretch` values,
-//! non-integer powers)
-//! is rejected with a line and column.
+//! Everything else (classical variables and types, `duration`/`stretch` values,
+//! non-integer powers) is rejected with a line and column.
 
 mod export;
 mod lexer;
@@ -263,9 +265,9 @@ c[2] = measure b[0];
                 "unknown parameter or constant `theta`",
             ),
             (
-                "qubit[1] q;\nwhile (c) x q[0];",
+                "qubit[1] q;\nfloat[64] t = 0.5;",
                 2,
-                "`while` is not supported",
+                "`float` is not supported",
             ),
             ("qubit[1] q;\nx q[1];", 2, "out of range"),
             ("qubit[1] q;\nx r[0];", 2, "undeclared register"),

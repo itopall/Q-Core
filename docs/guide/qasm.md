@@ -42,9 +42,9 @@ same = np.allclose(qcore.statevector(again.bind([0.7])), qcore.statevector(ansat
 print("round trip keeps the state:", same)
 
 try:
-    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nbit c;\nc = measure q;\nwhile (c) x q;\n')
+    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nfloat[64] theta = 0.5;\nrx(theta) q;\n')
 except ValueError as err:
-    print("ValueError:", err)  # loops are outside the subset
+    print("ValueError:", err)  # classical variables are outside the subset
 ```
 
 <!-- output: bindings/python/examples/qasm_roundtrip.py -->
@@ -61,7 +61,7 @@ c[1] = measure q[1];
 3 qubits, 9 ops
 {'001': 10}
 round trip keeps the state: True
-ValueError: line 5, column 1: OpenQASM feature `while` is not supported by Q-Core
+ValueError: line 3, column 1: OpenQASM feature `float` is not supported by Q-Core
 ```
 
 ## The supported subset
@@ -80,12 +80,18 @@ The parser reads what `qiskit.qasm3.dumps` emits:
 - `if (condition) … else …` with bodies of the statements above (nested `if`
   included); a condition is a bit (`c[0]`, `!c[0]`, `c[0] == 1`), a register compared
   with an integer (`c == 5`, bit `k` of the integer is `c[k]`), or such terms joined
-  by `&&`.
+  by `&&`;
+- `while (condition) …`, `for int _ in [a:b] …` and `[a:step:b]` (the end inclusive,
+  as Qiskit writes `range`), `break;` and `continue;`, and `switch` in the form Qiskit
+  writes (`int x;` declared, then `x = c;` right before `switch (x) { case 1, 2 { … }
+  default { … } }`). A `for` body may not use its loop variable, and a `while` that
+  runs more than `max_while_iterations` times (2^20 by default) in one entry fails the
+  run. `to_qasm3` does not write loops or `switch` yet.
 
 Gates outside Q-Core's own set are lowered to it, so `to_qasm3` and noise models see
 the lowered ops (a `ccx` becomes phases and one-qubit gates). Everything else —
-loops and `switch` (`for`, `while`), classical types, `duration`/`stretch` values,
-non-integer powers — is rejected with a line and column, as the example shows.
+classical variables and types, `duration`/`stretch` values, non-integer powers — is
+rejected with a line and column, as the example shows.
 
 ## From Qiskit to Q-Core
 

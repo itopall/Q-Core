@@ -147,7 +147,10 @@ fn malformed_conditions_and_bodies_are_errors() {
             "if (c[0] == maybe) x q[0];",
             "expected a non-negative integer",
         ),
-        ("if (c[0]) { bit e; }", "not allowed inside an `if` body"),
+        (
+            "if (c[0]) { bit e; }",
+            "not allowed inside an `if`, loop or `switch` body",
+        ),
         ("if (c[0]) { x q[0];", "unclosed `{`"),
         ("else x q[0];", "`else` without a preceding `if`"),
         ("if c[0] x q[0];", "expected `(`"),
