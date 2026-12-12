@@ -133,16 +133,14 @@ impl<'c> Frames<'c> {
                     self.open(body, Kind::Body);
                 }
                 Op::Break => {
-                    self.unwind_to_loop();
+                    self.unwind_to_loop()?;
                     self.stack.pop();
                 }
                 Op::Continue => {
-                    self.unwind_to_loop();
-                    let top = self
-                        .stack
-                        .last_mut()
-                        .expect("unwind_to_loop keeps the loop");
-                    top.next = top.ops.len();
+                    self.unwind_to_loop()?;
+                    if let Some(top) = self.stack.last_mut() {
+                        top.next = top.ops.len();
+                    }
                 }
                 _ => return Ok(Some(op)),
             }
@@ -192,11 +190,16 @@ impl<'c> Frames<'c> {
 
     /// Closes the bodies above the innermost loop (`Circuit::push` checked that a jump
     /// sits inside one).
-    fn unwind_to_loop(&mut self) {
+    /// Pops the body frames above the innermost loop. A jump with no loop around it
+    /// (only possible at the top level of a [`qcore_ir::Circuit::loop_body`]) fails.
+    fn unwind_to_loop(&mut self) -> Result<(), SimError> {
         while matches!(self.stack.last().map(|f| &f.kind), Some(Kind::Body)) {
             self.stack.pop();
         }
-        debug_assert!(!self.stack.is_empty(), "a jump is inside a loop body");
+        if self.stack.is_empty() {
+            return Err(SimError::JumpOutsideLoop);
+        }
+        Ok(())
     }
 }
 

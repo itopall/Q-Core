@@ -1350,7 +1350,7 @@ impl NoiseModel {
         rng: &mut dyn RandomSource,
     ) -> Result<Circuit, SimError> {
         debug_assert!(!self.has_kraus(), "Kraus errors are sampled during the run");
-        let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+        let mut out = circuit.empty_like();
         for op in self.sample_ops(circuit.ops(), rng)? {
             out.push(op).expect(
                 "ops of a valid circuit, and Paulis on their qubits, are valid on the same registers",

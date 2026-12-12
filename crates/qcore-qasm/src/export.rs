@@ -1,7 +1,7 @@
 //! Writes a Q-Core circuit as OpenQASM 3 using `stdgates.inc` names.
 
 use crate::ExportError;
-use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, Op, TimeUnit};
+use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit};
 use std::fmt::Write;
 
 /// An angle as an expression: a number, or a multiple of the `input` parameter `p<index>`.
@@ -53,26 +53,26 @@ fn gate_text(gate: Gate) -> String {
 /// whole register in order, and an `&&` of bit terms otherwise; bodies are braced and
 /// indented, and `} else {` appears only for a non-empty else body.
 ///
-/// Loops, switches and loop jumps (M12) are not exported yet: they return an
-/// [`ExportError`] until their OpenQASM form lands (`docs/control-flow.md`, D6).
+/// Classical control flow (M12, `docs/control-flow.md` D6) follows Qiskit's default
+/// `qasm3.dumps` layout:
+/// - `while (<cond>) { … }` uses the same condition syntax as `if`;
+/// - `for int _ in [a:b] { … }` (step 1) or `[a:s:b]` (other steps), with inclusive
+///   end `b = stop - signum(step)`;
+/// - `break;` and `continue;`;
+/// - each `switch` (in op order across the whole circuit, nested bodies included)
+///   declares `int switch_dummy;`, `int switch_dummy_1;`, … after `bit[..] c;` and
+///   before `qubit[..] q;`, then assigns `<name> = c;` (whole register `0..num_clbits`)
+///   or `<name> = c[i];` (single clbit) right before `switch (<name>) { case … { … } default { … } }`.
+///
+/// Returns an [`ExportError`] if a `for` range end overflows `i64` or if a `switch`
+/// reads clbits other than the whole register in order or a single clbit.
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
-    let mut unsupported = None;
+    let mut switch_count = 0usize;
     circuit.visit_ops(&mut |op| {
-        let name = match op {
-            Op::While { .. } => "while",
-            Op::For { .. } => "for",
-            Op::Switch { .. } => "switch",
-            Op::Break => "break",
-            Op::Continue => "continue",
-            _ => return,
-        };
-        unsupported.get_or_insert(name);
+        if matches!(op, Op::Switch { .. }) {
+            switch_count += 1;
+        }
     });
-    if let Some(name) = unsupported {
-        return Err(ExportError {
-            message: format!("`{name}` cannot be exported to OpenQASM 3 yet"),
-        });
-    }
     let mut out = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
     // Writing to a String cannot fail.
     for k in 0..circuit.num_params() {
@@ -81,15 +81,64 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     if circuit.num_clbits() > 0 {
         let _ = writeln!(out, "bit[{}] c;", circuit.num_clbits());
     }
+    for index in 0..switch_count {
+        let _ = writeln!(out, "int {};", switch_name(index));
+    }
     if circuit.num_qubits() > 0 {
         let _ = writeln!(out, "qubit[{}] q;", circuit.num_qubits());
     }
-    write_ops(&mut out, circuit, circuit.ops(), 0);
+    let mut next_switch = 0usize;
+    write_ops(&mut out, circuit, circuit.ops(), 0, &mut next_switch)?;
     Ok(out)
 }
 
+fn switch_name(index: usize) -> String {
+    if index == 0 {
+        "switch_dummy".into()
+    } else {
+        format!("switch_dummy_{index}")
+    }
+}
+
+fn for_range_text(range: LoopRange) -> Result<String, ExportError> {
+    if range.step == 0 {
+        return Err(ExportError {
+            message: "a `for` loop range step cannot be 0".into(),
+        });
+    }
+    let end = range
+        .stop
+        .checked_sub(range.step.signum())
+        .ok_or_else(|| ExportError {
+            message: "the `for` loop range end overflows i64".into(),
+        })?;
+    if range.step == 1 {
+        Ok(format!("[{}:{end}]", range.start))
+    } else {
+        Ok(format!("[{}:{}:{end}]", range.start, range.step))
+    }
+}
+
+fn switch_target(clbits: &[usize], num_clbits: usize) -> Result<String, ExportError> {
+    if !clbits.is_empty() && clbits.iter().copied().eq(0..num_clbits) {
+        Ok("c".into())
+    } else if let [clbit] = *clbits {
+        Ok(format!("c[{clbit}]"))
+    } else {
+        Err(ExportError {
+            message: "a switch must read the whole register or one clbit to be exported".into(),
+        })
+    }
+}
+
 /// Writes `ops` at nesting `depth` (two spaces per level).
-fn write_ops(out: &mut String, circuit: &Circuit, ops: &[Op], depth: usize) {
+fn write_ops(
+    out: &mut String,
+    circuit: &Circuit,
+    ops: &[Op],
+    depth: usize,
+    next_switch: &mut usize,
+) -> Result<(), ExportError> {
     let indent = "  ".repeat(depth);
     let list = |qubits: &[usize]| {
         qubits
@@ -124,21 +173,66 @@ fn write_ops(out: &mut String, circuit: &Circuit, ops: &[Op], depth: usize) {
                     "{indent}if ({}) {{",
                     condition_text(condition, circuit.num_clbits())
                 );
-                write_ops(out, circuit, then_ops, depth + 1);
+                write_ops(out, circuit, then_ops, depth + 1, next_switch)?;
                 if !else_ops.is_empty() {
                     let _ = writeln!(out, "{indent}}} else {{");
-                    write_ops(out, circuit, else_ops, depth + 1);
+                    write_ops(out, circuit, else_ops, depth + 1, next_switch)?;
                 }
                 "}".into()
             }
-            Op::While { .. } | Op::For { .. } | Op::Switch { .. } | Op::Break | Op::Continue => {
-                unreachable!("to_qasm3 refuses these ops before writing")
+            Op::While {
+                ref condition,
+                ref body,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "{indent}while ({}) {{",
+                    condition_text(condition, circuit.num_clbits())
+                );
+                write_ops(out, circuit, body, depth + 1, next_switch)?;
+                "}".into()
             }
+            Op::For { range, ref body } => {
+                let _ = writeln!(out, "{indent}for int _ in {} {{", for_range_text(range)?);
+                write_ops(out, circuit, body, depth + 1, next_switch)?;
+                "}".into()
+            }
+            Op::Switch {
+                ref clbits,
+                ref cases,
+                ref default,
+            } => {
+                let target = switch_target(clbits, circuit.num_clbits())?;
+                let name = switch_name(*next_switch);
+                *next_switch += 1;
+                let _ = writeln!(out, "{indent}{name} = {target};");
+                let _ = writeln!(out, "{indent}switch ({name}) {{");
+                let case_indent = "  ".repeat(depth + 1);
+                // A case without values never runs, and OpenQASM has no form for it.
+                for case in cases.iter().filter(|c| !c.values.is_empty()) {
+                    let values = case
+                        .values
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(out, "{case_indent}case {values} {{");
+                    write_ops(out, circuit, &case.body, depth + 2, next_switch)?;
+                    let _ = writeln!(out, "{case_indent}}}");
+                }
+                let _ = writeln!(out, "{case_indent}default {{");
+                write_ops(out, circuit, default, depth + 2, next_switch)?;
+                let _ = writeln!(out, "{case_indent}}}");
+                "}".into()
+            }
+            Op::Break => "break;".into(),
+            Op::Continue => "continue;".into(),
         };
         out.push_str(&indent);
         out.push_str(&line);
         out.push('\n');
     }
+    Ok(())
 }
 
 /// A condition on register `c` of `num_clbits` bits, in the form `parse` reads back as

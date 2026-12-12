@@ -271,7 +271,11 @@ impl Session {
                 return Err(SimError::DuplicateQubit { qubit: q });
             }
         }
-        let mut mapped = Circuit::new(self.num_qubits(), circuit.num_clbits());
+        let mut mapped = if circuit.is_loop_body() {
+            Circuit::loop_body(self.num_qubits(), circuit.num_clbits())
+        } else {
+            Circuit::new(self.num_qubits(), circuit.num_clbits())
+        };
         for op in circuit.ops() {
             mapped.push(map_op(op, qubits)).expect(
                 "distinct in-range qubits and the circuit's own clbits keep every op valid",

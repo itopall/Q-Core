@@ -13,7 +13,9 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use qcore_ir::{Angle, Circuit, Condition, Gate, IrError, Observable, TimeUnit};
+use qcore_ir::{
+    Angle, Case, Circuit, Condition, Gate, IrError, LoopRange, Observable, Op, TimeUnit,
+};
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
     PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector,
@@ -102,6 +104,29 @@ fn to_condition(obj: &Bound<'_, PyAny>) -> PyResult<Condition> {
     Ok(Condition::register(clbits, value))
 }
 
+/// Accepts a Python `range` or a `(start, stop, step)` tuple.
+fn to_loop_range(obj: &Bound<'_, PyAny>) -> PyResult<LoopRange> {
+    let shape = "range must be a Python range or a (start, stop, step) tuple";
+    let range_type = obj.py().import("builtins")?.getattr("range")?;
+    if obj.is_instance(&range_type)? {
+        let start = obj
+            .getattr("start")?
+            .extract::<i64>()
+            .map_err(|_| value_error("range start does not fit in a 64-bit signed integer"))?;
+        let stop = obj
+            .getattr("stop")?
+            .extract::<i64>()
+            .map_err(|_| value_error("range stop does not fit in a 64-bit signed integer"))?;
+        let step = obj
+            .getattr("step")?
+            .extract::<i64>()
+            .map_err(|_| value_error("range step does not fit in a 64-bit signed integer"))?;
+        return Ok(LoopRange { start, stop, step });
+    }
+    let (start, stop, step): (i64, i64, i64) = obj.extract().map_err(|_| value_error(shape))?;
+    Ok(LoopRange { start, stop, step })
+}
+
 /// A quantum circuit on `num_qubits` qubits and `num_clbits` classical bits.
 #[pyclass(name = "Circuit", module = "qcore")]
 #[derive(Clone)]
@@ -117,6 +142,19 @@ impl PyCircuit {
     ) -> PyResult<()> {
         f(&mut self.inner).map(|_| ()).map_err(value_error)
     }
+
+    /// Ensures a block body has the same qubit and clbit counts as this circuit.
+    fn check_body(&self, body: &PyCircuit) -> PyResult<()> {
+        let (n, m) = (self.inner.num_qubits(), self.inner.num_clbits());
+        if (body.inner.num_qubits(), body.inner.num_clbits()) != (n, m) {
+            return Err(value_error(format!(
+                "a body needs this circuit's {n} qubits and {m} clbits, got {} and {}",
+                body.inner.num_qubits(),
+                body.inner.num_clbits()
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[pymethods]
@@ -127,6 +165,23 @@ impl PyCircuit {
         Self {
             inner: Circuit::new(num_qubits, num_clbits),
         }
+    }
+
+    /// An empty circuit meant as the body of a `while_loop` or `for_loop`: its top level
+    /// counts as inside a loop, so `break_loop` and `continue_loop` are accepted there.
+    /// Running it on its own with a top-level jump raises `ValueError`.
+    #[staticmethod]
+    #[pyo3(signature = (num_qubits, num_clbits = 0))]
+    fn loop_body(num_qubits: usize, num_clbits: usize) -> Self {
+        Self {
+            inner: Circuit::loop_body(num_qubits, num_clbits),
+        }
+    }
+
+    /// True for a circuit made with `Circuit.loop_body`.
+    #[getter]
+    fn is_loop_body(&self) -> bool {
+        self.inner.is_loop_body()
     }
 
     /// The number of qubits.
@@ -313,19 +368,70 @@ impl PyCircuit {
         else_body: Option<&PyCircuit>,
     ) -> PyResult<()> {
         let condition = to_condition(condition)?;
-        let (n, m) = (self.inner.num_qubits(), self.inner.num_clbits());
         for body in std::iter::once(then_body).chain(else_body) {
-            if (body.inner.num_qubits(), body.inner.num_clbits()) != (n, m) {
-                return Err(value_error(format!(
-                    "a body needs this circuit's {n} qubits and {m} clbits, got {} and {}",
-                    body.inner.num_qubits(),
-                    body.inner.num_clbits()
-                )));
-            }
+            self.check_body(body)?;
         }
         let then_ops = then_body.inner.ops().to_vec();
         let else_ops = else_body.map_or_else(Vec::new, |b| b.inner.ops().to_vec());
         self.apply(|c| c.if_else(condition, then_ops, else_ops))
+    }
+
+    /// Runs `body` while `condition` holds on the classical bits, checking it before
+    /// every iteration. `condition` is as in `if_else`; `body` has this circuit's qubit
+    /// and clbit counts and may hold `break_loop` and `continue_loop` (build it with
+    /// `Circuit.loop_body`). A run raises `ValueError` if one loop entry exceeds the
+    /// simulator's iteration limit.
+    fn while_loop(&mut self, condition: &Bound<'_, PyAny>, body: &PyCircuit) -> PyResult<()> {
+        let condition = to_condition(condition)?;
+        self.check_body(body)?;
+        self.apply(|c| c.while_loop(condition, body.inner.ops().to_vec()))
+    }
+
+    /// Runs `body` once per value of `range` (a Python `range` or a `(start, stop, step)`
+    /// tuple; the loop variable is not available inside `body`). `body` has this circuit's
+    /// qubit and clbit counts and may hold `break_loop` and `continue_loop` (build it with
+    /// `Circuit.loop_body`).
+    fn for_loop(&mut self, range: &Bound<'_, PyAny>, body: &PyCircuit) -> PyResult<()> {
+        let range = to_loop_range(range)?;
+        self.check_body(body)?;
+        self.apply(|c| c.for_loop(range, body.inner.ops().to_vec()))
+    }
+
+    /// Reads the register `clbits` (bit `k` of the value is `clbits[k]`) and runs the
+    /// first `(values, body)` in `cases` whose `values` list contains that value, else
+    /// `default` (if given). Every body has this circuit's qubit and clbit counts.
+    #[pyo3(signature = (clbits, cases, default = None))]
+    fn switch(
+        &mut self,
+        clbits: Vec<usize>,
+        cases: Vec<(Vec<u64>, PyRef<'_, PyCircuit>)>,
+        default: Option<&PyCircuit>,
+    ) -> PyResult<()> {
+        for (_, body) in &cases {
+            self.check_body(body)?;
+        }
+        if let Some(d) = default {
+            self.check_body(d)?;
+        }
+        let cases = cases
+            .into_iter()
+            .map(|(values, body)| Case::new(values, body.inner.ops().to_vec()))
+            .collect();
+        let default_ops = default.map_or_else(Vec::new, |b| b.inner.ops().to_vec());
+        self.apply(|c| c.switch(clbits, cases, default_ops))
+    }
+
+    /// Leaves the innermost enclosing `while_loop` or `for_loop`. Valid only inside a
+    /// circuit built with `Circuit.loop_body` (otherwise raises `ValueError`).
+    fn break_loop(&mut self) -> PyResult<()> {
+        self.apply(|c| c.push(Op::Break))
+    }
+
+    /// Ends the current iteration of the innermost enclosing `while_loop` or `for_loop`.
+    /// Valid only inside a circuit built with `Circuit.loop_body` (otherwise raises
+    /// `ValueError`).
+    fn continue_loop(&mut self) -> PyResult<()> {
+        self.apply(|c| c.push(Op::Continue))
     }
 
     /// A new circuit with every `Param(i)` replaced by `values[i]`.
@@ -433,16 +539,18 @@ fn density_matrix<'py>(
     square(py, dm.matrix())
 }
 
-/// `outcome_average`'s result: the averaged ρ and the register probabilities.
-type OutcomeAverage<'py> = (Bound<'py, PyArray2<Complex64>>, BTreeMap<String, f64>);
+/// `outcome_average`'s result: the averaged ρ, the register probabilities, and the
+/// probability mass dropped inside `while_loop` branches.
+type OutcomeAverage<'py> = (Bound<'py, PyArray2<Complex64>>, BTreeMap<String, f64>, f64);
 
-/// The exact output of a bound circuit with measurements, `if_else` blocks and optional
-/// `noise`, without sampling: `(rho, probabilities)`, where `rho` is the density matrix
-/// averaged over every outcome (`(2**n, 2**n)` `complex128`, as `density_matrix`) and
-/// `probabilities` maps each final classical register (a bitstring, highest clbit
-/// first, as `run`'s counts) to its probability. Gate errors act as channels and
-/// readout errors as branches. Walks every outcome path: at most 14 qubits and
-/// `max_branches` paths (default 65 536), else `ValueError`.
+/// The exact output of a bound circuit with measurements, control flow and optional
+/// `noise`, without sampling: `(rho, probabilities, dropped)`, where `rho` is the
+/// density matrix averaged over every outcome (`(2**n, 2**n)` `complex128`, as
+/// `density_matrix`), `probabilities` maps each final classical register (a bitstring,
+/// highest clbit first, as `run`'s counts) to its probability, and `dropped` is the
+/// total probability of paths dropped inside `while_loop` (0.0 without `while_loop`).
+/// Gate errors act as channels and readout errors as branches. Walks every outcome
+/// path: at most 14 qubits and `max_branches` paths (default 65 536), else `ValueError`.
 #[pyfunction]
 #[pyo3(signature = (circuit, noise = None, max_branches = None))]
 fn outcome_average<'py>(
@@ -472,7 +580,7 @@ fn outcome_average<'py>(
         })
         .collect();
     let mut rho = avg.rho;
-    Ok((square(py, rho.matrix())?, probabilities))
+    Ok((square(py, rho.matrix())?, probabilities, avg.dropped))
 }
 
 /// Final state vector of a bound circuit without measurements (qubit 0 = bit 0 of the

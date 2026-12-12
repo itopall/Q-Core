@@ -1032,3 +1032,58 @@ fn outcome_average_drops_negligible_while_paths() {
     assert_eq!(avg.dropped, 0.0);
     assert_eq!(avg.paths, 4);
 }
+
+/// A body built on its own with `Circuit::loop_body` holds jumps at its top level; in a
+/// loop they act as usual, run on its own they fail the run instead of panicking.
+#[test]
+fn loop_body_circuits_hold_jumps_until_placed_in_a_loop() {
+    let mut body = Circuit::loop_body(1, 1);
+    body.x(0).unwrap();
+    body.push(Op::Break).unwrap();
+    assert!(body.is_loop_body());
+    assert!(Circuit::new(1, 1).push(Op::Break).is_err());
+
+    let mut c = Circuit::new(1, 1);
+    c.for_loop(LoopRange::new(0, 4), body.ops().to_vec())
+        .unwrap();
+    c.measure(0, 0).unwrap();
+    assert_eq!(deterministic(&c, true, None), [true]);
+
+    for jump in [Op::Break, Op::Continue] {
+        let mut alone = Circuit::loop_body(1, 1);
+        alone.push(jump).unwrap();
+        alone.measure(0, 0).unwrap();
+        for (name, b) in backends(true, None) {
+            assert_eq!(
+                b.run_shot(&alone, &mut SeededRng::new(1)).unwrap_err(),
+                SimError::JumpOutsideLoop,
+                "{name}"
+            );
+            // The batched path too (terminal sampling must not take a jump for a gate).
+            let err = b
+                .run_shots(&alone, 10, &mut SeededRng::new(1), &mut |_| {})
+                .unwrap_err();
+            assert_eq!(err, SimError::JumpOutsideLoop, "{name} run_shots");
+        }
+        assert_eq!(
+            DensityMatrix::outcome_average(&alone, None, SimOptions::default()).unwrap_err(),
+            SimError::JumpOutsideLoop
+        );
+        // With gate errors drawn up front, and on the Kraus trajectory.
+        let flip = NoiseModel::new()
+            .with_gate_error(PauliChannel::bit_flip(0.5).unwrap(), &["x"], None)
+            .unwrap();
+        let kraus = flip
+            .clone()
+            .with_one_qubit_kraus(KrausChannel::amplitude_damping(0.1).unwrap());
+        for noise in [&flip, &kraus] {
+            for (name, b) in backends(!noise.has_kraus(), Some(noise)) {
+                assert_eq!(
+                    b.run_shot(&alone, &mut SeededRng::new(1)).unwrap_err(),
+                    SimError::JumpOutsideLoop,
+                    "{name} with noise"
+                );
+            }
+        }
+    }
+}

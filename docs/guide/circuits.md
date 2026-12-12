@@ -172,7 +172,7 @@ c.ry(-1.1, 2)  # undo the preparation on qubit 2: it must read 0
 c.measure(2, 2)
 
 print(qcore.run(c, 1000, seed=7))  # clbit 2 (first character) is always 0
-rho, probabilities = qcore.outcome_average(c)  # exact, no sampling
+rho, probabilities, _ = qcore.outcome_average(c)  # exact, no sampling
 print({k: round(p, 12) for k, p in probabilities.items()})
 print([line for line in c.to_qasm3().splitlines() if line.startswith("if")])  # OpenQASM 3
 ```

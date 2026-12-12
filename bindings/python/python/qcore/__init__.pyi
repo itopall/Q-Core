@@ -56,6 +56,14 @@ class Circuit:
     """A quantum circuit on `num_qubits` qubits and `num_clbits` classical bits."""
 
     def __new__(cls, num_qubits: int, num_clbits: int = 0) -> Circuit: ...
+    @staticmethod
+    def loop_body(num_qubits: int, num_clbits: int = 0) -> Circuit:
+        """An empty circuit meant as the body of a `while_loop` or `for_loop`: its top level
+        counts as inside a loop, so `break_loop` and `continue_loop` are accepted there.
+        Running it on its own with a top-level jump raises `ValueError`."""
+    @property
+    def is_loop_body(self) -> bool:
+        """True for a circuit made with `Circuit.loop_body`."""
     @property
     def num_qubits(self) -> int:
         """The number of qubits."""
@@ -135,6 +143,41 @@ class Circuit:
         measure and hold further blocks. A clbit never measured reads 0. In a circuit
         with blocks, readout errors act when each bit is measured, so a condition reads
         the bit as read."""
+    def while_loop(
+        self,
+        condition: Union[tuple[int, Union[bool, int]], tuple[Sequence[int], int]],
+        body: Circuit,
+    ) -> None:
+        """Runs `body` while `condition` holds on the classical bits, checking it before
+        every iteration. `condition` is as in `if_else`; `body` has this circuit's qubit
+        and clbit counts and may hold `break_loop` and `continue_loop` (build it with
+        `Circuit.loop_body`). A run raises `ValueError` if one loop entry exceeds the
+        simulator's iteration limit."""
+    def for_loop(
+        self,
+        range: Union[range, tuple[int, int, int]],
+        body: Circuit,
+    ) -> None:
+        """Runs `body` once per value of `range` (a Python `range` or a `(start, stop, step)`
+        tuple; the loop variable is not available inside `body`). `body` has this circuit's
+        qubit and clbit counts and may hold `break_loop` and `continue_loop` (build it with
+        `Circuit.loop_body`)."""
+    def switch(
+        self,
+        clbits: Sequence[int],
+        cases: Sequence[tuple[Sequence[int], Circuit]],
+        default: Optional[Circuit] = None,
+    ) -> None:
+        """Reads the register `clbits` (bit `k` of the value is `clbits[k]`) and runs the
+        first `(values, body)` in `cases` whose `values` list contains that value, else
+        `default` (if given). Every body has this circuit's qubit and clbit counts."""
+    def break_loop(self) -> None:
+        """Leaves the innermost enclosing `while_loop` or `for_loop`. Valid only inside a
+        circuit built with `Circuit.loop_body` (otherwise raises `ValueError`)."""
+    def continue_loop(self) -> None:
+        """Ends the current iteration of the innermost enclosing `while_loop` or `for_loop`.
+        Valid only inside a circuit built with `Circuit.loop_body` (otherwise raises
+        `ValueError`)."""
     def bind(self, values: list[float]) -> Circuit:
         """A new circuit with every `Param(i)` replaced by `values[i]`."""
     def to_qasm3(self) -> str:
@@ -347,14 +390,15 @@ def outcome_average(
     circuit: Circuit,
     noise: Optional[NoiseModel] = None,
     max_branches: Optional[int] = None,
-) -> tuple[NDArray[np.complex128], dict[str, float]]:
-    """The exact output of a bound circuit with measurements, `if_else` blocks and optional
-    `noise`, without sampling: `(rho, probabilities)`, where `rho` is the density matrix
-    averaged over every outcome (`(2**n, 2**n)` `complex128`, as `density_matrix`) and
-    `probabilities` maps each final classical register (a bitstring, highest clbit
-    first, as `run`'s counts) to its probability. Gate errors act as channels and
-    readout errors as branches. Walks every outcome path: at most 14 qubits and
-    `max_branches` paths (default 65 536), else `ValueError`."""
+) -> tuple[NDArray[np.complex128], dict[str, float], float]:
+    """The exact output of a bound circuit with measurements, control flow and optional
+    `noise`, without sampling: `(rho, probabilities, dropped)`, where `rho` is the
+    density matrix averaged over every outcome (`(2**n, 2**n)` `complex128`, as
+    `density_matrix`), `probabilities` maps each final classical register (a bitstring,
+    highest clbit first, as `run`'s counts) to its probability, and `dropped` is the
+    total probability of paths dropped inside `while_loop` (0.0 without `while_loop`).
+    Gate errors act as channels and readout errors as branches. Walks every outcome
+    path: at most 14 qubits and `max_branches` paths (default 65 536), else `ValueError`."""
 
 def run(
     circuit: Circuit,

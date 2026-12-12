@@ -116,27 +116,6 @@ c[2] = measure b[0];
 "#;
 
     #[test]
-    fn loops_and_switches_are_not_exported_yet() {
-        use qcore_ir::{Case, Condition, LoopRange};
-        let mut c = Circuit::new(1, 1);
-        c.if_else(
-            Condition::bit(0, false),
-            vec![Op::For {
-                range: LoopRange::new(0, 2),
-                body: vec![Op::Break],
-            }],
-            vec![],
-        )
-        .unwrap();
-        let err = to_qasm3(&c).unwrap_err();
-        assert_eq!(err.message, "`for` cannot be exported to OpenQASM 3 yet");
-        let mut s = Circuit::new(1, 1);
-        s.switch(vec![0], vec![Case::new(vec![0], vec![])], vec![])
-            .unwrap();
-        assert!(to_qasm3(&s).unwrap_err().message.starts_with("`switch`"));
-    }
-
-    #[test]
     fn parses_qiskit_output_with_registers_in_declaration_order() {
         let c = parse(QISKIT_SAMPLE).unwrap();
         assert_eq!((c.num_qubits(), c.num_clbits()), (3, 3));
