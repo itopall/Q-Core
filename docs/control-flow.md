@@ -83,7 +83,8 @@ pub enum Op {
 - **Iteration limit.** A `While` that runs more than `max_while_iterations` times in
   one entry fails the run with `SimError::LoopLimit { max }`, default 2^20 (owner
   decision 2). Aer hangs instead (table above), so this differs from Aer only where Aer
-  gives no result.
+  gives no result. MPS and stabilizer runs take no `SimOptions`; they use the
+  constant `DEFAULT_MAX_WHILE_ITERATIONS` (2^20) as their limit (#167).
 
 ## D3. Readout errors
 
@@ -106,15 +107,20 @@ end-of-shot draws.
   readout flips; the walker runs loops as it advances. A `While` grows the tree by
   its measurements per iteration; the existing tree budget bounds it.
 - **Gate errors.** Pauli-only models draw every error up front today. That stays for
-  circuits without `While`: a `For` draws its body's errors once per iteration, a
-  `Switch` draws every case then `default` in order, and errors of bodies or
-  iterations that do not run (`Break`, `Continue`) are dropped, so the number of
-  draws stays fixed. A circuit with a `While` has no fixed number of draws: its gate
-  errors are drawn when their op runs, on the existing trajectory path (as Kraus
-  errors are). Both follow Aer's rule that an error applies only when its gate runs.
-- **Stabilizer.** The step program gets `While` (an `If` at the top, a `Jump` back at
-  the end), `For` (a counter step with a per-shot counter stack) and `Switch` (a
-  jump table); `Break` and `Continue` compile to jumps. Every body must be Clifford,
+  circuits without loops: a `Switch` draws every case then `default` in order, and
+  errors of bodies that do not run are dropped, so the number of draws stays fixed. A
+  circuit with a `While` or a `For` draws its gate errors when their op runs: on the
+  state vector through the existing trajectory path (as Kraus errors are), on the
+  stabilizer through a noise step after each op (before a measurement). Both follow
+  Aer's rule that an error applies only when its gate runs. (Changed in #167 from
+  "a `For` draws its errors up front, once per iteration": `Break` makes a `For`'s
+  number of iterations path-dependent, so up-front draws would need every iteration
+  sampled and the unused ones dropped; drawing at run time is one rule for both
+  loops.)
+- **Stabilizer.** The step program gets `While` (a test step at the top that checks
+  the condition and counts iterations against the limit, a `Jump` back at the end),
+  `For` (an entry step that sets a per-loop counter and a test step at the top) and
+  `Switch` (a jump table); `Break` and `Continue` compile to jumps. Every body must be Clifford,
   checked before the first shot. The terminal symbolic measure-all path (#72) stays
   for circuits without control flow only.
 - **Terminal sampling** is off for any circuit with control flow, on every backend.
