@@ -7,13 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-12
+
 Milestone M12, classical control flow, designed in
 [docs/control-flow.md](docs/control-flow.md)
 ([#163](https://github.com/itopall/Q-Core/issues/163),
 [#164](https://github.com/itopall/Q-Core/pull/164)): `while` loops, `for` loops over
 constant integer ranges, `switch` on a register value, and `break` / `continue` —
 repeat-until-success, repeated syndrome rounds, syndrome decoders — on every backend,
-in sessions, in OpenQASM 3 and in Python, checked against Qiskit Aer.
+in sessions, in OpenQASM 3 and in Python, checked against Qiskit Aer. Like 0.8.0, it
+ships as prebuilt wheels and the sdist attached to the GitHub release; nothing is
+published to crates.io or PyPI.
 
 **Reproducibility.** Every circuit without loops or switches gives the same counts per
 seed as in 0.8.0 on every backend (M11 conditions included). `Op`, `IrError` and
@@ -76,6 +80,16 @@ arms for `Op::While`, `Op::For`, `Op::Switch`, `Op::Break`, `Op::Continue`, the 
   `DEFAULT_MAX_WHILE_ITERATIONS`. A `while` loop that runs more iterations than
   the limit fails with `SimError::LoopLimit { max }` ([#167](https://github.com/itopall/Q-Core/issues/167),
   [#168](https://github.com/itopall/Q-Core/pull/168)).
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). New with M12: `for`
+loops have no loop variable; classical arithmetic and `Store`/`Var` are not
+supported; `while` loops run at most `max_while_iterations` iterations; inside
+`outcome_average`, `while` branches with probability ≤ 1e-15 are dropped and
+reported in `dropped`. The limitations listed for 0.8.0 still apply, except that
+the IR and the OpenQASM subset now support `while`, `for`, `switch`, `break` and
+`continue`.
 
 ## [0.8.0] — 2026-12-06
 
@@ -778,7 +792,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/itopall/Q-Core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/itopall/Q-Core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/itopall/Q-Core/releases/tag/v0.7.0
 [0.6.0]: https://github.com/itopall/Q-Core/releases/tag/v0.6.0
