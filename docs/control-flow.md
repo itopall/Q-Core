@@ -171,7 +171,12 @@ tree is as exact, needs no extra qubits and handles every construct the same way
 Python `range` or `(start, stop, step)`), `Circuit.switch(clbits, cases,
 default=None)` (`cases` a list of `(values, body)`), `Circuit.break_loop()`,
 `Circuit.continue_loop()`; names as in Qiskit. Bodies are `Circuit`s with the
-parent's qubit and clbit counts, as for `if_else`. `outcome_average` returns the
+parent's qubit and clbit counts, as for `if_else`. `Circuit::push` refuses a jump
+outside a loop, so a body that holds `break_loop` / `continue_loop` at its top level
+is built with `Circuit.loop_body(num_qubits, num_clbits)` (Rust:
+`Circuit::loop_body`), whose top level counts as inside a loop; its ops are checked
+again when they go into a loop, and run on its own a top-level jump fails with
+`SimError::JumpOutsideLoop` (#171). `outcome_average` returns the
 dropped probability too (owner decision 3). Stub and docstrings through the generator
 (#135).
 
