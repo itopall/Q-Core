@@ -66,6 +66,14 @@ simulated with AerSimulator(method="statevector"), and written to:
   AerSimulator(method="density_matrix"), each outcome path's normalised state, Pauli
   expectations, and the probe that Aer's conditions read the misread bit. The generator
   checks every case against Aer's own run of the dynamic circuit (counts, shot states).
+- fixtures/aer/m12_control_flow.json — classical control flow (repeat-until-success as a
+  while_loop and as a for_loop with break_loop, bit-flip syndrome rounds as a for_loop, one
+  with continue_loop, a switch syndrome decoder), Qiskit's own qasm3.dumps text, each
+  noiseless and noisy (one case with a readout error that the switch reads): the exact
+  probability of each final clbit string and the outcome-averaged state from the outcome tree
+  (gate segments on AerSimulator(method="density_matrix"), measurements and readout flips
+  split between them; while paths below 1e-15 dropped and their total recorded), Pauli
+  expectations. The generator checks every case against Aer's own run of the dynamic circuit.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -103,6 +111,7 @@ OUT_M9 = FIXTURES / "m9_noise_parity.json"
 OUT_ESTIMATOR = FIXTURES / "estimator.json"
 OUT_DELAY = FIXTURES / "delay_noise.json"
 OUT_M11 = FIXTURES / "m11_feed_forward.json"
+OUT_M12 = FIXTURES / "m12_control_flow.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -231,6 +240,7 @@ def main():
     write_delay()
     write_estimator()
     write_m11()
+    write_m12()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -2207,6 +2217,424 @@ def write_m11():
     OUT_M11.write_text(json.dumps({"generator": generator, "cases": cases, "aer_probes": [probe]},
                                   indent=1) + "\n")
     print(f"wrote {len(cases)} feed-forward cases to {OUT_M11}")
+
+
+# ---------------------------------------------------------------- M12: classical control flow
+
+M12_SHOTS = 20_000
+# A path whose absolute probability falls to this or below is dropped (design #163, D5,
+# NEGLIGIBLE_PATH); the dropped total is recorded per case and must stay below 1e-12.
+M12_NEGLIGIBLE_PATH = 1e-15
+
+
+def _rus_attempt(qc):
+    """One attempt on the ancilla q1 (reset first): a phase kicked onto it from q0, then
+    measured into c[0]; 1 is a failure, with probability sin²(1.1) times q0's |1⟩ weight."""
+    qc.reset(1)
+    qc.h(1)
+    qc.cp(2.2, 1, 0)
+    qc.h(1)
+    qc.measure(1, 0)
+
+
+def _rus_undo(qc):
+    """After a failure q0 is |1⟩ up to phase; rotate it back into a superposition, so
+    every retry fails again with probability sin²(1.1)·cos²(0.8) ≈ 0.38."""
+    qc.rz(-0.45, 0)
+    qc.ry(1.6, 0)
+
+
+def rus_while():
+    """Repeat-until-success as a `while`: attempt, then undo and retry while c[0] is 1;
+    on success a final rotation."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(1, "c")
+    qc = QuantumCircuit(q, c)
+    qc.ry(1.1, 0)
+    _rus_attempt(qc)
+    with qc.while_loop((c[0], 1)):
+        _rus_undo(qc)
+        _rus_attempt(qc)
+    qc.ry(0.3, 0)
+    qc.s(0)
+    return qc
+
+
+def rus_for_break():
+    """At most four attempts as a `for` over range(4) that leaves with `break` on success;
+    a failure is undone before the next attempt."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(1, "c")
+    qc = QuantumCircuit(q, c)
+    qc.ry(1.1, 0)
+    with qc.for_loop(range(4)):
+        _rus_attempt(qc)
+        with qc.if_test((c[0], 0)):
+            qc.break_loop()
+        _rus_undo(qc)
+    return qc
+
+
+def _encode(qc):
+    qc.ry(0.8, 0)
+    qc.rz(0.5, 0)
+    qc.cx(0, 1)
+    qc.cx(0, 2)
+
+
+def _syndrome(qc, syn):
+    qc.reset(3)
+    qc.reset(4)
+    qc.cx(0, 3)
+    qc.cx(1, 3)
+    qc.cx(1, 4)
+    qc.cx(2, 4)
+    qc.measure(3, syn[0])
+    qc.measure(4, syn[1])
+
+
+def syndrome_rounds_for():
+    """Three rounds as a `for` over range(3): a partial flip on q1, the syndrome of (q0,q1)
+    and (q1,q2) into a 2-bit register, correction on register values."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, syn = QuantumRegister(5, "q"), ClassicalRegister(2, "syn")
+    qc = QuantumCircuit(q, syn)
+    _encode(qc)
+    with qc.for_loop(range(3)):
+        qc.rx(0.5, 1)
+        _syndrome(qc, syn)
+        with qc.if_test((syn, 1)):
+            qc.x(0)
+        with qc.if_test((syn, 3)):
+            qc.x(1)
+        with qc.if_test((syn, 2)):
+            qc.x(2)
+    return qc
+
+
+def syndrome_rounds_continue():
+    """Three rounds as a `for`: a partial flip on q2 each round, the syndrome, and a zero
+    syndrome `continue`s past the rest of the round: the correction and an unconditional
+    rx on q0 that only rounds with a nonzero syndrome apply (so a `continue` that does
+    nothing changes the counts)."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, syn = QuantumRegister(5, "q"), ClassicalRegister(2, "syn")
+    qc = QuantumCircuit(q, syn)
+    _encode(qc)
+    with qc.for_loop(range(3)):
+        qc.rx(0.6, 2)
+        _syndrome(qc, syn)
+        with qc.if_test((syn, 0)):
+            qc.continue_loop()
+        with qc.if_test((syn, 2)):
+            qc.x(2)
+        with qc.if_test((syn, 1)):
+            qc.x(0)
+        qc.rx(0.4, 0)
+    return qc
+
+
+def switch_decoder():
+    """The bit-flip code of M11 with a partial flip on q1, decoded by a `switch` on the
+    syndrome register: 1 → X q0, 3 → X q1, 2 → X q2, default empty."""
+    from qiskit import ClassicalRegister, QuantumRegister
+    from qiskit.circuit import CASE_DEFAULT
+
+    q, syn = QuantumRegister(5, "q"), ClassicalRegister(2, "syn")
+    qc = QuantumCircuit(q, syn)
+    _encode(qc)
+    qc.rx(1.2, 1)
+    _syndrome(qc, syn)
+    with qc.switch(syn) as case:
+        with case(1):
+            qc.x(0)
+        with case(3):
+            qc.x(1)
+        with case(2):
+            qc.x(2)
+        with case(CASE_DEFAULT):
+            pass
+    return qc
+
+
+M12_NOISE_RUS = M11_NOISE_RUS
+M12_NOISE_CODE = M11_NOISE_CODE
+
+
+def m12_cases():
+    """(name, circuit, noise spec or None); built on demand, as m11_cases."""
+    return [
+        ("rus_while", rus_while(), None),
+        ("rus_while_damping_pauli", rus_while(), M12_NOISE_RUS),
+        ("rus_for_break", rus_for_break(), None),
+        ("rus_for_break_damping_pauli", rus_for_break(), M12_NOISE_RUS),
+        ("syndrome_rounds_for", syndrome_rounds_for(), None),
+        ("syndrome_rounds_for_depolarizing", syndrome_rounds_for(), M12_NOISE_CODE),
+        ("syndrome_rounds_continue", syndrome_rounds_continue(), None),
+        ("syndrome_rounds_continue_depolarizing", syndrome_rounds_continue(), M12_NOISE_CODE),
+        ("switch_decoder", switch_decoder(), None),
+        ("switch_decoder_depolarizing", switch_decoder(), M12_NOISE_CODE),
+        ("switch_decoder_readout_depolarizing", switch_decoder(), dict(M12_NOISE_CODE, readout=[0.08, 0.12])),
+    ]
+
+
+def _resolve_condition(condition, block, cmap):
+    """`condition` (on `block`'s bits) as (global clbits, value), bit i of value = clbits[i]."""
+    target, value = condition
+    bits = list(target) if hasattr(target, "__len__") else [target]
+    return [cmap[block.find_bit(b).index] for b in bits], int(value)
+
+
+def _register_value(clbits, cbits):
+    return sum(cbits[c] << k for k, c in enumerate(clbits))
+
+
+def control_flow_tree(qc, spec, nm):
+    """The exact output of the dynamic circuit `qc` by its outcome tree: gate segments
+    (resets included, exact channels on Aer's density matrix) run on Aer's density_matrix
+    method from set_density_matrix, each measurement split into its outcomes and, with a
+    readout error in `spec`, each outcome into its recorded values; conditions, `while`
+    checks and `switch` values read the recorded register. `if_else`, `while_loop`,
+    `for_loop`, `switch_case`, `break_loop` and `continue_loop` are followed per path.
+
+    Returns (finals, dropped, paths): finals maps each final clbit string (highest clbit
+    first) to [probability, Σ p ρ, the first path's ρ, whether every path to it left the
+    same ρ]; dropped is the total probability of paths dropped at M12_NEGLIGIBLE_PATH."""
+    import numpy as np
+    from qiskit.circuit import (CASE_DEFAULT, BreakLoopOp, ContinueLoopOp, ForLoopOp,
+                                IfElseOp, SwitchCaseOp, WhileLoopOp)
+    from qiskit.quantum_info import DensityMatrix
+    from qiskit_aer.library import SetDensityMatrix
+
+    n = qc.num_qubits
+    sim = AerSimulator(method="density_matrix", noise_model=nm)
+    confusion = None
+    if spec is not None and "readout" in spec:
+        p01, p10 = spec["readout"]
+        confusion = [[1 - p01, p01], [p10, 1 - p10]]  # [true][recorded]
+    finals = {}
+    dropped = 0.0
+    paths = 0
+
+    def flush(segment, rho):
+        if not segment:
+            return rho
+        seg = QuantumCircuit(n)
+        seg.append(SetDensityMatrix(DensityMatrix(rho)), range(n))
+        for operation, qubits in segment:
+            seg.append(operation, qubits)
+        seg.save_density_matrix()
+        return np.asarray(sim.run(seg).result().data()["density_matrix"])
+
+    # A frame: (block, qubit map, clbit map, next index, kind, loop data), kind one of
+    # "body", "for" (loop data: iterations left after this one) or "while" (loop data:
+    # the resolved condition). Frames are tuples so paths share them safely.
+    def child_maps(frame, inst):
+        block, qmap, cmap = frame[0], frame[1], frame[2]
+        return ([qmap[block.find_bit(x).index] for x in inst.qubits],
+                [cmap[block.find_bit(x).index] for x in inst.clbits])
+
+    def unwind_to_loop(frames):
+        while frames[-1][4] not in ("for", "while"):
+            frames = frames[:-1]
+        return frames
+
+    def walk(frames, rho, weight, cbits, segment):
+        nonlocal dropped, paths
+        while True:
+            block, qmap, cmap, index, kind, data = frames[-1]
+            if index >= len(block.data):
+                if kind == "body" and len(frames) == 1:
+                    break
+                rest = frames[:-1]
+                if kind == "for" and data > 0:
+                    frames = rest + ((block, qmap, cmap, 0, "for", data - 1),)
+                elif kind == "while" and _register_value(data[0], cbits) == data[1]:
+                    frames = rest + ((block, qmap, cmap, 0, "while", data),)
+                else:
+                    frames = rest
+                continue
+            inst = block.data[index]
+            frames = frames[:-1] + ((block, qmap, cmap, index + 1, kind, data),)
+            op = inst.operation
+            if op.name == "measure":
+                rho = flush(segment, rho)
+                segment = []
+                (q,), (c,) = child_maps(frames[-1], inst)
+                idx = np.arange(2**n)
+                for outcome in (0, 1):
+                    keep = ((idx >> q) & 1) == outcome
+                    branch = np.where(np.outer(keep, keep), rho, 0)
+                    p = float(np.real(np.trace(branch)))
+                    recorded = [(outcome, 1.0)] if confusion is None else [(r, confusion[outcome][r]) for r in (0, 1)]
+                    for r, pr in recorded:
+                        w = weight * p * pr
+                        if w <= M12_NEGLIGIBLE_PATH:
+                            dropped += max(w, 0.0)
+                            continue
+                        nxt = list(cbits)
+                        nxt[c] = r
+                        walk(frames, branch / p, w, nxt, [])
+                return
+            if isinstance(op, (IfElseOp, WhileLoopOp, ForLoopOp, SwitchCaseOp)):
+                qsub, csub = child_maps(frames[-1], inst)
+                if isinstance(op, IfElseOp):
+                    clbits, value = _resolve_condition(op.condition, block, cmap)
+                    holds = _register_value(clbits, cbits) == value
+                    body = op.blocks[0] if holds else (op.blocks[1] if len(op.blocks) > 1 else None)
+                    if body is not None:
+                        frames = frames + ((body, qsub, csub, 0, "body", None),)
+                elif isinstance(op, WhileLoopOp):
+                    clbits, value = _resolve_condition(op.condition, block, cmap)
+                    if _register_value(clbits, cbits) == value:
+                        frames = frames + ((op.blocks[0], qsub, csub, 0, "while", (clbits, value)),)
+                elif isinstance(op, ForLoopOp):
+                    indexset, loop_parameter, body = op.params
+                    assert loop_parameter is None, "M12 fixtures use no loop variable (design #163, decision 1)"
+                    count = len(indexset)
+                    if count > 0:
+                        frames = frames + ((body, qsub, csub, 0, "for", count - 1),)
+                else:
+                    target = op.target
+                    bits = list(target) if hasattr(target, "__len__") else [target]
+                    value = _register_value([cmap[block.find_bit(b).index] for b in bits], cbits)
+                    for values, body in op.cases_specifier():
+                        if any(v is CASE_DEFAULT or v == value for v in values):
+                            frames = frames + ((body, qsub, csub, 0, "body", None),)
+                            break
+                continue
+            if isinstance(op, BreakLoopOp):
+                frames = unwind_to_loop(frames)[:-1]
+                continue
+            if isinstance(op, ContinueLoopOp):
+                frames = unwind_to_loop(frames)
+                b, qm, cm, _, k, d = frames[-1]
+                frames = frames[:-1] + ((b, qm, cm, len(b.data), k, d),)
+                continue
+            if op.name == "barrier":
+                continue
+            qsub, _ = child_maps(frames[-1], inst)
+            segment = segment + [(op, qsub)]
+        rho = flush(segment, rho)
+        paths += 1
+        key = "".join(str(b) for b in reversed(cbits))
+        entry = finals.get(key)
+        if entry is None:
+            finals[key] = [weight, weight * rho, rho, True]
+        else:
+            entry[0] += weight
+            entry[1] = entry[1] + weight * rho
+            entry[3] = entry[3] and float(np.max(np.abs(rho - entry[2]))) < 1e-12
+
+    zero = np.zeros((2**n, 2**n), dtype=complex)
+    zero[0, 0] = 1.0
+    top = ((qc, list(range(n)), list(range(qc.num_clbits)), 0, "body", None),)
+    walk(top, zero, 1.0, [0] * qc.num_clbits, [])
+    assert dropped < 1e-12, f"dropped probability {dropped}"
+    assert abs(sum(e[0] for e in finals.values()) + dropped - 1.0) < 1e-12
+    return finals, dropped, paths
+
+
+def check_control_flow_against_aer(name, qc, nm, finals):
+    """The tree against Aer's own run of the dynamic circuit: sampled final-register
+    frequencies (5σ), the mean of the per-shot states (0.02), and, for each final register
+    that every path leaves in one state, the per-shot and conditional=True states (1e-10)."""
+    import numpy as np
+
+    run = qc.copy()
+    run.save_density_matrix(pershot=True, label="shots")
+    run.save_density_matrix(conditional=True, label="cond")
+    result = AerSimulator(method="density_matrix", noise_model=nm).run(
+        run, shots=M12_SHOTS, seed_simulator=12, memory=True).result()
+    data = result.data()
+    memory = [m.replace(" ", "") for m in result.get_memory()]
+    seen = {}
+    for bits in memory:
+        seen[bits] = seen.get(bits, 0) + 1
+    probabilities = {k: e[0] for k, e in finals.items()}
+    for bits in set(seen) | set(probabilities):
+        p = probabilities.get(bits, 0.0)
+        sigma = math.sqrt(max(p * (1 - p), 1e-12) / M12_SHOTS)
+        assert abs(seen.get(bits, 0) / M12_SHOTS - p) <= 5 * sigma + 1e-9, \
+            f"{name}: {bits} Aer {seen.get(bits, 0) / M12_SHOTS} vs tree {p}"
+    average = sum(e[1] for e in finals.values())
+    mean = np.mean([np.asarray(r) for r in data["shots"]], axis=0)
+    assert float(np.max(np.abs(mean - average))) < 0.02, f"{name}: mean of Aer's shot states differs from the tree"
+    fixed = 0
+    for bits, rho in zip(memory, data["shots"]):
+        entry = finals[bits]
+        if entry[3]:
+            fixed += 1
+            diff = float(np.max(np.abs(np.asarray(rho) - entry[2])))
+            assert diff < 1e-10, f"{name}: path to {bits} differs from Aer's shot state by {diff}"
+    width = qc.num_clbits
+    for key, rho in data["cond"].items():
+        entry = finals[format(int(key, 16), f"0{width}b")]
+        if entry[3]:
+            diff = float(np.max(np.abs(np.asarray(rho) - entry[2])))
+            assert diff < 1e-10, f"{name}: conditional state {key} differs by {diff}"
+    return fixed
+
+
+def _assert_in_basis(qc):
+    """Every op of `qc`, inside blocks too, is in Q-Core's basis or a control-flow op."""
+    flow = {"measure", "reset", "if_else", "while_loop", "for_loop", "switch_case", "break_loop",
+            "continue_loop"}
+    for inst in qc.data:
+        name = inst.operation.name
+        assert name in QCORE_BASIS or name in flow, f"{name} is not in Q-Core's basis"
+        for block in getattr(inst.operation, "blocks", ()):
+            _assert_in_basis(block)
+
+
+def write_m12():
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+
+    def pairs(rho):
+        return [[float(z.real), float(z.imag)] for z in np.asarray(rho).reshape(-1)]
+
+    rng = np.random.default_rng(12)
+    cases = []
+    for name, qc, spec in m12_cases():
+        # Built from Q-Core's basis already; `transpile` refuses `break_loop` and
+        # `continue_loop` in `basis_gates`, so the circuits are used as built.
+        _assert_in_basis(qc)
+        tqc = qc
+        nm = rules_noise_model(spec) if spec is not None else None
+        finals, dropped, paths = control_flow_tree(tqc, spec, nm)
+        fixed = check_control_flow_against_aer(name, tqc, nm, finals)
+        average = sum(e[1] for e in finals.values())
+        n = tqc.num_qubits
+        expectations = [{"label": label, "value": float(np.real(np.trace(average @ Pauli(label).to_matrix())))}
+                        for label in density_matrix_labels(n, rng)]
+        cases.append({
+            "name": name, "num_qubits": n, "num_clbits": tqc.num_clbits,
+            "qasm": qasm3.dumps(tqc), "noise": spec,
+            "probabilities": {k: float(e[0]) for k, e in sorted(finals.items())},
+            "dropped": float(dropped), "paths": paths,
+            "density_matrix": pairs(average), "expectations": expectations,
+        })
+        print(f"  {name}: {paths} paths, dropped {dropped:.2e}, {fixed} shot states checked to 1e-10")
+    generator = dict(GENERATOR, method="outcome tree: gate segments (resets included) run on "
+                                       "AerSimulator(method='density_matrix') from set_density_matrix, "
+                                       "each measurement split into its outcomes and, with a readout "
+                                       "error, its recorded values; if_else, while_loop, for_loop, "
+                                       "switch_case, break_loop and continue_loop followed per path on the "
+                                       "recorded register; paths at absolute probability <= "
+                                       f"{M12_NEGLIGIBLE_PATH} dropped, their total in 'dropped'. "
+                                       "probabilities of the final clbit string (highest clbit first); "
+                                       "density_matrix, the outcome-averaged state, row-major as [re, im] "
+                                       "pairs; expectations Tr(rho P) of it; every case checked against "
+                                       f"Aer's run of the dynamic circuit ({M12_SHOTS} shots: counts 5σ, "
+                                       "mean shot state 0.02; per-shot and conditional=True states 1e-10 "
+                                       "for final registers that fix the state)")
+    OUT_M12.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} control-flow cases to {OUT_M12}")
 
 
 if __name__ == "__main__":
