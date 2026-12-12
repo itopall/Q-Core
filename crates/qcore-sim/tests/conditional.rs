@@ -993,3 +993,42 @@ fn loop_runs_do_not_depend_on_threads_blocking_or_remapping() {
         }
     }
 }
+
+/// `while (!c0) { h q0; measure q0 -> c0 }` from |0⟩: round `k` ends the loop with
+/// probability 2^-k. Paths stop where both branches fall to 2^-50 ≤ 1e-15, so 49 paths
+/// are walked and 2^-49 is dropped, exactly.
+#[test]
+fn outcome_average_drops_negligible_while_paths() {
+    let mut c = Circuit::new(1, 1);
+    c.while_loop(
+        Condition::bit(0, false),
+        vec![
+            Op::Reset { qubit: 0 },
+            gate(Gate::H, 0),
+            Op::Measure { qubit: 0, clbit: 0 },
+        ],
+    )
+    .unwrap();
+    for options in [SimOptions::default(), SimOptions::PLAIN] {
+        let avg = DensityMatrix::outcome_average(&c, None, options).unwrap();
+        assert_eq!(avg.paths, 49);
+        assert_eq!(avg.dropped, 2f64.powi(-49));
+        assert_eq!(avg.registers.len(), 1);
+        assert_eq!(avg.registers[0].0, [true]);
+        assert!((avg.registers[0].1 + avg.dropped - 1.0).abs() < 1e-15);
+    }
+    // The same rounds unrolled by a `for` (no `while`) drop nothing.
+    let mut f = Circuit::new(1, 1);
+    f.for_loop(
+        LoopRange::new(0, 3),
+        vec![Op::IfElse {
+            condition: Condition::bit(0, false),
+            then_ops: vec![gate(Gate::H, 0), Op::Measure { qubit: 0, clbit: 0 }],
+            else_ops: vec![],
+        }],
+    )
+    .unwrap();
+    let avg = DensityMatrix::outcome_average(&f, None, SimOptions::default()).unwrap();
+    assert_eq!(avg.dropped, 0.0);
+    assert_eq!(avg.paths, 4);
+}

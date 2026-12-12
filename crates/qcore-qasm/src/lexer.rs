@@ -23,6 +23,7 @@ pub(crate) struct Token {
 
 const SYMBOLS: &[&str] = &[
     "->", "==", "&&", "!", ";", ",", "(", ")", "[", "]", "{", "}", "=", "+", "-", "*", "/", "@",
+    ":",
 ];
 
 pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {

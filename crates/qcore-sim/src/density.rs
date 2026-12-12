@@ -854,6 +854,13 @@ impl branch::Walker for Walker<'_> {
     }
 }
 
+impl Walker<'_> {
+    /// True when the walker stands inside a `while` body.
+    fn in_while(&self) -> bool {
+        self.cursor.frames.in_while()
+    }
+}
+
 /// The result of [`DensityMatrix::outcome_average`]: a dynamic circuit's exact
 /// output, averaged over every outcome of its measurements and readout errors.
 #[derive(Clone, Debug)]
@@ -866,6 +873,10 @@ pub struct OutcomeAverage {
     pub rho: DensityMatrix,
     /// The number of outcome paths walked.
     pub paths: usize,
+    /// The total probability of the paths dropped inside `while` loops, where a branch
+    /// of absolute probability at most [`DensityMatrix::NEGLIGIBLE_PATH`] is not
+    /// followed (`docs/control-flow.md`, D5): 0 for circuits without `while`.
+    pub dropped: f64,
 }
 
 impl DensityMatrix {
@@ -877,13 +888,20 @@ impl DensityMatrix {
     /// rounding noise and multiply the paths.
     pub const NEGLIGIBLE_BRANCH: f64 = 1e-15;
 
+    /// Inside a `while`, a branch whose absolute probability is at most this is dropped
+    /// and counted in [`OutcomeAverage::dropped`]: a repeat-until-success loop has a
+    /// path for every number of rounds.
+    pub const NEGLIGIBLE_PATH: f64 = 1e-15;
+
     /// The exact output of a bound `circuit` with measurements, conditional blocks and
     /// `noise` (gate errors as channels, readout errors as branches): the probability of
     /// every final register value and the state averaged over all outcomes
     /// (`docs/dynamic-circuits.md`, D5). Walks the outcome tree depth first, both
     /// branches of every measurement and readout error, with one ρ per level of the
     /// current path; at most [`Self::DEFAULT_MAX_BRANCHES`] paths, else
-    /// [`SimError::TooManyBranches`]. Readout errors act on the bit each measurement
+    /// [`SimError::TooManyBranches`]. Loops are walked as a shot runs them; inside a
+    /// `while`, branches at absolute probability ≤ [`Self::NEGLIGIBLE_PATH`] are
+    /// dropped and reported in [`OutcomeAverage::dropped`]. Readout errors act on the bit each measurement
     /// writes (as in conditioned circuits), which gives the final registers the same
     /// distribution as the shot backends' end-of-shot draws.
     pub fn outcome_average(
@@ -916,8 +934,9 @@ impl DensityMatrix {
         let mut sum = vec![ZERO; dim * dim];
         let mut registers = std::collections::BTreeMap::<Vec<bool>, f64>::new();
         let mut paths = 0;
+        let mut dropped = 0.0;
         let mut stack = vec![(start, 1.0)];
-        while let Some((mut w, mut weight)) = stack.pop() {
+        'paths: while let Some((mut w, mut weight)) = stack.pop() {
             loop {
                 match w.advance()? {
                     Point::End => break,
@@ -925,7 +944,21 @@ impl DensityMatrix {
                     Point::Draw { p0, p1 } => {
                         let total = p0 + p1;
                         let (q0, q1) = (p0 / total, p1 / total);
-                        match (q0 > Self::NEGLIGIBLE_BRANCH, q1 > Self::NEGLIGIBLE_BRANCH) {
+                        let (mut keep0, mut keep1) =
+                            (q0 > Self::NEGLIGIBLE_BRANCH, q1 > Self::NEGLIGIBLE_BRANCH);
+                        // Inside a `while`, also drop branches negligible in absolute
+                        // terms; their probability is reported.
+                        let mut lost = false;
+                        if w.in_while() {
+                            for (keep, q) in [(&mut keep0, q0), (&mut keep1, q1)] {
+                                if *keep && weight * q <= Self::NEGLIGIBLE_PATH {
+                                    *keep = false;
+                                    dropped += weight * q;
+                                    lost = true;
+                                }
+                            }
+                        }
+                        match (keep0, keep1) {
                             (true, true) => {
                                 let mut other = w.clone();
                                 other.resolve(true);
@@ -933,8 +966,21 @@ impl DensityMatrix {
                                 w.resolve(false);
                                 weight *= q0;
                             }
-                            (false, true) => w.resolve(true),
-                            _ => w.resolve(false),
+                            (false, true) => {
+                                w.resolve(true);
+                                if lost {
+                                    weight *= q1;
+                                }
+                            }
+                            (true, false) => {
+                                w.resolve(false);
+                                if lost {
+                                    weight *= q0;
+                                }
+                            }
+                            // Both branches were dropped: the path ends here.
+                            (false, false) if lost => continue 'paths,
+                            (false, false) => w.resolve(false),
                         }
                     }
                 }
@@ -954,6 +1000,7 @@ impl DensityMatrix {
             registers: registers.into_iter().collect(),
             rho,
             paths,
+            dropped,
         })
     }
 }

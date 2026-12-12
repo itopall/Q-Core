@@ -2,7 +2,7 @@
 
 use crate::lexer::{lex, Tok, Token};
 use crate::ParseError;
-use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, Op, TimeUnit};
+use qcore_ir::{Angle, Case, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit};
 use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// `(parameters, qubits)` of every supported gate from `stdgates.inc`, plus the
@@ -42,8 +42,8 @@ fn split_controls(name: &str) -> (&str, usize) {
 
 /// OpenQASM features outside the subset, named in the error message.
 const UNSUPPORTED: &[&str] = &[
-    "def", "defcal", "cal", "for", "while", "switch", "output", "const", "let", "float", "int",
-    "uint", "angle", "bool", "duration", "stretch", "box", "gphase", "opaque", "return", "extern",
+    "def", "defcal", "cal", "output", "const", "let", "float", "uint", "angle", "bool", "duration",
+    "stretch", "box", "gphase", "opaque", "return", "extern",
 ];
 
 /// Gate modifiers.
@@ -429,8 +429,14 @@ struct Parser {
     site: (usize, usize),
     /// Ops with the position of the statement that produced them.
     ops: Vec<(Op, usize, usize)>,
-    /// How many `if` bodies enclose the statement being parsed.
-    if_depth: usize,
+    /// How many block bodies (`if`, `else`, loop, `case`) enclose the statement.
+    block_depth: usize,
+    /// How many loops enclose the statement (`break` / `continue` need one).
+    loop_depth: usize,
+    /// The variables of the enclosing `for` loops, which a body may not use.
+    loop_vars: Vec<String>,
+    /// `int` names declared for `switch` (`int x;` … `x = c;` `switch (x)`).
+    ints: Vec<String>,
 }
 
 /// Largest accepted physical qubit index; far above anything a state vector can hold.
@@ -476,11 +482,46 @@ impl Parser {
 
     fn expect_index(&mut self) -> Result<usize, ParseError> {
         let t = self.next();
+        self.refuse_loop_var(&t)?;
         match t.tok {
             Tok::Num(v) if v >= 0.0 && v.fract() == 0.0 && v < 1e15 => Ok(v as usize),
             ref other => self.err(
                 &t,
                 format!("expected a non-negative integer, found {}", describe(other)),
+            ),
+        }
+    }
+
+    /// An error when `t` names the variable of an enclosing `for` loop (owner decision 1
+    /// of `docs/control-flow.md`: loops run without a loop variable).
+    fn refuse_loop_var(&self, t: &Token) -> Result<(), ParseError> {
+        match &t.tok {
+            Tok::Ident(name) if self.frames.is_empty() && self.loop_vars.contains(name) => self
+                .err(
+                    t,
+                    format!(
+                        "the `for` loop variable `{name}` cannot be used in its body: Q-Core runs loops without a loop variable"
+                    ),
+                ),
+            _ => Ok(()),
+        }
+    }
+
+    /// An integer literal, optionally negative, that fits in an `i64`.
+    fn int_literal(&mut self) -> Result<i64, ParseError> {
+        let negative = self.is_sym("-");
+        if negative {
+            self.next();
+        }
+        let t = self.next();
+        self.refuse_loop_var(&t)?;
+        match t.tok {
+            Tok::Num(v) if v.fract() == 0.0 && v < 9.2e18 => {
+                Ok(if negative { -(v as i64) } else { v as i64 })
+            }
+            ref other => self.err(
+                &t,
+                format!("expected an integer, found {}", describe(other)),
             ),
         }
     }
@@ -620,6 +661,7 @@ impl Parser {
 
     fn primary(&mut self) -> Result<Val, ParseError> {
         let t = self.next();
+        self.refuse_loop_var(&t)?;
         match &t.tok {
             Tok::Num(v) => Ok(Val::num(*v)),
             Tok::Ident(name) => {
@@ -790,6 +832,7 @@ impl Parser {
             || self.gates.iter().any(|g| g.name == name)
             || gate_arity(name).is_some()
             || CONSTANTS.contains(&name)
+            || self.ints.iter().any(|n| n == name)
     }
 
     fn declare(
@@ -835,10 +878,13 @@ impl Parser {
             }
         };
         const DECLARATIONS: &[&str] = &[
-            "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate",
+            "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate", "int",
         ];
-        if self.if_depth > 0 && DECLARATIONS.contains(&word.as_str()) {
-            return self.err(&t, format!("`{word}` is not allowed inside an `if` body"));
+        if self.block_depth > 0 && DECLARATIONS.contains(&word.as_str()) {
+            return self.err(
+                &t,
+                format!("`{word}` is not allowed inside an `if`, loop or `switch` body"),
+            );
         }
         match word.as_str() {
             "OPENQASM" => {
@@ -911,6 +957,28 @@ impl Parser {
             "delay" => self.delay(&t),
             "if" => self.if_statement(&t),
             "else" => self.err(&t, "`else` without a preceding `if`"),
+            "while" => self.while_statement(&t),
+            "for" => self.for_statement(&t),
+            "switch" => self.err(
+                &t,
+                "a `switch` reads an `int` assigned from a register right before it (`int x;` … `x = c;` `switch (x) { … }`), as Qiskit writes it",
+            ),
+            "break" | "continue" => {
+                self.next();
+                self.expect_sym(";")?;
+                if self.loop_depth == 0 {
+                    return self.err(&t, format!("`{word}` outside a loop"));
+                }
+                let op = if word == "break" {
+                    Op::Break
+                } else {
+                    Op::Continue
+                };
+                self.ops.push((op, t.line, t.col));
+                Ok(())
+            }
+            "int" => self.int_declaration(),
+            _ if self.ints.contains(&word) => self.switch_statement(&t),
             "barrier" => {
                 self.next();
                 if !self.is_sym(";") {
@@ -950,10 +1018,10 @@ impl Parser {
         self.expect_sym("(")?;
         let condition = self.condition()?;
         self.expect_sym(")")?;
-        let then_ops = self.if_body()?;
+        let then_ops = self.block_body()?;
         let else_ops = if matches!(&self.peek().tok, Tok::Ident(w) if w == "else") {
             self.next();
-            self.if_body()?
+            self.block_body()?
         } else {
             Vec::new()
         };
@@ -969,25 +1037,227 @@ impl Parser {
         Ok(())
     }
 
-    /// The ops of one `if` or `else` body.
-    fn if_body(&mut self) -> Result<Vec<Op>, ParseError> {
+    /// `while (condition) body`.
+    fn while_statement(&mut self, at: &Token) -> Result<(), ParseError> {
+        self.next();
+        self.expect_sym("(")?;
+        let condition = self.condition()?;
+        self.expect_sym(")")?;
+        self.loop_depth += 1;
+        let body = self.block_body();
+        self.loop_depth -= 1;
+        let body = body?;
+        self.ops
+            .push((Op::While { condition, body }, at.line, at.col));
+        Ok(())
+    }
+
+    /// `for int name in [a:b] body` or `for int name in [a:s:b] body`, the end inclusive
+    /// as Qiskit writes it (`[0:2]` is `range(3)`). The body may not use `name`.
+    fn for_statement(&mut self, at: &Token) -> Result<(), ParseError> {
+        self.next();
+        let (ty, tt) = self.expect_ident()?;
+        if ty != "int" {
+            return self.err(
+                &tt,
+                format!("a `for` loop variable must be an `int`, found `{ty}`"),
+            );
+        }
+        if self.is_sym("[") {
+            self.next();
+            self.expect_index()?;
+            self.expect_sym("]")?;
+        }
+        let (var, _) = self.expect_ident()?;
+        let (kw, kt) = self.expect_ident()?;
+        if kw != "in" {
+            return self.err(&kt, format!("expected `in`, found `{kw}`"));
+        }
+        let open = self.peek().clone();
+        if self.is_sym("{") {
+            return self.err(
+                &open,
+                "a `for` over a set `{…}` is not supported; use a range `[a:b]` or `[a:step:b]`",
+            );
+        }
+        self.expect_sym("[")?;
+        let start = self.int_literal()?;
+        self.expect_sym(":")?;
+        let second = self.int_literal()?;
+        let (step, end) = if self.is_sym(":") {
+            self.next();
+            (second, self.int_literal()?)
+        } else {
+            (1, second)
+        };
+        self.expect_sym("]")?;
+        if step == 0 {
+            return self.err(&open, "a range step cannot be 0");
+        }
+        let Some(stop) = end.checked_add(step.signum()) else {
+            return self.err(&open, "the range end is out of range");
+        };
+        let range = LoopRange { start, stop, step };
+        self.loop_vars.push(var);
+        self.loop_depth += 1;
+        let body = self.block_body();
+        self.loop_depth -= 1;
+        self.loop_vars.pop();
+        let body = body?;
+        self.ops.push((Op::For { range, body }, at.line, at.col));
+        Ok(())
+    }
+
+    /// `int name;` (or `int[n] name;`): a name a `switch` will read, as Qiskit declares it.
+    fn int_declaration(&mut self) -> Result<(), ParseError> {
+        self.next();
+        if self.is_sym("[") {
+            self.next();
+            self.expect_index()?;
+            self.expect_sym("]")?;
+        }
+        let (name, nt) = self.expect_ident()?;
+        if self.is_sym("=") {
+            let t = self.peek().clone();
+            return self.err(
+                &t,
+                "an `int` takes its value only from a register right before a `switch`",
+            );
+        }
+        self.expect_sym(";")?;
+        if self.name_taken(&name) {
+            return self.err(&nt, format!("`{name}` is already declared"));
+        }
+        self.ints.push(name);
+        Ok(())
+    }
+
+    /// `x = c; switch (x) { case v, … { … } … default { … } }`, where `x` is a declared
+    /// `int` and `c` a bit register or one clbit: the switch reads the value of `c`.
+    fn switch_statement(&mut self, at: &Token) -> Result<(), ParseError> {
+        let (name, _) = self.expect_ident()?;
+        self.expect_sym("=")?;
+        let clbits = self.operand(Kind::Bit)?.indices;
+        self.expect_sym(";")?;
+        if clbits.len() > 64 {
+            return self.err(at, "a `switch` may read at most 64 clbits");
+        }
+        let st = self.next();
+        if !matches!(&st.tok, Tok::Ident(w) if w == "switch") {
+            return self.err(
+                &st,
+                format!("`{name}` may only be assigned right before `switch ({name})`"),
+            );
+        }
+        self.expect_sym("(")?;
+        let (target, tt) = self.expect_ident()?;
+        if target != name {
+            return self.err(
+                &tt,
+                format!("this `switch` must read `{name}`, assigned just before it"),
+            );
+        }
+        self.expect_sym(")")?;
+        let open = self.peek().clone();
+        self.expect_sym("{")?;
+        let mut cases = Vec::new();
+        let mut default = None;
+        loop {
+            let ct = self.next();
+            match &ct.tok {
+                Tok::Sym("}") => break,
+                Tok::Ident(w) if w == "case" || w == "default" => {
+                    if default.is_some() {
+                        return self.err(&ct, "`default` must be the last branch of a `switch`");
+                    }
+                    let mut values = Vec::new();
+                    if w == "case" {
+                        values.push(self.case_value()?);
+                        while self.is_sym(",") {
+                            self.next();
+                            values.push(self.case_value()?);
+                        }
+                    }
+                    if self.is_sym(":") {
+                        let t = self.peek().clone();
+                        return self.err(
+                            &t,
+                            "the C-style `case v: { … } break;` form is not supported; write `case v { … }`",
+                        );
+                    }
+                    if !self.is_sym("{") {
+                        let t = self.peek().clone();
+                        return self.err(
+                            &t,
+                            format!("expected `{{` after `{w}`, found {}", describe(&t.tok)),
+                        );
+                    }
+                    let body = self.block_body()?;
+                    if w == "case" {
+                        cases.push(Case::new(values, body));
+                    } else {
+                        default = Some(body);
+                    }
+                }
+                Tok::Eof => return self.err(&open, "unclosed `{` of a `switch`"),
+                other => {
+                    return self.err(
+                        &ct,
+                        format!(
+                            "expected `case`, `default` or `}}`, found {}",
+                            describe(other)
+                        ),
+                    )
+                }
+            }
+        }
+        self.ops.push((
+            Op::Switch {
+                clbits,
+                cases,
+                default: default.unwrap_or_default(),
+            },
+            at.line,
+            at.col,
+        ));
+        Ok(())
+    }
+
+    /// One `case` value: a non-negative integer literal.
+    fn case_value(&mut self) -> Result<u64, ParseError> {
+        let t = self.next();
+        match t.tok {
+            Tok::Num(v) if v >= 0.0 && v.fract() == 0.0 && v < 1.8e19 => Ok(v as u64),
+            ref other => self.err(
+                &t,
+                format!(
+                    "expected a non-negative integer case value, found {}",
+                    describe(other)
+                ),
+            ),
+        }
+    }
+
+    /// The ops of one block body (`if`, `else`, loop or `case`): one statement or a
+    /// `{ … }` block of statements without declarations.
+    fn block_body(&mut self) -> Result<Vec<Op>, ParseError> {
         let outer = std::mem::take(&mut self.ops);
-        self.if_depth += 1;
-        let parsed = self.if_body_statements();
-        self.if_depth -= 1;
+        self.block_depth += 1;
+        let parsed = self.block_statements();
+        self.block_depth -= 1;
         let body = std::mem::replace(&mut self.ops, outer);
         parsed?;
         Ok(body.into_iter().map(|(op, _, _)| op).collect())
     }
 
-    fn if_body_statements(&mut self) -> Result<(), ParseError> {
+    fn block_statements(&mut self) -> Result<(), ParseError> {
         if !self.is_sym("{") {
             return self.statement(false);
         }
         let open = self.next();
         while !self.is_sym("}") {
             if self.peek().tok == Tok::Eof {
-                return self.err(&open, "unclosed `{` of an `if` body");
+                return self.err(&open, "unclosed `{` of a block body");
             }
             self.statement(false)?;
         }
@@ -1463,7 +1733,12 @@ fn describe(tok: &Tok) -> String {
 /// `input float[64]` parameters become `Angle::Param` indices in declaration order,
 /// so the result is a template to `bind`. `if (condition) … else …` becomes an
 /// [`Op::IfElse`]; a condition is a bit (`c[i]`, `!c[i]`, `c[i] == 1`), a register
-/// compared with an integer (`c == 5`), or such terms joined by `&&`. `gate` definitions are inlined at every
+/// compared with an integer (`c == 5`), or such terms joined by `&&`. `while (cond)`
+/// becomes [`Op::While`]; `for int _ in [a:b]` (or `[a:s:b]`, end inclusive) an
+/// [`Op::For`] whose body may not use the loop variable; `break;` / `continue;` the
+/// jumps; and `int x;` … `x = c;` `switch (x) { case v, … { … } default { … } }`
+/// (the assignment right before the `switch`, as Qiskit writes it) an [`Op::Switch`]
+/// reading `c`. `gate` definitions are inlined at every
 /// call; a body's statements are checked when it is called, and an invalid op it
 /// produces (such as a repeated qubit) is reported at the outermost call.
 pub fn parse(src: &str) -> Result<Circuit, ParseError> {
@@ -1479,7 +1754,10 @@ pub fn parse(src: &str) -> Result<Circuit, ParseError> {
         frames: Vec::new(),
         site: (0, 0),
         ops: Vec::new(),
-        if_depth: 0,
+        block_depth: 0,
+        loop_depth: 0,
+        loop_vars: Vec::new(),
+        ints: Vec::new(),
     };
     let mut first = true;
     while p.peek().tok != Tok::Eof {
