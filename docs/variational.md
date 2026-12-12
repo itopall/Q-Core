@@ -1,7 +1,7 @@
 # Variational and time-evolution algorithms (M13): design record
 
-**Status:** proposed (#179); waiting for the owner's decisions on the open points at
-the end. No implementation yet.
+**Status:** approved by the owner (#179, PR #180) with the proposed answer to each
+open point (recorded at the end); implementation not started.
 
 **Goal.** Q-Core gains gradients of an expectation value with respect to circuit
 parameters, Trotter circuits for `e^{-iHt}` from an `Observable`, quantum phase
@@ -92,7 +92,7 @@ Determinism:
 - Noise: the shift rule stays exact when the noise does not depend on the angle, and
   Q-Core's noise rules attach by gate name and qubits, not by angle. A noise model
   is therefore accepted as in `estimate_with_noise`, with no noise-specific method
-  (open point 4).
+  (owner decision 4).
 
 ## D4. Trotter circuits
 
@@ -113,7 +113,7 @@ Determinism:
   out, so its state equals Qiskit's times `e^{+i c_I t}`, and the fixture tests apply
   that phase. A controlled evolution needs the identity terms (D5):
   `append_trotter(c, …, control: Option<Qubit>)` applies them as
-  `Phase(−c_I·t)` on the control (open point 3).
+  `Phase(−c_I·t)` on the control (owner decision 3).
 
 ## D5. Phase estimation and controlled circuits
 
@@ -138,7 +138,7 @@ Determinism:
   inverse QFT follows as Qiskit writes it: `append_inverse_qft` without its swaps,
   which equals Qiskit's inverse QFT plus its reversal. The circuit has `m` clbits
   that measure the evaluation qubits.
-- With Qiskit's layout (open point 2), counts have the same keys as Qiskit's: the
+- With Qiskit's layout (owner decision 2), counts have the same keys as Qiskit's: the
   estimate is `k / 2^m`, where `k` reads the evaluation bits with qubit 0 as the most
   significant. `phase_from_bits(bits, m)` decodes it.
 - `phase_estimation_powers(num_evaluation, powers)` takes the circuits for
@@ -223,7 +223,7 @@ Determinism:
   backends.
 - Gradient methods specific to noise.
 - Higher Suzuki orders.
-- A global phase in the IR (open point 3).
+- A global phase in the IR (owner decision 3).
 - Chemistry Hamiltonians or integrations.
 - Iterative or Bayesian phase estimation.
 
@@ -240,23 +240,23 @@ The PRs follow M11 and M12, ordered by what each PR's tests read (`AGENTS.md`):
 5. Python and the VQE example.
 6. The close-out, then v0.10.0.
 
-## Open points for the owner
+## Owner decisions (2026-12-12)
 
-1. **Gradient API.** Proposed: `qcore_rt::gradient(circuit, observable, values) ->
+1. **Gradient API.** `qcore_rt::gradient(circuit, observable, values) ->
    Result<Gradient, SimError>` with `Gradient { value, gradient: Vec<f64> }`, and
    `qcore_rt::parameter_shift(backend, circuit, observable, values, shots, seed,
    options) -> Result<ShiftGradient, EstimateError>` with `ShiftGradient { gradient,
-   std_errors }`. The kernels live in `qcore-sim` (`StateVector`). Alternative: methods
-   on `StateVector` only, with no `qcore-rt` wrapper.
-2. **QPE bit order.** Proposed: Qiskit's layout. Evaluation qubit 0 ends as the most
+   std_errors }`; the kernels live in `qcore-sim` (`StateVector`). (Alternative not
+   taken: methods on `StateVector` only, with no `qcore-rt` wrapper.)
+2. **QPE bit order.** Qiskit's layout: evaluation qubit 0 ends as the most
    significant bit, so a Q-Core and a Qiskit QPE give the same count keys, and a QASM
-   export of either runs the same way. Alternative: the natural little-endian
-   integer, which needs the swaps that Qiskit's reversal removes and gives count keys
-   different from Qiskit's.
-3. **Identity terms and global phase.** Proposed: no IR change. `trotter` drops
-   identity terms (documented), and `append_trotter` with a control applies them as
-   a `Phase` on the control. Alternative: a `Circuit::global_phase` field, which
-   changes the IR, `to_qasm3` (`gphase`) and every backend's equality checks.
-4. **Parameter-shift with noise.** Proposed: accept a noise model, since the same
-   rule stays exact for angle-independent noise. Alternative: noiseless only, which
-   matches the out-of-scope line more literally but removes a free capability.
+   export of either runs the same way. (Alternative not taken: the natural
+   little-endian integer, which needs the swaps that Qiskit's reversal removes and
+   gives count keys different from Qiskit's.)
+3. **Identity terms and global phase.** No IR change: `trotter` drops identity terms
+   (documented), and `append_trotter` with a control applies them as a `Phase` on the
+   control. (Alternative not taken: a `Circuit::global_phase` field, which changes
+   the IR, `to_qasm3` (`gphase`) and every backend's equality checks.)
+4. **Parameter-shift with noise.** A noise model is accepted, since the same rule
+   stays exact for angle-independent noise; this is not a noise-specific method.
+   (Alternative not taken: noiseless only.)
