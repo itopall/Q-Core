@@ -323,7 +323,12 @@ fn controlled(op: Op, c: &[usize]) -> Option<Vec<Op>> {
         | Op::Reset { .. }
         | Op::Delay { .. }
         | Op::Barrier
-        | Op::IfElse { .. } => return None,
+        | Op::IfElse { .. }
+        | Op::While { .. }
+        | Op::For { .. }
+        | Op::Switch { .. }
+        | Op::Break
+        | Op::Continue => return None,
     })
 }
 

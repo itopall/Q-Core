@@ -39,6 +39,9 @@ pub struct SimOptions {
     /// so the extra swap passes cost more than they save (measured: +24 % at 22 qubits).
     /// Results are bit-identical for every value.
     pub remap_min_qubits: usize,
+    /// The most iterations one entry of an `Op::While` may run in a shot; one more
+    /// fails the run with `SimError::LoopLimit` (`docs/control-flow.md`, decision 2).
+    pub max_while_iterations: u64,
 }
 
 impl SimOptions {
@@ -50,6 +53,7 @@ impl SimOptions {
         simd: false,
         block_qubits: 0,
         remap_min_qubits: usize::MAX,
+        max_while_iterations: DEFAULT_MAX_WHILE_ITERATIONS,
     };
 }
 
@@ -68,9 +72,14 @@ impl Default for SimOptions {
             simd: true,
             block_qubits: 16,
             remap_min_qubits: 22,
+            max_while_iterations: DEFAULT_MAX_WHILE_ITERATIONS,
         }
     }
 }
+
+/// The default [`SimOptions::max_while_iterations`]: 2^20.
+/// Backends that take no `SimOptions` (MPS, stabilizer) use it as their limit.
+pub const DEFAULT_MAX_WHILE_ITERATIONS: u64 = 1 << 20;
 
 /// Parallel cache blocking keeps at least 2^5 = 32 chunks (see `StateVector::chunk_qubits`).
 const MIN_PARALLEL_CHUNK_BITS: usize = 5;
@@ -691,7 +700,7 @@ impl<'c> Cursor<'c> {
         readout: Option<&'c NoiseModel>,
     ) -> Self {
         Cursor {
-            frames: Frames::new(circuit.ops()),
+            frames: Frames::new(circuit.ops(), sv.options.max_while_iterations),
             fuser: sv
                 .options
                 .fuse
@@ -717,7 +726,7 @@ impl<'c> Cursor<'c> {
             self.pending = Some(Pending::Flip { clbit });
             return Ok(Point::Draw { p0: 1.0 - p, p1: p });
         }
-        while let Some(op) = self.frames.next(register) {
+        while let Some(op) = self.frames.next(register)? {
             if matches!(op, Op::Delay { .. }) {
                 // The identity: it neither flushes fused work nor emits a kernel, so a
                 // circuit runs bitwise as without its delays.

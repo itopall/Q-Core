@@ -53,9 +53,26 @@ fn gate_text(gate: Gate) -> String {
 /// whole register in order, and an `&&` of bit terms otherwise; bodies are braced and
 /// indented, and `} else {` appears only for a non-empty else body.
 ///
-/// Every circuit Q-Core can build is exportable; the `Result` is kept so a future
-/// op without an OpenQASM form can report it.
+/// Loops, switches and loop jumps (M12) are not exported yet: they return an
+/// [`ExportError`] until their OpenQASM form lands (`docs/control-flow.md`, D6).
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
+    let mut unsupported = None;
+    circuit.visit_ops(&mut |op| {
+        let name = match op {
+            Op::While { .. } => "while",
+            Op::For { .. } => "for",
+            Op::Switch { .. } => "switch",
+            Op::Break => "break",
+            Op::Continue => "continue",
+            _ => return,
+        };
+        unsupported.get_or_insert(name);
+    });
+    if let Some(name) = unsupported {
+        return Err(ExportError {
+            message: format!("`{name}` cannot be exported to OpenQASM 3 yet"),
+        });
+    }
     let mut out = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
     // Writing to a String cannot fail.
     for k in 0..circuit.num_params() {
@@ -113,6 +130,9 @@ fn write_ops(out: &mut String, circuit: &Circuit, ops: &[Op], depth: usize) {
                     write_ops(out, circuit, else_ops, depth + 1);
                 }
                 "}".into()
+            }
+            Op::While { .. } | Op::For { .. } | Op::Switch { .. } | Op::Break | Op::Continue => {
+                unreachable!("to_qasm3 refuses these ops before writing")
             }
         };
         out.push_str(&indent);

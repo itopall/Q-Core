@@ -385,6 +385,7 @@ fn sim_options(s: Switches) -> SimOptions {
         } else {
             usize::MAX
         },
+        ..SimOptions::default()
     }
 }
 

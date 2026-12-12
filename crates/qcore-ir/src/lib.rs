@@ -226,6 +226,77 @@ impl Condition {
     }
 }
 
+/// The value of the register `clbits` (bit `i` is `register[clbits[i]]`), as a
+/// [`Op::Switch`] reads it.
+pub fn register_value(clbits: &[Clbit], register: &[bool]) -> u64 {
+    clbits
+        .iter()
+        .enumerate()
+        .fold(0, |v, (i, &c)| v | (u64::from(register[c]) << i))
+}
+
+/// The most iterations a [`LoopRange`] may have.
+pub const MAX_FOR_ITERATIONS: u64 = 1 << 32;
+
+/// A Python-style range for [`Op::For`]: `start`, `start + step`, … while below `stop`
+/// (above it for a negative `step`). Kept as written, so an exporter can write back what
+/// was parsed; only the number of iterations matters to execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopRange {
+    pub start: i64,
+    pub stop: i64,
+    pub step: i64,
+}
+
+impl LoopRange {
+    /// `start..stop` with step 1.
+    pub fn new(start: i64, stop: i64) -> Self {
+        Self {
+            start,
+            stop,
+            step: 1,
+        }
+    }
+
+    /// The number of values in the range (0 for an empty range or a zero step).
+    pub fn len(&self) -> u64 {
+        let (span, step) = match self.step {
+            0 => return 0,
+            s if s > 0 => (
+                i128::from(self.stop) - i128::from(self.start),
+                i128::from(s),
+            ),
+            s => (
+                i128::from(self.start) - i128::from(self.stop),
+                -i128::from(s),
+            ),
+        };
+        if span <= 0 {
+            return 0;
+        }
+        // `span` < 2^65 and `step` ≥ 1, so the quotient fits in a u64.
+        u64::try_from((span + step - 1) / step).unwrap_or(u64::MAX)
+    }
+
+    /// True when the range has no values.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// One case of an [`Op::Switch`]: `body` runs when the register value is in `values`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Case {
+    pub values: Vec<u64>,
+    pub body: Vec<Op>,
+}
+
+impl Case {
+    pub fn new(values: Vec<u64>, body: Vec<Op>) -> Self {
+        Self { values, body }
+    }
+}
+
 /// One instruction of a circuit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -273,27 +344,73 @@ pub enum Op {
         then_ops: Vec<Op>,
         else_ops: Vec<Op>,
     },
+    /// Runs `body` while `condition` holds, checking it before every iteration. A run
+    /// fails when one entry iterates more than the simulator's `max_while_iterations`.
+    While {
+        condition: Condition,
+        body: Vec<Op>,
+    },
+    /// Runs `body` once per value of `range` (the value itself is not available).
+    For {
+        range: LoopRange,
+        body: Vec<Op>,
+    },
+    /// Reads the register `clbits` (bit `i` of the value is `clbits[i]`) and runs the
+    /// first case that lists its value, else `default` (either may be empty).
+    Switch {
+        clbits: Vec<Clbit>,
+        cases: Vec<Case>,
+        default: Vec<Op>,
+    },
+    /// Leaves the innermost [`Op::While`] or [`Op::For`]; valid only inside one.
+    Break,
+    /// Ends the current iteration of the innermost loop (a `While` checks its condition
+    /// next, a `For` moves to its next value); valid only inside one.
+    Continue,
 }
 
 impl Op {
+    /// The bodies of a block op, in program order (then before else, cases before
+    /// default); empty for every other op.
+    pub fn bodies(&self) -> Vec<&[Op]> {
+        match self {
+            Op::IfElse {
+                then_ops, else_ops, ..
+            } => vec![then_ops, else_ops],
+            Op::While { body, .. } | Op::For { body, .. } => vec![body],
+            Op::Switch { cases, default, .. } => cases
+                .iter()
+                .map(|c| c.body.as_slice())
+                .chain(std::iter::once(default.as_slice()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// True for the ops that hold bodies: `IfElse`, `While`, `For`, `Switch`.
+    pub fn is_block(&self) -> bool {
+        matches!(
+            self,
+            Op::IfElse { .. } | Op::While { .. } | Op::For { .. } | Op::Switch { .. }
+        )
+    }
+
     /// Qubits this operation acts on.
-    /// For an [`Op::IfElse`], the sorted union of both bodies' qubits.
+    /// For a block op, the sorted union of its bodies' qubits.
     pub fn qubits(&self) -> Vec<Qubit> {
         match *self {
-            Op::IfElse {
-                ref then_ops,
-                ref else_ops,
-                ..
-            } => {
-                let mut qubits: Vec<Qubit> = then_ops
-                    .iter()
-                    .chain(else_ops)
+            Op::IfElse { .. } | Op::While { .. } | Op::For { .. } | Op::Switch { .. } => {
+                let mut qubits: Vec<Qubit> = self
+                    .bodies()
+                    .into_iter()
+                    .flatten()
                     .flat_map(Op::qubits)
                     .collect();
                 qubits.sort_unstable();
                 qubits.dedup();
                 qubits
             }
+            Op::Break | Op::Continue => Vec::new(),
             Op::Mcp { ref qubits, .. } => qubits.clone(),
             Op::Gate { target, .. } => vec![target],
             Op::Cx { control, target } => vec![control, target],
@@ -305,24 +422,21 @@ impl Op {
         }
     }
 
-    /// True for operations that are not unitary (measure, reset) and for conditional
-    /// blocks, which read the classical register.
+    /// True for operations that are not unitary (measure, reset) and for control flow
+    /// (block ops and loop jumps), which reads the classical register.
     pub fn is_non_unitary(&self) -> bool {
         matches!(
             self,
-            Op::Measure { .. } | Op::Reset { .. } | Op::IfElse { .. }
-        )
+            Op::Measure { .. } | Op::Reset { .. } | Op::Break | Op::Continue
+        ) || self.is_block()
     }
 
-    /// Calls `f` on this op and, for an [`Op::IfElse`], on every op of its bodies
-    /// (then before else), depth first.
+    /// Calls `f` on this op and, for a block op, on every op of its bodies (in the order
+    /// of [`Op::bodies`]), depth first.
     pub fn visit(&self, f: &mut dyn FnMut(&Op)) {
         f(self);
-        if let Op::IfElse {
-            then_ops, else_ops, ..
-        } = self
-        {
-            for op in then_ops.iter().chain(else_ops) {
+        for body in self.bodies() {
+            for op in body {
                 op.visit(f);
             }
         }
@@ -400,8 +514,25 @@ pub enum IrError {
         value: u64,
         len: usize,
     },
-    /// Conditional blocks nest deeper than [`MAX_NESTING`].
+    /// Block ops nest deeper than [`MAX_NESTING`].
     NestingTooDeep,
+    /// A [`LoopRange`] has step 0.
+    ZeroStep,
+    /// A [`LoopRange`] has more than [`MAX_FOR_ITERATIONS`] values.
+    TooManyIterations {
+        len: u64,
+    },
+    /// A switch lists the same value in two cases (or twice in one).
+    DuplicateCaseValue {
+        value: u64,
+    },
+    /// A switch case value has a bit set at or above its number of clbits.
+    CaseValueOutOfRange {
+        value: u64,
+        len: usize,
+    },
+    /// A `Break` or `Continue` outside every loop body.
+    JumpOutsideLoop,
 }
 
 impl fmt::Display for IrError {
@@ -456,10 +587,23 @@ impl fmt::Display for IrError {
             IrError::ConditionValueOutOfRange { value, len } => {
                 write!(f, "condition value {value} does not fit in {len} clbits")
             }
-            IrError::NestingTooDeep => write!(
+            IrError::NestingTooDeep => {
+                write!(f, "block ops nest deeper than {MAX_NESTING} levels")
+            }
+            IrError::ZeroStep => write!(f, "a for-loop range needs a non-zero step"),
+            IrError::TooManyIterations { len } => write!(
                 f,
-                "conditional blocks nest deeper than {MAX_NESTING} levels"
+                "a for-loop range supports at most {MAX_FOR_ITERATIONS} values, got {len}"
             ),
+            IrError::DuplicateCaseValue { value } => {
+                write!(f, "switch value {value} listed in more than one case")
+            }
+            IrError::CaseValueOutOfRange { value, len } => {
+                write!(f, "switch value {value} does not fit in {len} clbits")
+            }
+            IrError::JumpOutsideLoop => {
+                write!(f, "break and continue are only valid inside a loop body")
+            }
         }
     }
 }
@@ -509,45 +653,96 @@ impl Circuit {
         self.ops.iter().any(Op::is_non_unitary)
     }
 
-    /// True when the circuit contains an [`Op::IfElse`].
+    /// True when the circuit contains control flow: an [`Op::IfElse`], [`Op::While`],
+    /// [`Op::For`] or [`Op::Switch`] (loop jumps only occur inside them).
     pub fn has_conditions(&self) -> bool {
-        self.ops.iter().any(|op| matches!(op, Op::IfElse { .. }))
+        self.ops.iter().any(Op::is_block)
     }
 
-    /// Calls `f` on every op, the ops inside conditional blocks included (see [`Op::visit`]).
+    /// True when the circuit contains an [`Op::While`] or [`Op::For`] at any depth: the
+    /// ops a loop runs, and how often, are known only while it runs (a `For` can leave
+    /// early with `Break`).
+    pub fn has_loops(&self) -> bool {
+        let mut found = false;
+        self.visit_ops(&mut |op| found |= matches!(op, Op::While { .. } | Op::For { .. }));
+        found
+    }
+
+    /// Calls `f` on every op, the ops inside block ops included (see [`Op::visit`]).
     pub fn visit_ops(&self, f: &mut dyn FnMut(&Op)) {
         for op in &self.ops {
             op.visit(f);
         }
     }
 
-    /// Validates `op` against this circuit's sizes, then appends it. The ops of an
-    /// [`Op::IfElse`] are validated by the same rules, recursively.
+    /// Validates `op` against this circuit's sizes, then appends it. The ops in the
+    /// bodies of a block op are validated by the same rules, recursively.
     pub fn push(&mut self, op: Op) -> Result<&mut Self, IrError> {
-        let num_params = self.check(&op, 0)?;
+        let num_params = self.check(&op, 0, false)?;
         self.num_params = self.num_params.max(num_params);
         self.ops.push(op);
         Ok(self)
     }
 
-    /// Checks `op` at nesting `depth`; returns the number of parameters it needs.
-    fn check(&self, op: &Op, depth: usize) -> Result<usize, IrError> {
-        if let Op::IfElse {
-            condition,
-            then_ops,
-            else_ops,
-        } = op
-        {
-            if depth >= MAX_NESTING {
-                return Err(IrError::NestingTooDeep);
-            }
-            self.check_condition(condition)?;
-            let mut num_params = 0;
-            for body_op in then_ops.iter().chain(else_ops) {
-                num_params = num_params.max(self.check(body_op, depth + 1)?);
-            }
-            return Ok(num_params);
+    /// Checks `op` at nesting `depth`, `in_loop` when a `While` or `For` body encloses
+    /// it; returns the number of parameters it needs.
+    fn check(&self, op: &Op, depth: usize, in_loop: bool) -> Result<usize, IrError> {
+        match op {
+            Op::Break | Op::Continue if !in_loop => return Err(IrError::JumpOutsideLoop),
+            Op::Break | Op::Continue => return Ok(0),
+            _ if !op.is_block() => return self.check_simple(op),
+            _ => {}
         }
+        if depth >= MAX_NESTING {
+            return Err(IrError::NestingTooDeep);
+        }
+        let mut body_in_loop = in_loop;
+        match op {
+            Op::IfElse { condition, .. } => self.check_condition(condition)?,
+            Op::While { condition, .. } => {
+                self.check_condition(condition)?;
+                body_in_loop = true;
+            }
+            Op::For { range, .. } => {
+                if range.step == 0 {
+                    return Err(IrError::ZeroStep);
+                }
+                let len = range.len();
+                if len > MAX_FOR_ITERATIONS {
+                    return Err(IrError::TooManyIterations { len });
+                }
+                body_in_loop = true;
+            }
+            Op::Switch { clbits, cases, .. } => self.check_switch(clbits, cases)?,
+            _ => unreachable!("is_block covers exactly the four block ops"),
+        }
+        let mut num_params = 0;
+        for body in op.bodies() {
+            for body_op in body {
+                num_params = num_params.max(self.check(body_op, depth + 1, body_in_loop)?);
+            }
+        }
+        Ok(num_params)
+    }
+
+    fn check_switch(&self, clbits: &[Clbit], cases: &[Case]) -> Result<(), IrError> {
+        // The clbits obey a condition's rules; the value 0 always fits.
+        self.check_condition(&Condition::register(clbits.to_vec(), 0))?;
+        let len = clbits.len();
+        let mut seen = std::collections::BTreeSet::new();
+        for &value in cases.iter().flat_map(|c| &c.values) {
+            if len < 64 && value >> len != 0 {
+                return Err(IrError::CaseValueOutOfRange { value, len });
+            }
+            if !seen.insert(value) {
+                return Err(IrError::DuplicateCaseValue { value });
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks an op that is neither a block nor a jump.
+    fn check_simple(&self, op: &Op) -> Result<usize, IrError> {
         let qubits = op.qubits();
         for (i, &q) in qubits.iter().enumerate() {
             if q >= self.num_qubits {
@@ -769,6 +964,35 @@ impl Circuit {
         })
     }
 
+    /// Runs `body` while `condition` holds (see [`Op::While`]).
+    pub fn while_loop(
+        &mut self,
+        condition: Condition,
+        body: Vec<Op>,
+    ) -> Result<&mut Self, IrError> {
+        self.push(Op::While { condition, body })
+    }
+
+    /// Runs `body` once per value of `range` (see [`Op::For`]).
+    pub fn for_loop(&mut self, range: LoopRange, body: Vec<Op>) -> Result<&mut Self, IrError> {
+        self.push(Op::For { range, body })
+    }
+
+    /// Runs the case whose values hold the register `clbits`, else `default` (see
+    /// [`Op::Switch`]).
+    pub fn switch(
+        &mut self,
+        clbits: Vec<Clbit>,
+        cases: Vec<Case>,
+        default: Vec<Op>,
+    ) -> Result<&mut Self, IrError> {
+        self.push(Op::Switch {
+            clbits,
+            cases,
+            default,
+        })
+    }
+
     /// Measures qubit `i` into clbit `i` for every qubit.
     pub fn measure_all(&mut self) -> Result<&mut Self, IrError> {
         for q in 0..self.num_qubits {
@@ -778,7 +1002,12 @@ impl Circuit {
     }
 }
 
-/// `op` with every parameter replaced by `values[index]` (inside conditional blocks too).
+/// The ops of `body` bound.
+fn bind_body(body: &[Op], values: &[f64]) -> Vec<Op> {
+    body.iter().map(|op| bind_op(op, values)).collect()
+}
+
+/// `op` with every parameter replaced by `values[index]` (inside block ops too).
 fn bind_op(op: &Op, values: &[f64]) -> Op {
     match *op {
         Op::Gate { gate, target } => Op::Gate {
@@ -797,8 +1026,31 @@ fn bind_op(op: &Op, values: &[f64]) -> Op {
             ref else_ops,
         } => Op::IfElse {
             condition: condition.clone(),
-            then_ops: then_ops.iter().map(|op| bind_op(op, values)).collect(),
-            else_ops: else_ops.iter().map(|op| bind_op(op, values)).collect(),
+            then_ops: bind_body(then_ops, values),
+            else_ops: bind_body(else_ops, values),
+        },
+        Op::While {
+            ref condition,
+            ref body,
+        } => Op::While {
+            condition: condition.clone(),
+            body: bind_body(body, values),
+        },
+        Op::For { range, ref body } => Op::For {
+            range,
+            body: bind_body(body, values),
+        },
+        Op::Switch {
+            ref clbits,
+            ref cases,
+            ref default,
+        } => Op::Switch {
+            clbits: clbits.clone(),
+            cases: cases
+                .iter()
+                .map(|c| Case::new(c.values.clone(), bind_body(&c.body, values)))
+                .collect(),
+            default: bind_body(default, values),
         },
         ref other => other.clone(),
     }
@@ -1112,5 +1364,389 @@ mod tests {
                 target: 0
             }
         );
+    }
+
+    #[test]
+    fn register_value_packs_clbits_little_endian() {
+        let reg = [true, false, true, false];
+        assert_eq!(register_value(&[], &reg), 0);
+        assert_eq!(register_value(&[0], &reg), 1);
+        assert_eq!(register_value(&[1], &reg), 0);
+        // Bit i of the result is register[clbits[i]].
+        assert_eq!(register_value(&[0, 2], &reg), 0b11);
+        assert_eq!(register_value(&[1, 2], &reg), 0b10);
+        assert_eq!(register_value(&[2, 1], &reg), 0b01);
+        assert_eq!(register_value(&[2, 1, 0], &reg), 0b101);
+    }
+
+    #[test]
+    fn loop_range_len_and_is_empty() {
+        let r = LoopRange::new(0, 3);
+        assert_eq!(r.len(), 3);
+        assert!(!r.is_empty());
+
+        let stepped = LoopRange {
+            start: 0,
+            stop: 6,
+            step: 2,
+        };
+        assert_eq!(stepped.len(), 3);
+        assert!(!stepped.is_empty());
+
+        let empty = LoopRange {
+            start: 5,
+            stop: 2,
+            step: 1,
+        };
+        assert_eq!(empty.len(), 0);
+        assert!(empty.is_empty());
+
+        // Negative step: values 5, 3, 1.
+        let neg = LoopRange {
+            start: 5,
+            stop: 0,
+            step: -2,
+        };
+        assert_eq!(neg.len(), 3);
+        assert!(!neg.is_empty());
+
+        let empty_neg = LoopRange {
+            start: 0,
+            stop: 5,
+            step: -2,
+        };
+        assert_eq!(empty_neg.len(), 0);
+        assert!(empty_neg.is_empty());
+
+        let zero_step = LoopRange {
+            start: 0,
+            stop: 5,
+            step: 0,
+        };
+        assert_eq!(zero_step.len(), 0);
+        assert!(zero_step.is_empty());
+
+        // Extreme bounds do not overflow.
+        let full_pos = LoopRange {
+            start: i64::MIN,
+            stop: i64::MAX,
+            step: 1,
+        };
+        assert_eq!(full_pos.len(), u64::MAX);
+        assert!(!full_pos.is_empty());
+
+        let full_neg = LoopRange {
+            start: i64::MAX,
+            stop: i64::MIN,
+            step: -1,
+        };
+        assert_eq!(full_neg.len(), u64::MAX);
+        assert!(!full_neg.is_empty());
+    }
+
+    #[test]
+    fn for_loop_validates_range() {
+        let mut c = Circuit::new(1, 0);
+        assert_eq!(
+            c.for_loop(
+                LoopRange {
+                    start: 0,
+                    stop: 3,
+                    step: 0,
+                },
+                vec![x_op(0)],
+            )
+            .map(|_| ()),
+            Err(IrError::ZeroStep)
+        );
+        assert_eq!(
+            c.for_loop(
+                LoopRange {
+                    start: 0,
+                    stop: 1 << 40,
+                    step: 1,
+                },
+                vec![],
+            )
+            .map(|_| ()),
+            Err(IrError::TooManyIterations { len: 1 << 40 })
+        );
+        assert_eq!(
+            c.for_loop(LoopRange::new(0, (MAX_FOR_ITERATIONS as i64) + 1), vec![])
+                .map(|_| ()),
+            Err(IrError::TooManyIterations {
+                len: MAX_FOR_ITERATIONS + 1,
+            })
+        );
+        assert!(c.ops().is_empty(), "rejected for loops are not appended");
+        assert!(c
+            .for_loop(LoopRange::new(0, MAX_FOR_ITERATIONS as i64), vec![])
+            .is_ok());
+        assert!(c.for_loop(LoopRange::new(5, 2), vec![x_op(0)]).is_ok());
+    }
+
+    #[test]
+    fn switch_validates_clbits_and_cases() {
+        let mut c = Circuit::new(2, 2);
+        assert_eq!(
+            c.switch(vec![], vec![], vec![]).map(|_| ()),
+            Err(IrError::EmptyCondition)
+        );
+        assert_eq!(
+            c.switch(vec![1, 1], vec![], vec![]).map(|_| ()),
+            Err(IrError::DuplicateClbit { clbit: 1 })
+        );
+        assert_eq!(
+            c.switch(vec![2], vec![], vec![]).map(|_| ()),
+            Err(IrError::ClbitOutOfRange {
+                clbit: 2,
+                num_clbits: 2,
+            })
+        );
+        assert_eq!(
+            c.switch(vec![0, 1], vec![Case::new(vec![4], vec![])], vec![])
+                .map(|_| ()),
+            Err(IrError::CaseValueOutOfRange { value: 4, len: 2 })
+        );
+        // Same value listed twice in one case.
+        assert_eq!(
+            c.switch(vec![0, 1], vec![Case::new(vec![2, 2], vec![])], vec![])
+                .map(|_| ()),
+            Err(IrError::DuplicateCaseValue { value: 2 })
+        );
+        // Same value listed in two different cases.
+        assert_eq!(
+            c.switch(
+                vec![0, 1],
+                vec![Case::new(vec![0, 1], vec![]), Case::new(vec![1, 3], vec![])],
+                vec![],
+            )
+            .map(|_| ()),
+            Err(IrError::DuplicateCaseValue { value: 1 })
+        );
+        assert!(c.ops().is_empty(), "rejected switches are not appended");
+        assert!(c
+            .switch(
+                vec![0, 1],
+                vec![
+                    Case::new(vec![0, 3], vec![x_op(0)]),
+                    Case::new(vec![2], vec![x_op(1)]),
+                ],
+                vec![x_op(0)],
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn jumps_require_an_enclosing_loop() {
+        let mut c = Circuit::new(1, 1);
+        assert_eq!(c.push(Op::Break).map(|_| ()), Err(IrError::JumpOutsideLoop));
+        assert_eq!(
+            c.push(Op::Continue).map(|_| ()),
+            Err(IrError::JumpOutsideLoop)
+        );
+        // Inside an IfElse outside any loop.
+        assert_eq!(
+            c.if_else(Condition::bit(0, true), vec![Op::Continue], vec![])
+                .map(|_| ()),
+            Err(IrError::JumpOutsideLoop)
+        );
+        // Inside a Switch outside any loop.
+        assert_eq!(
+            c.switch(vec![0], vec![Case::new(vec![0], vec![Op::Break])], vec![])
+                .map(|_| ()),
+            Err(IrError::JumpOutsideLoop)
+        );
+        // Valid inside an IfElse enclosed by a While.
+        assert!(c
+            .while_loop(
+                Condition::bit(0, true),
+                vec![Op::IfElse {
+                    condition: Condition::bit(0, true),
+                    then_ops: vec![Op::Break],
+                    else_ops: vec![Op::Continue],
+                }],
+            )
+            .is_ok());
+        // Valid inside a Switch enclosed by a For.
+        assert!(c
+            .for_loop(
+                LoopRange::new(0, 3),
+                vec![Op::Switch {
+                    clbits: vec![0],
+                    cases: vec![Case::new(vec![1], vec![Op::Break])],
+                    default: vec![Op::Continue],
+                }],
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn control_flow_nesting_is_limited() {
+        let wrap = |kind: usize, inner: Op| match kind {
+            0 => Op::While {
+                condition: Condition::bit(0, true),
+                body: vec![inner],
+            },
+            1 => Op::For {
+                range: LoopRange::new(0, 2),
+                body: vec![inner],
+            },
+            _ => Op::Switch {
+                clbits: vec![0],
+                cases: vec![Case::new(vec![0], vec![inner])],
+                default: Vec::new(),
+            },
+        };
+        let nest = |depth: usize, kind_at: &dyn Fn(usize) -> usize| {
+            let mut op = x_op(0);
+            for level in 0..depth {
+                op = wrap(kind_at(level), op);
+            }
+            op
+        };
+
+        let mut c = Circuit::new(1, 1);
+        for kind in 0..3 {
+            assert!(c.push(nest(MAX_NESTING, &|_| kind)).is_ok());
+            assert_eq!(
+                c.push(nest(MAX_NESTING + 1, &|_| kind)).map(|_| ()),
+                Err(IrError::NestingTooDeep)
+            );
+        }
+        // Mixed While / For / Switch nesting shares the same depth limit.
+        assert!(c.push(nest(MAX_NESTING, &|level| level % 3)).is_ok());
+        assert_eq!(
+            c.push(nest(MAX_NESTING + 1, &|level| level % 3))
+                .map(|_| ()),
+            Err(IrError::NestingTooDeep)
+        );
+    }
+
+    #[test]
+    fn control_flow_op_metadata_and_circuit_queries() {
+        let if_else = Op::IfElse {
+            condition: Condition::bit(0, true),
+            then_ops: vec![x_op(2)],
+            else_ops: vec![x_op(0)],
+        };
+        let while_op = Op::While {
+            condition: Condition::bit(0, true),
+            body: vec![x_op(2), x_op(0)],
+        };
+        let for_op = Op::For {
+            range: LoopRange::new(0, 2),
+            body: vec![x_op(1), Op::Break],
+        };
+        let switch_op = Op::Switch {
+            clbits: vec![0, 1],
+            cases: vec![
+                Case::new(vec![0], vec![x_op(2)]),
+                Case::new(vec![1], vec![x_op(0), x_op(2)]),
+            ],
+            default: vec![x_op(1)],
+        };
+
+        // Op::bodies order: then then else; cases in order then default.
+        assert_eq!(if_else.bodies(), vec![&[x_op(2)][..], &[x_op(0)][..]]);
+        assert_eq!(while_op.bodies(), vec![&[x_op(2), x_op(0)][..]]);
+        assert_eq!(for_op.bodies(), vec![&[x_op(1), Op::Break][..]]);
+        assert_eq!(
+            switch_op.bodies(),
+            vec![&[x_op(2)][..], &[x_op(0), x_op(2)][..], &[x_op(1)][..]]
+        );
+        assert!(Op::Break.bodies().is_empty());
+        assert!(Op::Continue.bodies().is_empty());
+
+        // Op::qubits is the sorted union of body qubits, and empty for jumps.
+        assert_eq!(while_op.qubits(), vec![0, 2]);
+        assert_eq!(for_op.qubits(), vec![1]);
+        assert_eq!(switch_op.qubits(), vec![0, 1, 2]);
+        assert!(Op::Break.qubits().is_empty());
+        assert!(Op::Continue.qubits().is_empty());
+
+        // is_block and is_non_unitary for each control-flow op.
+        for block in [&if_else, &while_op, &for_op, &switch_op] {
+            assert!(block.is_block());
+            assert!(block.is_non_unitary());
+        }
+        for jump in [Op::Break, Op::Continue] {
+            assert!(!jump.is_block());
+            assert!(jump.is_non_unitary());
+        }
+
+        // Circuit::has_conditions and Circuit::has_loops.
+        let mut plain = Circuit::new(3, 2);
+        plain.x(0).unwrap();
+        assert!(!plain.has_conditions());
+        assert!(!plain.has_loops());
+
+        let mut with_for = Circuit::new(3, 2);
+        with_for.push(for_op).unwrap();
+        assert!(with_for.has_conditions());
+        assert!(with_for.has_loops());
+
+        let mut with_switch = Circuit::new(3, 2);
+        with_switch.push(switch_op).unwrap();
+        assert!(with_switch.has_conditions());
+        assert!(!with_switch.has_loops());
+
+        let mut nested_while = Circuit::new(3, 2);
+        nested_while
+            .if_else(Condition::bit(0, true), vec![while_op], vec![])
+            .unwrap();
+        assert!(nested_while.has_conditions());
+        assert!(nested_while.has_loops());
+    }
+
+    #[test]
+    fn parameters_in_loops_and_switch_are_counted_and_bound() {
+        let mut c = Circuit::new(1, 2);
+        c.while_loop(
+            Condition::bit(0, true),
+            vec![Op::Gate {
+                gate: Gate::Rx(Angle::param(0)),
+                target: 0,
+            }],
+        )
+        .unwrap();
+        c.for_loop(
+            LoopRange::new(0, 2),
+            vec![Op::Gate {
+                gate: Gate::Ry(Angle::param(1).scaled(2.0)),
+                target: 0,
+            }],
+        )
+        .unwrap();
+        c.switch(
+            vec![0, 1],
+            vec![Case::new(
+                vec![1],
+                vec![Op::Gate {
+                    gate: Gate::Rz(Angle::param(2)),
+                    target: 0,
+                }],
+            )],
+            vec![Op::Gate {
+                gate: Gate::Phase(Angle::param(3)),
+                target: 0,
+            }],
+        )
+        .unwrap();
+        assert_eq!(c.num_params(), 4);
+
+        let bound = c.bind(&[0.5, 1.0, 1.5, 2.0]).unwrap();
+        assert_eq!(bound.num_params(), 0);
+        let mut values = Vec::new();
+        bound.visit_ops(&mut |op| {
+            if let Some(angle) = op.angle() {
+                assert!(
+                    matches!(angle, Angle::Value(_)),
+                    "bound circuit must not contain Param: {angle:?}"
+                );
+                values.push(angle.value().unwrap());
+            }
+        });
+        assert_eq!(values, vec![0.5, 2.0, 1.5, 2.0]);
     }
 }

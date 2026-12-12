@@ -101,7 +101,7 @@ impl DensityMatrix {
         if circuit
             .ops()
             .iter()
-            .any(|op| matches!(op, Op::Measure { .. } | Op::IfElse { .. }))
+            .any(|op| matches!(op, Op::Measure { .. }) || op.is_block())
         {
             return Err(SimError::NonUnitaryCircuit);
         }
@@ -652,7 +652,7 @@ fn terminal_measurements(
                 out.push((qubit, clbit));
             }
             Op::Delay { .. } if noise.map_or(Ok(None), |m| m.kraus_for(op))?.is_none() => {}
-            Op::IfElse { .. } => return Ok(None),
+            _ if op.is_block() => return Ok(None),
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {
                     return Ok(None);
@@ -695,7 +695,7 @@ impl<'c> Cursor<'c> {
     fn new(circuit: &'c Circuit, noise: Option<&'c NoiseModel>, dm: &DensityMatrix) -> Self {
         let options = dm.rho.options();
         Cursor {
-            frames: Frames::new(circuit.ops()),
+            frames: Frames::new(circuit.ops(), options.max_while_iterations),
             noise,
             readout: noise.filter(|_| circuit.has_conditions()),
             flip: None,
@@ -715,7 +715,7 @@ impl<'c> Cursor<'c> {
             self.pending = Some(Pending::Flip(clbit));
             return Ok(Point::Draw { p0: 1.0 - p, p1: p });
         }
-        while let Some(op) = self.frames.next(register) {
+        while let Some(op) = self.frames.next(register)? {
             let error = match self.noise {
                 Some(m) => m.kraus_for(op)?,
                 None => None,
@@ -1044,7 +1044,7 @@ impl DensityMatrixBackend {
         let first = circuit
             .ops()
             .iter()
-            .position(|op| matches!(op, Op::Measure { .. } | Op::IfElse { .. }))
+            .position(|op| matches!(op, Op::Measure { .. }) || op.is_block())
             .unwrap_or(circuit.ops().len());
         let mut base = DensityMatrix::zero_with(circuit.num_qubits(), self.options)?;
         let prefix = {
@@ -1149,7 +1149,7 @@ impl Backend for DensityMatrixBackend {
         let first_measure = circuit
             .ops()
             .iter()
-            .position(|op| matches!(op, Op::Measure { .. } | Op::IfElse { .. }))
+            .position(|op| matches!(op, Op::Measure { .. }) || op.is_block())
             .unwrap_or(circuit.ops().len());
         let mut prefix = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
         for op in &circuit.ops()[..first_measure] {
