@@ -1,7 +1,7 @@
-# Classical control flow (M12): design proposal
+# Classical control flow (M12): design record
 
-**Status:** proposed (#163); waiting for the owner's decisions on the open points
-at the end. Builds on M11 (`docs/dynamic-circuits.md`): its condition type, the readout
+**Status:** approved by the owner (#163, PR #164) with the proposed answer to each
+open point (recorded at the end); implementation not started. Builds on M11 (`docs/dynamic-circuits.md`): its condition type, the readout
 rule (D3), the `Frames` cursor (D4) and `outcome_average` (D5) carry over.
 
 **Goal.** One `Circuit` can hold `while` loops, `for` loops over a constant integer
@@ -32,7 +32,7 @@ A probe (outside the repository, not committed) ran each case through
 | `while` that never ends | `while (!c[0]) {` | **hangs** on both methods (20 s timeout); no Aer option names a loop or iteration limit |
 | RUS under a readout error that always reads 1 | — | hangs: the `while` condition sees the misread bit, as `if` does (M11 D3) |
 
-## D1. IR: four block ops and two jumps
+## D1. IR: three block ops and two jumps
 
 ```rust
 /// A Python-style range: start, start + step, … while below `stop` (above it for a
@@ -81,8 +81,8 @@ pub enum Op {
 - The register rules of M11 D2 hold: it starts at zero, unwritten clbits read 0, and
   each `Session::apply` has its own register.
 - **Iteration limit.** A `While` that runs more than `max_while_iterations` times in
-  one entry fails the run with `SimError::LoopLimit { max }`, default 2^20 (open
-  point 2). Aer hangs instead (table above), so this differs from Aer only where Aer
+  one entry fails the run with `SimError::LoopLimit { max }`, default 2^20 (owner
+  decision 2). Aer hangs instead (table above), so this differs from Aer only where Aer
   gives no result.
 
 ## D3. Readout errors
@@ -128,7 +128,7 @@ kind of branch. A `While` whose body measures can make the tree infinite (RUS ha
 path for every number of rounds), so inside a `While` a path whose *absolute*
 probability falls to `NEGLIGIBLE_PATH = 1e-15` or below is dropped, and
 `OutcomeAverage` gets a `dropped: f64` field with the total probability dropped
-(open point 3). `max_branches` and the iteration limit still apply.
+(owner decision 3). `max_branches` and the iteration limit still apply.
 
 **Fixture reference.** `for` and `switch` cases use M11's deferred-measurement twin
 on Aer's `density_matrix` method (the loop unrolled, `switch` as controlled bodies).
@@ -145,7 +145,7 @@ circuits are also run on Aer with shots and checked against the twin within 5σ.
   - `while (cond) body`, with M11's conditions;
   - `for int name in [a:b] body` and `for int name in [a:s:b] body`, inclusive end, as
     Qiskit writes them (`[0:2]` for `range(3)`, `[0:2:5]` for `range(0, 6, 2)`); a
-    body that uses the loop variable is an error (open point 1);
+    body that uses the loop variable is an error (owner decision 1);
   - `switch (x) { case v, … { … } … default { … } }` where `x` is the integer Qiskit
     declares (`int x;`) and assigns a whole register or one clbit (`x = c;`) right
     before the `switch`; that declaration and assignment are accepted only in this
@@ -163,7 +163,7 @@ Python `range` or `(start, stop, step)`), `Circuit.switch(clbits, cases,
 default=None)` (`cases` a list of `(values, body)`), `Circuit.break_loop()`,
 `Circuit.continue_loop()`; names as in Qiskit. Bodies are `Circuit`s with the
 parent's qubit and clbit counts, as for `if_else`. `outcome_average` returns the
-dropped probability too (open point 3). Stub and docstrings through the generator
+dropped probability too (owner decision 3). Stub and docstrings through the generator
 (#135).
 
 ## D8. Counts per seed
@@ -188,7 +188,7 @@ as D3 and D4 define.
 
 ## Out of scope
 
-The `for` loop variable in angles (open point 1), classical arithmetic and
+The `for` loop variable in angles (owner decision 1), classical arithmetic and
 expressions beyond M11's conditions, classical variables beyond the `switch`
 pattern of D6, a register shared across `Session::apply` calls, any change of the
 `method="auto"` thresholds.
@@ -199,21 +199,20 @@ As M11, ordered by what each PR's tests read (`AGENTS.md`): the design (this
 record); the Aer fixture; IR and backends; `outcome_average`, the QASM parser and the
 fixture tests; `to_qasm3` and Python.
 
-## Open points for the owner
+## Owner decisions (2026-12-12)
 
-1. **Loop variable.** Qiskit writes the variable into angles (`rx(0.3*_loop_i_1)`).
-   Proposed: out of M12; the parser refuses a body that uses it. Supporting it needs
-   a new `Angle` variant bound per iteration, which changes a public enum and
-   `bind`. Alternative: include it now.
-2. **Where the iteration limit lives.** Proposed: a new `SimOptions` field
-   `max_while_iterations` (default 2^20); `SimOptions` has public fields, so struct
-   literals without `..Default::default()` need the field (release notes).
-   Alternative: a fixed constant, no option.
-3. **Dropped probability in `outcome_average`.** Proposed: drop paths at absolute
-   probability ≤ 1e-15 only inside a `While`, and report the total in a new
-   `OutcomeAverage::dropped` field (and in Python's result). Alternative: keep the
-   result type and return `TooManyBranches` for an unbounded loop, which leaves
-   `while` without an exact path.
-4. **`break` / `continue`.** Proposed: in M12 (Aer runs them; RUS is often written
-   with `break`). The M12 row in `DESIGN.md` names only `while`, `for` and `switch`;
-   if accepted, the row gets them in the same PR as this record.
+1. **Loop variable.** Out of M12: the parser refuses a `for` body that uses its loop
+   variable, and `to_qasm3` writes `for int _`. (Alternative not taken: a new `Angle`
+   variant bound per iteration, which changes a public enum and `bind`; Qiskit writes
+   the variable into angles, e.g. `rx(0.3*_loop_i_1)`.)
+2. **Iteration limit.** A new `SimOptions` field `max_while_iterations`, default 2^20.
+   `SimOptions` has public fields, so struct literals without `..Default::default()`
+   need the field; the release notes say so. (Alternative not taken: a fixed
+   constant.)
+3. **Dropped probability.** `outcome_average` drops paths at absolute probability
+   ≤ 1e-15 only inside a `While` and reports the total in a new
+   `OutcomeAverage::dropped` field, also in Python's result. (Alternative not taken:
+   `TooManyBranches` for an unbounded loop, which would leave `while` without an
+   exact path.)
+4. **`break` / `continue`.** In M12 (Aer runs them; RUS is often written with
+   `break`). The M12 row in `DESIGN.md` names them (#161, PR #162).
