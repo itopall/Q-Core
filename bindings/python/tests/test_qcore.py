@@ -1277,7 +1277,8 @@ class ConditionalTests(unittest.TestCase):
             self.assertEqual(sum(counts.values()), 400)
             self.assertTrue(all(k[0] == "0" for k in counts), (method, counts))
             self.assertEqual(len(counts), 4, method)
-        rho, probabilities = qcore.outcome_average(c)
+        rho, probabilities, dropped = qcore.outcome_average(c)
+        self.assertEqual(dropped, 0.0)
         self.assertEqual(sorted(probabilities), ["000", "001", "010", "011"])
         for p in probabilities.values():
             self.assertAlmostEqual(p, 0.25, delta=1e-14)
@@ -1332,7 +1333,8 @@ class ConditionalTests(unittest.TestCase):
         c.measure(1, 1)
         for method in ["statevector", "density_matrix", "mps", "stabilizer"]:
             self.assertEqual(qcore.run(c, 30, noise=noise, method=method), {"11": 30}, method)
-        _, probabilities = qcore.outcome_average(c, noise)
+        _, probabilities, dropped = qcore.outcome_average(c, noise)
+        self.assertEqual(dropped, 0.0)
         self.assertEqual(probabilities, {"11": 1.0})
 
     def test_outcome_average_without_measurements_is_the_density_matrix(self):
@@ -1342,7 +1344,8 @@ class ConditionalTests(unittest.TestCase):
         c.ry(0.3, 1)
         noise = qcore.NoiseModel()
         noise.add_depolarizing(0.05, num_qubits=2)
-        rho, probabilities = qcore.outcome_average(c, noise)
+        rho, probabilities, dropped = qcore.outcome_average(c, noise)
+        self.assertEqual(dropped, 0.0)
         np.testing.assert_allclose(rho, qcore.density_matrix(c, noise), atol=1e-12)
         self.assertEqual(probabilities, {"": 1.0})
 
@@ -1353,7 +1356,8 @@ class ConditionalTests(unittest.TestCase):
         c.measure_all()
         with self.assertRaises(ValueError):
             qcore.outcome_average(c, max_branches=15)
-        _, probabilities = qcore.outcome_average(c, max_branches=16)
+        _, probabilities, dropped = qcore.outcome_average(c, max_branches=16)
+        self.assertEqual(dropped, 0.0)
         self.assertEqual(len(probabilities), 16)
 
     def test_session_and_qasm_round_trip(self):
@@ -1364,6 +1368,163 @@ class ConditionalTests(unittest.TestCase):
         text = c.to_qasm3()
         self.assertIn("if (c[1]) {", text)
         self.assertEqual(qcore.from_qasm3(text).to_qasm3(), text)
+
+
+class ControlFlowTests(unittest.TestCase):
+    """`while_loop`, `for_loop`, `switch`, `break_loop`, `continue_loop` and `outcome_average` dropped mass (M12)."""
+
+    @staticmethod
+    def rus_while():
+        """Repeat-until-success: measure H|0>, retry while the bit reads 1."""
+        c = qcore.Circuit(1, 1)
+        c.h(0)
+        c.measure(0, 0)
+        body = qcore.Circuit(1, 1)
+        body.reset(0)
+        body.h(0)
+        body.measure(0, 0)
+        c.while_loop((0, True), body)
+        return c
+
+    def test_rus_while_ends_with_condition_false(self):
+        c = self.rus_while()
+        for method in ["statevector", "stabilizer", "mps", "density_matrix"]:
+            counts = qcore.run(c, 200, seed=5, method=method)
+            self.assertEqual(counts, {"0": 200}, method)
+
+    def test_outcome_average_rus_while_reports_dropped(self):
+        c = self.rus_while()
+        rho, probabilities, dropped = qcore.outcome_average(c)
+        self.assertGreater(dropped, 0.0)
+        self.assertEqual(list(probabilities), ["0"])
+        self.assertAlmostEqual(sum(probabilities.values()) + dropped, 1.0, delta=1e-12)
+        self.assertAlmostEqual(np.trace(rho).real + dropped, 1.0, delta=1e-12)
+
+    def test_for_loop_range_and_tuple(self):
+        for loop_range in [range(3), (0, 6, 2), (6, 0, -2)]:
+            c = qcore.Circuit(1, 1)
+            body = qcore.Circuit(1, 1)
+            body.rx(math.pi / 3, 0)
+            c.for_loop(loop_range, body)
+            c.measure(0, 0)
+            self.assertEqual(qcore.run(c, 50, seed=1), {"1": 50}, repr(loop_range))
+
+        # Empty range runs zero times.
+        empty = qcore.Circuit(1, 1)
+        flip = qcore.Circuit(1, 1)
+        flip.x(0)
+        empty.for_loop((3, 0, 1), flip)
+        empty.measure(0, 0)
+        self.assertEqual(qcore.run(empty, 20), {"0": 20})
+
+    def test_switch_cases_and_default(self):
+        # Register [0, 1] encodes values 0..3; case [0, 2] flips q2, case [1] flips q3, default flips both.
+        def build(val, with_default=True):
+            c = qcore.Circuit(4, 4)
+            if val & 1:
+                c.x(0)
+            if val & 2:
+                c.x(1)
+            c.measure(0, 0)
+            c.measure(1, 1)
+            b_even = qcore.Circuit(4, 4)
+            b_even.x(2)
+            b_one = qcore.Circuit(4, 4)
+            b_one.x(3)
+            b_default = qcore.Circuit(4, 4)
+            b_default.x(2)
+            b_default.x(3)
+            c.switch([0, 1], [([0, 2], b_even), ([1], b_one)], b_default if with_default else None)
+            c.measure(2, 2)
+            c.measure(3, 3)
+            return c
+
+        self.assertEqual(qcore.run(build(0), 10), {"0100": 10})
+        self.assertEqual(qcore.run(build(2), 10), {"0110": 10})
+        self.assertEqual(qcore.run(build(1), 10), {"1001": 10})
+        self.assertEqual(qcore.run(build(3), 10), {"1111": 10})
+        self.assertEqual(qcore.run(build(3, with_default=False), 10), {"0011": 10})
+
+    def test_break_and_continue_with_loop_body(self):
+        self.assertFalse(qcore.Circuit(2, 2).is_loop_body)
+        self.assertTrue(qcore.Circuit.loop_body(2, 2).is_loop_body)
+
+        # break_loop leaves a 2-iteration for_loop after 1 flip, leaving q0 in |1>.
+        c_break = qcore.Circuit(1, 1)
+        b_break = qcore.Circuit.loop_body(1, 1)
+        b_break.x(0)
+        b_break.break_loop()
+        c_break.for_loop(range(2), b_break)
+        c_break.measure(0, 0)
+        self.assertEqual(qcore.run(c_break, 20), {"1": 20})
+
+        # continue_loop skips the trailing x(0) while still flipping q1 three times.
+        c_cont = qcore.Circuit(2, 2)
+        b_cont = qcore.Circuit.loop_body(2, 2)
+        b_cont.x(1)
+        b_cont.continue_loop()
+        b_cont.x(0)
+        c_cont.for_loop(range(3), b_cont)
+        c_cont.measure_all()
+        self.assertEqual(qcore.run(c_cont, 20), {"10": 20})
+
+        # Normal circuits reject break_loop / continue_loop.
+        plain = qcore.Circuit(1, 1)
+        with self.assertRaises(ValueError):
+            plain.break_loop()
+        with self.assertRaises(ValueError):
+            plain.continue_loop()
+
+        # Running a standalone loop_body with a top-level jump fails with ValueError.
+        with self.assertRaises(ValueError):
+            qcore.run(b_break, 1)
+        with self.assertRaises(ValueError):
+            qcore.run(b_cont, 1)
+
+    def test_outcome_average_dropped_is_zero_without_while(self):
+        c = qcore.Circuit(2, 2)
+        c.h(0)
+        c.measure(0, 0)
+        body = qcore.Circuit(2, 2)
+        body.x(1)
+        c.for_loop(range(3), body)
+        c.switch([0], [([1], body)])
+        c.measure(1, 1)
+        _, probabilities, dropped = qcore.outcome_average(c)
+        self.assertEqual(dropped, 0.0)
+        self.assertAlmostEqual(sum(probabilities.values()), 1.0, delta=1e-14)
+
+    def test_bad_control_flow_arguments(self):
+        c = qcore.Circuit(2, 2)
+        ok = qcore.Circuit(2, 2)
+        wrong_q = qcore.Circuit(3, 2)
+        wrong_c = qcore.Circuit(2, 1)
+
+        with self.assertRaises(ValueError):
+            c.while_loop((0, True), wrong_q)
+        with self.assertRaises(ValueError):
+            c.while_loop((0, True), wrong_c)
+        with self.assertRaises(ValueError):
+            c.for_loop(range(2), wrong_q)
+        with self.assertRaises(ValueError):
+            c.for_loop(range(2), wrong_c)
+        with self.assertRaises(ValueError):
+            c.for_loop((0, 5, 0), ok)
+        with self.assertRaises(ValueError):
+            c.for_loop((0, 5), ok)
+        with self.assertRaises(ValueError):
+            c.for_loop("not-a-range", ok)
+        with self.assertRaises(ValueError):
+            c.switch([0], [([0], wrong_q)])
+        with self.assertRaises(ValueError):
+            c.switch([0], [([0], ok)], wrong_c)
+        with self.assertRaises(ValueError):
+            c.switch([0], [([0], ok), ([0], ok)])
+        with self.assertRaises(ValueError):
+            c.switch([0], [([2], ok)])
+        with self.assertRaises(ValueError):
+            c.switch([], [([0], ok)])
+        self.assertEqual(len(c), 0)
 
 
 class StubTests(unittest.TestCase):

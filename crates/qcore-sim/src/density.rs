@@ -101,7 +101,7 @@ impl DensityMatrix {
         if circuit
             .ops()
             .iter()
-            .any(|op| matches!(op, Op::Measure { .. }) || op.is_block())
+            .any(|op| matches!(op, Op::Measure { .. }) || op.is_control_flow())
         {
             return Err(SimError::NonUnitaryCircuit);
         }
@@ -652,7 +652,7 @@ fn terminal_measurements(
                 out.push((qubit, clbit));
             }
             Op::Delay { .. } if noise.map_or(Ok(None), |m| m.kraus_for(op))?.is_none() => {}
-            _ if op.is_block() => return Ok(None),
+            _ if op.is_control_flow() => return Ok(None),
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {
                     return Ok(None);
@@ -1091,7 +1091,7 @@ impl DensityMatrixBackend {
         let first = circuit
             .ops()
             .iter()
-            .position(|op| matches!(op, Op::Measure { .. }) || op.is_block())
+            .position(|op| matches!(op, Op::Measure { .. }) || op.is_control_flow())
             .unwrap_or(circuit.ops().len());
         let mut base = DensityMatrix::zero_with(circuit.num_qubits(), self.options)?;
         let prefix = {
@@ -1146,7 +1146,7 @@ impl Default for DensityMatrixBackend {
 
 /// `circuit`'s ops from `start` on, as a circuit of the same size.
 fn ops_from(circuit: &Circuit, start: usize) -> Circuit {
-    let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+    let mut out = circuit.empty_like();
     for op in &circuit.ops()[start..] {
         out.push(op.clone())
             .expect("ops of a valid circuit are valid on registers of the same size");
@@ -1196,7 +1196,7 @@ impl Backend for DensityMatrixBackend {
         let first_measure = circuit
             .ops()
             .iter()
-            .position(|op| matches!(op, Op::Measure { .. }) || op.is_block())
+            .position(|op| matches!(op, Op::Measure { .. }) || op.is_control_flow())
             .unwrap_or(circuit.ops().len());
         let mut prefix = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
         for op in &circuit.ops()[..first_measure] {

@@ -108,6 +108,9 @@ pub enum SimError {
     LoopLimit {
         max: u64,
     },
+    /// A [`qcore_ir::Circuit::loop_body`] run on its own reached a top-level `Break` or
+    /// `Continue`.
+    JumpOutsideLoop,
 }
 
 impl fmt::Display for SimError {
@@ -173,6 +176,10 @@ impl fmt::Display for SimError {
                 f,
                 "the circuit has more than {max} outcome paths to average over"
             ),
+            SimError::JumpOutsideLoop => write!(
+                f,
+                "a loop body circuit ran on its own reached `break` or `continue` outside any loop"
+            ),
             SimError::LoopLimit { max } => {
                 write!(f, "a while loop ran more than {max} iterations in one entry")
             }
@@ -231,7 +238,7 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
                 out.push((qubit, clbit));
             }
             Op::Reset { .. } => return None,
-            _ if op.is_block() => return None,
+            _ if op.is_control_flow() => return None,
             Op::Delay { .. } => {}
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {

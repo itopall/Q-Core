@@ -252,21 +252,20 @@ fn compile_op(
             program.switches[id].default = default_at;
             return Ok(());
         }
+        // A jump with no loop around it only occurs at the top level of a
+        // `Circuit::loop_body`.
         Op::Break => {
             let at = program.steps.len();
             program.steps.push(Step::Jump(0));
             loops
                 .last_mut()
-                .expect("Circuit::push keeps jumps inside loops")
+                .ok_or(SimError::JumpOutsideLoop)?
                 .breaks
                 .push(at);
             return Ok(());
         }
         Op::Continue => {
-            let top = loops
-                .last()
-                .expect("Circuit::push keeps jumps inside loops")
-                .top;
+            let top = loops.last().ok_or(SimError::JumpOutsideLoop)?.top;
             program.steps.push(Step::Jump(top));
             return Ok(());
         }

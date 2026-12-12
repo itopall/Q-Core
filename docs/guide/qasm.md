@@ -86,7 +86,8 @@ The parser reads what `qiskit.qasm3.dumps` emits:
   writes (`int x;` declared, then `x = c;` right before `switch (x) { case 1, 2 { … }
   default { … } }`). A `for` body may not use its loop variable, and a `while` that
   runs more than `max_while_iterations` times (2^20 by default) in one entry fails the
-  run. `to_qasm3` does not write loops or `switch` yet.
+  run. `to_qasm3` writes them back in the same form (a `switch` must read the whole
+  register or one clbit).
 
 Gates outside Q-Core's own set are lowered to it, so `to_qasm3` and noise models see
 the lowered ops (a `ccx` becomes phases and one-qubit gates). Everything else —

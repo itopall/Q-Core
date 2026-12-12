@@ -395,6 +395,12 @@ impl Op {
         )
     }
 
+    /// True for every control-flow op: a block ([`Op::is_block`]) or a loop jump
+    /// (`Break`, `Continue`, which a [`Circuit::loop_body`] may hold at its top level).
+    pub fn is_control_flow(&self) -> bool {
+        self.is_block() || matches!(self, Op::Break | Op::Continue)
+    }
+
     /// Qubits this operation acts on.
     /// For a block op, the sorted union of its bodies' qubits.
     pub fn qubits(&self) -> Vec<Qubit> {
@@ -619,6 +625,8 @@ pub struct Circuit {
     num_clbits: usize,
     num_params: usize,
     ops: Vec<Op>,
+    /// A loop body built on its own: `Break` / `Continue` are accepted at the top level.
+    loop_body: bool,
 }
 
 impl Circuit {
@@ -628,7 +636,33 @@ impl Circuit {
             num_clbits,
             num_params: 0,
             ops: Vec::new(),
+            loop_body: false,
         }
+    }
+
+    /// An empty circuit meant as the body of a `while` or `for`, built before the loop
+    /// that holds it: its top level counts as inside a loop, so `Break` and `Continue`
+    /// are accepted there. Its ops are checked again when they go into a loop of
+    /// another circuit; run on its own, a top-level jump fails the run.
+    pub fn loop_body(num_qubits: usize, num_clbits: usize) -> Self {
+        Self {
+            loop_body: true,
+            ..Self::new(num_qubits, num_clbits)
+        }
+    }
+
+    /// An empty circuit with this one's qubit and clbit counts that accepts the same ops
+    /// (a loop body stays a loop body).
+    pub fn empty_like(&self) -> Self {
+        Self {
+            loop_body: self.loop_body,
+            ..Self::new(self.num_qubits, self.num_clbits)
+        }
+    }
+
+    /// True for a circuit made by [`Circuit::loop_body`].
+    pub fn is_loop_body(&self) -> bool {
+        self.loop_body
     }
 
     pub fn num_qubits(&self) -> usize {
@@ -678,7 +712,7 @@ impl Circuit {
     /// Validates `op` against this circuit's sizes, then appends it. The ops in the
     /// bodies of a block op are validated by the same rules, recursively.
     pub fn push(&mut self, op: Op) -> Result<&mut Self, IrError> {
-        let num_params = self.check(&op, 0, false)?;
+        let num_params = self.check(&op, 0, self.loop_body)?;
         self.num_params = self.num_params.max(num_params);
         self.ops.push(op);
         Ok(self)
@@ -824,6 +858,7 @@ impl Circuit {
             num_clbits: self.num_clbits,
             num_params: 0,
             ops: self.ops.iter().map(|op| bind_op(op, values)).collect(),
+            loop_body: self.loop_body,
         })
     }
 
