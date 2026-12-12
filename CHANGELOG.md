@@ -7,6 +7,76 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M12, classical control flow, designed in
+[docs/control-flow.md](docs/control-flow.md)
+([#163](https://github.com/itopall/Q-Core/issues/163),
+[#164](https://github.com/itopall/Q-Core/pull/164)): `while` loops, `for` loops over
+constant integer ranges, `switch` on a register value, and `break` / `continue` —
+repeat-until-success, repeated syndrome rounds, syndrome decoders — on every backend,
+in sessions, in OpenQASM 3 and in Python, checked against Qiskit Aer.
+
+**Reproducibility.** Every circuit without loops or switches gives the same counts per
+seed as in 0.8.0 on every backend (M11 conditions included). `Op`, `IrError` and
+`SimError` are not `#[non_exhaustive]`: Rust code that matches them exhaustively needs
+arms for `Op::While`, `Op::For`, `Op::Switch`, `Op::Break`, `Op::Continue`, the new
+`IrError` variants (`ZeroStep`, `TooManyIterations`, `DuplicateCaseValue`,
+`CaseValueOutOfRange`, `JumpOutsideLoop`) and the new `SimError` variants (`LoopLimit`,
+`JumpOutsideLoop`). `SimOptions` and `OutcomeAverage` have public fields without
+`#[non_exhaustive]`: Rust code that builds them with struct literals without
+`..Default::default()` needs the new `max_while_iterations` and `dropped` fields.
+
+### Added
+
+- **Loops, switches and jumps in the IR and on every backend.** `Op::While { condition, body }`,
+  `Op::For { range, body }` with `LoopRange { start, stop, step }` (`stop` exclusive,
+  at most `MAX_FOR_ITERATIONS` = 2^32 iterations),
+  `Op::Switch { clbits, cases, default }` with `Case { values, body }`, `Op::Break`
+  and `Op::Continue`, together with `Circuit::while_loop`, `for_loop`, `switch`,
+  `loop_body`, `is_loop_body`, `has_loops`, `empty_like` and `Op::is_control_flow`,
+  on the state vector, MPS, density matrix and stabilizer (Clifford bodies) backends
+  and in sessions. Circuits with loops and gate errors run through the trajectory path,
+  drawing gate errors when their op runs. New `IrError` variants: `ZeroStep`,
+  `TooManyIterations`, `DuplicateCaseValue`, `CaseValueOutOfRange`, `JumpOutsideLoop`;
+  new `SimError` variants: `LoopLimit { max }`, `JumpOutsideLoop`
+  ([#167](https://github.com/itopall/Q-Core/issues/167),
+  [#168](https://github.com/itopall/Q-Core/pull/168)).
+- **OpenQASM 3 control flow.** `parse` reads `while`, `for int _ in [a:b]` and
+  `[a:s:b]` (inclusive end), `switch` (with the `int switch_dummy;` declaration and
+  assignment pattern `qiskit.qasm3.dumps` writes), `break` and `continue`
+  ([#169](https://github.com/itopall/Q-Core/issues/169),
+  [#170](https://github.com/itopall/Q-Core/pull/170)); `to_qasm3` writes them back in
+  the same form, requiring each `switch` to read either the whole register or a single
+  clbit ([#171](https://github.com/itopall/Q-Core/issues/171),
+  [#172](https://github.com/itopall/Q-Core/pull/172)).
+- **Python control-flow API.** `Circuit.while_loop`, `for_loop`, `switch`,
+  `break_loop`, `continue_loop`, `Circuit.loop_body` (`staticmethod`) and
+  `is_loop_body` ([#171](https://github.com/itopall/Q-Core/issues/171),
+  [#172](https://github.com/itopall/Q-Core/pull/172)).
+- **Aer fixtures for M12** (`fixtures/aer/m12_control_flow.json`): repeat-until-success
+  with `while`, repeated bit-flip syndrome rounds with `for`, and a `switch` syndrome
+  decoder, noiseless and noisy ([#165](https://github.com/itopall/Q-Core/issues/165),
+  [#166](https://github.com/itopall/Q-Core/pull/166)); Q-Core matches them within 1e-10
+  via `outcome_average` and within 5σ on shots
+  ([#169](https://github.com/itopall/Q-Core/issues/169),
+  [#170](https://github.com/itopall/Q-Core/pull/170)).
+
+### Changed
+
+- **`OutcomeAverage::dropped` and Python `qcore.outcome_average`.** Inside a `while`
+  loop, `outcome_average` drops branches whose absolute probability is ≤ 1e-15
+  (`DensityMatrix::NEGLIGIBLE_PATH`) and reports their total probability in the new
+  `OutcomeAverage::dropped` field
+  ([#169](https://github.com/itopall/Q-Core/issues/169),
+  [#170](https://github.com/itopall/Q-Core/pull/170)). **Breaking change in Python:**
+  `qcore.outcome_average` now returns `(rho, probabilities, dropped)` instead of 2
+  values ([#171](https://github.com/itopall/Q-Core/issues/171),
+  [#172](https://github.com/itopall/Q-Core/pull/172)).
+- **`SimOptions::max_while_iterations`.** `SimOptions` gains `max_while_iterations`
+  (default `DEFAULT_MAX_WHILE_ITERATIONS` = 2^20); MPS and stabilizer use
+  `DEFAULT_MAX_WHILE_ITERATIONS`. A `while` loop that runs more iterations than
+  the limit fails with `SimError::LoopLimit { max }` ([#167](https://github.com/itopall/Q-Core/issues/167),
+  [#168](https://github.com/itopall/Q-Core/pull/168)).
+
 ## [0.8.0] — 2026-12-06
 
 Milestone M11, classical feed-forward (dynamic circuits), designed in
