@@ -62,7 +62,7 @@ pub(crate) enum Kernel {
 
 impl Kernel {
     /// The kernel for a unitary op; `None` for measure, reset, delay and barrier; an
-    /// error for a conditional block, which the cursors expand first.
+    /// error for control flow, which the cursors expand first.
     pub(crate) fn from_op(op: &Op) -> Result<Option<Kernel>, SimError> {
         Ok(Some(match *op {
             Op::Gate { gate, target } => Kernel::Mat2 {
@@ -84,9 +84,14 @@ impl Kernel {
             Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => {
                 return Ok(None)
             }
-            // Cursors expand conditional blocks before any op reaches a kernel; this
-            // only guards a path that would otherwise drop the block silently.
-            Op::IfElse { .. } => return Err(SimError::NonUnitaryCircuit),
+            // Cursors expand control flow before any op reaches a kernel; this only
+            // guards a path that would otherwise drop the block silently.
+            Op::IfElse { .. }
+            | Op::While { .. }
+            | Op::For { .. }
+            | Op::Switch { .. }
+            | Op::Break
+            | Op::Continue => return Err(SimError::NonUnitaryCircuit),
         }))
     }
 

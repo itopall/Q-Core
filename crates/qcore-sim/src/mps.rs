@@ -623,8 +623,13 @@ impl MpsState {
                 }
             }
             Op::Measure { .. } | Op::Reset { .. } | Op::Delay { .. } | Op::Barrier => {}
-            // `run_ops` expands conditional blocks before any op gets here.
-            Op::IfElse { .. } => return Err(SimError::NonUnitaryCircuit),
+            // `run_ops` expands control flow before any op gets here.
+            Op::IfElse { .. }
+            | Op::While { .. }
+            | Op::For { .. }
+            | Op::Switch { .. }
+            | Op::Break
+            | Op::Continue => return Err(SimError::NonUnitaryCircuit),
         }
         Ok(())
     }
@@ -1057,10 +1062,11 @@ impl MpsState {
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
-        let mut frames = Frames::new(circuit.ops());
+        // MPS runs take no `SimOptions`: loops use the default iteration limit.
+        let mut frames = Frames::new(circuit.ops(), crate::DEFAULT_MAX_WHILE_ITERATIONS);
         if noise.is_none() && self.options.fuse {
             let mut fuser = Fuser::new(self.num_qubits());
-            while let Some(op) = frames.next(clbits) {
+            while let Some(op) = frames.next(clbits)? {
                 match *op {
                     Op::Measure { qubit, clbit } => {
                         fuser.flush_qubit(self, qubit)?;
@@ -1075,7 +1081,7 @@ impl MpsState {
             }
             return fuser.flush_all(self);
         }
-        while let Some(op) = frames.next(clbits) {
+        while let Some(op) = frames.next(clbits)? {
             if noise::is_before(op) {
                 self.apply_errors(op, noise, rng)?;
             }
@@ -1191,8 +1197,13 @@ impl Fuser {
             Op::Measure { .. } | Op::Reset { .. } => {
                 unreachable!("the caller handles measure and reset")
             }
-            // `run_ops` expands conditional blocks before any op gets here.
-            Op::IfElse { .. } => return Err(SimError::NonUnitaryCircuit),
+            // `run_ops` expands control flow before any op gets here.
+            Op::IfElse { .. }
+            | Op::While { .. }
+            | Op::For { .. }
+            | Op::Switch { .. }
+            | Op::Break
+            | Op::Continue => return Err(SimError::NonUnitaryCircuit),
         };
         match (self.owner[a], self.owner[b]) {
             (Some(x), Some(y)) if x == y => {

@@ -23,7 +23,7 @@ pub use noise::{
 };
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
-pub use statevector::{SimOptions, StateVector};
+pub use statevector::{SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
 
 use qcore_ir::{Circuit, Op, Qubit};
 use std::fmt;
@@ -103,6 +103,11 @@ pub enum SimError {
     TooManyBranches {
         max: usize,
     },
+    /// An `Op::While` entry would run more than `max` iterations
+    /// (`SimOptions::max_while_iterations`).
+    LoopLimit {
+        max: u64,
+    },
 }
 
 impl fmt::Display for SimError {
@@ -168,6 +173,9 @@ impl fmt::Display for SimError {
                 f,
                 "the circuit has more than {max} outcome paths to average over"
             ),
+            SimError::LoopLimit { max } => {
+                write!(f, "a while loop ran more than {max} iterations in one entry")
+            }
             SimError::UnsupportedNoise => {
                 write!(
                     f,
@@ -210,7 +218,7 @@ pub trait Backend {
 }
 
 /// The `(qubit, clbit)` pairs of `circuit`'s measurements, in order, if they are all
-/// terminal: no reset, no conditional block, and no op touches a qubit after it was measured (measuring it
+/// terminal: no reset, no control flow, and no op touches a qubit after it was measured (measuring it
 /// again is fine — the outcome repeats; a delay is the identity). `None` otherwise.
 /// Only for runs without gate errors, where a delay carries no error.
 fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
@@ -222,7 +230,8 @@ fn terminal_measurements(circuit: &Circuit) -> Option<Vec<(Qubit, usize)>> {
                 measured[qubit] = true;
                 out.push((qubit, clbit));
             }
-            Op::Reset { .. } | Op::IfElse { .. } => return None,
+            Op::Reset { .. } => return None,
+            _ if op.is_block() => return None,
             Op::Delay { .. } => {}
             _ => {
                 if op.qubits().iter().any(|&q| measured[q]) {

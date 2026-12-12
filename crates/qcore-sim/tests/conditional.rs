@@ -1,14 +1,14 @@
-//! Conditional blocks (M11, `docs/dynamic-circuits.md`): analytic results on every
-//! backend, readout and gate errors around conditions, path equivalence (a conditioned
+//! Conditional blocks (M11, `docs/dynamic-circuits.md`) and loops and switches (M12,
+//! `docs/control-flow.md`): analytic results on every backend, readout and gate errors around conditions, path equivalence (a conditioned
 //! run is bitwise the straight-line circuit of its path), and independence from the
 //! execution options.
 
 use num_complex::Complex64;
-use qcore_ir::{Angle, Circuit, Condition, Gate, Op};
+use qcore_ir::{Angle, Case, Circuit, Condition, Gate, LoopRange, Op};
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsState, NoiseModel,
-    PauliChannel, RandomSource, ReadoutError, SeededRng, SimOptions, StabilizerBackend,
-    StateVector, StateVectorBackend,
+    PauliChannel, RandomSource, ReadoutError, SeededRng, SimError, SimOptions, StabilizerBackend,
+    StateVector, StateVectorBackend, DEFAULT_MAX_WHILE_ITERATIONS,
 };
 use std::f64::consts::FRAC_PI_2;
 
@@ -446,6 +446,7 @@ const FORCED_PARALLEL: SimOptions = SimOptions {
     simd: true,
     block_qubits: 0,
     remap_min_qubits: usize::MAX,
+    max_while_iterations: qcore_sim::DEFAULT_MAX_WHILE_ITERATIONS,
 };
 
 /// Fused, with and without threads, blocking and remapping (results must agree bitwise).
@@ -684,4 +685,311 @@ fn outcome_average_stops_at_its_path_limit() {
     let avg =
         DensityMatrix::outcome_average_with_limit(&c, None, SimOptions::default(), 64).unwrap();
     assert_eq!((avg.paths, avg.registers.len()), (64, 64));
+}
+
+// ------------------------------------------------------------ loops and switches
+
+/// The final bits of every shot of `c` agree on every backend; returns them.
+fn deterministic(c: &Circuit, clifford: bool, noise: Option<&NoiseModel>) -> Vec<bool> {
+    let runs = all_shots(c, clifford, noise, 8);
+    let want = runs[0].1[0].clone();
+    for (name, shots) in &runs {
+        for bits in shots {
+            assert_eq!(bits, &want, "{name}");
+        }
+    }
+    want
+}
+
+fn measure_all(c: &mut Circuit) {
+    for q in 0..c.num_qubits() {
+        c.measure(q, q).unwrap();
+    }
+}
+
+#[test]
+fn repeat_until_success_while_ends_with_its_condition_false() {
+    // while (c0 == 0) { h q0; measure q0 -> c0 }: every shot ends with c0 = 1.
+    let mut c = Circuit::new(2, 2);
+    c.while_loop(
+        Condition::bit(0, false),
+        vec![
+            gate(Gate::H, 0),
+            Op::Reset { qubit: 0 },
+            gate(Gate::H, 0),
+            Op::Measure { qubit: 0, clbit: 0 },
+        ],
+    )
+    .unwrap();
+    c.measure(1, 1).unwrap();
+    assert_eq!(deterministic(&c, true, None), [true, false]);
+}
+
+#[test]
+fn for_loops_run_their_range_length() {
+    let cases = [
+        (LoopRange::new(0, 0), false),
+        (LoopRange::new(0, 1), true),
+        (LoopRange::new(0, 2), false),
+        (LoopRange::new(2, 7), true),
+        (LoopRange::new(5, 2), false),
+        (
+            LoopRange {
+                start: 3,
+                stop: 0,
+                step: -1,
+            },
+            true,
+        ),
+        (
+            LoopRange {
+                start: 0,
+                stop: 6,
+                step: 2,
+            },
+            true,
+        ),
+    ];
+    for (range, odd) in cases {
+        let mut c = Circuit::new(1, 1);
+        c.for_loop(range, vec![x(0)]).unwrap();
+        measure_all(&mut c);
+        assert_eq!(deterministic(&c, true, None), [odd], "{range:?}");
+    }
+}
+
+#[test]
+fn switch_runs_the_first_matching_case_or_default() {
+    for (prepared, want) in [(0, 2), (1, 3), (2, 3), (3, 4)] {
+        let mut c = Circuit::new(5, 5);
+        for q in 0..2 {
+            if prepared >> q & 1 == 1 {
+                c.x(q).unwrap();
+            }
+            c.measure(q, q).unwrap();
+        }
+        c.switch(
+            vec![0, 1],
+            vec![
+                Case::new(vec![0], vec![x(2)]),
+                Case::new(vec![1, 2], vec![x(3)]),
+            ],
+            vec![x(4)],
+        )
+        .unwrap();
+        for q in 2..5 {
+            c.measure(q, q).unwrap();
+        }
+        let bits = deterministic(&c, true, None);
+        for (q, &bit) in bits.iter().enumerate().skip(2) {
+            assert_eq!(bit, q == want, "value {prepared}, qubit {q}");
+        }
+    }
+}
+
+#[test]
+fn break_and_continue_leave_the_innermost_loop_through_nested_blocks() {
+    // for 0..3 { x q0; if (!c0) { continue }; x q1 }: q1 never flips.
+    let mut c = Circuit::new(3, 3);
+    c.for_loop(
+        LoopRange::new(0, 3),
+        vec![
+            x(0),
+            Op::IfElse {
+                condition: Condition::bit(0, false),
+                then_ops: vec![Op::Continue],
+                else_ops: vec![],
+            },
+            x(1),
+        ],
+    )
+    .unwrap();
+    // for 0..4 { x q2; switch (c1) { case 0 { break } } }: one iteration.
+    c.for_loop(
+        LoopRange::new(0, 4),
+        vec![
+            x(2),
+            Op::Switch {
+                clbits: vec![1],
+                cases: vec![Case::new(vec![0], vec![Op::Break])],
+                default: vec![],
+            },
+        ],
+    )
+    .unwrap();
+    measure_all(&mut c);
+    assert_eq!(deterministic(&c, true, None), [true, false, true]);
+
+    // for 0..3 { for 0..5 { x q1; break }; x q0 }: break leaves the inner loop only.
+    let mut c = Circuit::new(2, 2);
+    c.for_loop(
+        LoopRange::new(0, 3),
+        vec![
+            Op::For {
+                range: LoopRange::new(0, 5),
+                body: vec![x(1), Op::Break],
+            },
+            x(0),
+        ],
+    )
+    .unwrap();
+    measure_all(&mut c);
+    assert_eq!(deterministic(&c, true, None), [true, true]);
+
+    // while (!c0) { x q0; break }: break ends a while whose condition still holds.
+    let mut c = Circuit::new(1, 1);
+    c.while_loop(Condition::bit(0, false), vec![x(0), Op::Break])
+        .unwrap();
+    measure_all(&mut c);
+    assert_eq!(deterministic(&c, true, None), [true]);
+}
+
+#[test]
+fn a_while_that_never_ends_fails_at_its_limit() {
+    let mut c = Circuit::new(1, 1);
+    c.while_loop(Condition::bit(0, false), vec![Op::Barrier])
+        .unwrap();
+    c.measure(0, 0).unwrap();
+    for (name, b) in backends(true, None) {
+        let err = b.run_shot(&c, &mut SeededRng::new(1)).unwrap_err();
+        assert_eq!(
+            err,
+            SimError::LoopLimit {
+                max: DEFAULT_MAX_WHILE_ITERATIONS
+            },
+            "{name}"
+        );
+    }
+    let options = SimOptions {
+        max_while_iterations: 10,
+        ..SimOptions::default()
+    };
+    let b = StateVectorBackend::default().with_options(options);
+    assert_eq!(
+        b.run_shot(&c, &mut SeededRng::new(1)).unwrap_err(),
+        SimError::LoopLimit { max: 10 }
+    );
+    let b = DensityMatrixBackend::default().with_options(options);
+    assert_eq!(
+        b.run_shot(&c, &mut SeededRng::new(1)).unwrap_err(),
+        SimError::LoopLimit { max: 10 }
+    );
+
+    // The limit counts one entry: re-entering the loop starts from zero.
+    let mut c = Circuit::new(2, 2);
+    c.for_loop(
+        LoopRange::new(0, 3),
+        vec![
+            Op::Reset { qubit: 0 },
+            Op::Measure { qubit: 0, clbit: 0 },
+            Op::While {
+                condition: Condition::bit(0, false),
+                body: vec![x(1), gate(Gate::X, 0), Op::Measure { qubit: 0, clbit: 0 }],
+            },
+        ],
+    )
+    .unwrap();
+    let options = SimOptions {
+        max_while_iterations: 1,
+        ..SimOptions::default()
+    };
+    let b = StateVectorBackend::default().with_options(options);
+    let bits = b.run_shot(&c, &mut SeededRng::new(1)).unwrap();
+    assert_eq!(bits, [true, false]);
+}
+
+/// Gate errors on a loop are drawn while it runs, once per op each iteration runs, on
+/// every backend (the state vector's Kraus trajectory included).
+#[test]
+fn gate_errors_inside_loops_apply_once_per_iteration() {
+    // Every `x` is followed by a certain bit flip: the identity per iteration.
+    let flip = NoiseModel::new()
+        .with_gate_error(PauliChannel::bit_flip(1.0).unwrap(), &["x"], None)
+        .unwrap();
+    let kraus = flip
+        .clone()
+        .with_one_qubit_kraus(KrausChannel::amplitude_damping(0.0).unwrap());
+    // for 0..3 { x q0 }; for 0..4 { x q1; if (c0) { break } } with c0 unset: q1 sees
+    // four x's and four flips; a missing or extra draw would leave a 1.
+    let mut c = Circuit::new(2, 2);
+    c.for_loop(LoopRange::new(0, 3), vec![x(0)]).unwrap();
+    c.for_loop(
+        LoopRange::new(0, 4),
+        vec![
+            x(1),
+            Op::IfElse {
+                condition: Condition::bit(0, true),
+                then_ops: vec![Op::Break],
+                else_ops: vec![],
+            },
+        ],
+    )
+    .unwrap();
+    measure_all(&mut c);
+    for noise in [&flip, &kraus] {
+        let clifford = !noise.has_kraus();
+        assert_eq!(deterministic(&c, clifford, Some(noise)), [false, false]);
+    }
+    // An `h` without errors in a loop of 3 leaves a uniform bit: errors are not drawn
+    // for ops the model does not name.
+    let mut h = Circuit::new(1, 1);
+    h.for_loop(LoopRange::new(0, 3), vec![gate(Gate::H, 0)])
+        .unwrap();
+    h.measure(0, 0).unwrap();
+    for (name, shots) in all_shots(&h, true, Some(&flip), 200) {
+        assert!(
+            shots.iter().any(|s| s[0]) && shots.iter().any(|s| !s[0]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn loop_runs_do_not_depend_on_threads_blocking_or_remapping() {
+    // A repeat-until-success on 7 qubits with entangling noise-free gates.
+    let mut c = Circuit::new(7, 2);
+    for q in 0..7 {
+        c.h(q).unwrap();
+    }
+    c.while_loop(
+        Condition::bit(0, false),
+        vec![
+            Op::Cx {
+                control: 2,
+                target: 3,
+            },
+            gate(Gate::Ry(Angle::from(0.7)), 4),
+            Op::Measure { qubit: 5, clbit: 1 },
+            Op::Switch {
+                clbits: vec![1],
+                cases: vec![Case::new(vec![1], vec![gate(Gate::T, 6)])],
+                default: vec![gate(Gate::Rx(Angle::from(1.1)), 5)],
+            },
+            gate(Gate::H, 0),
+            Op::Measure { qubit: 0, clbit: 0 },
+        ],
+    )
+    .unwrap();
+    c.for_loop(LoopRange::new(0, 2), vec![gate(Gate::H, 1)])
+        .unwrap();
+    let mut want = None;
+    for options in EQUIVALENT {
+        let b = StateVectorBackend::default().with_options(options);
+        let mut bits = Vec::new();
+        b.run_shots(&c, 40, &mut SeededRng::new(5), &mut |s| {
+            bits.push(s.to_vec())
+        })
+        .unwrap();
+        let mut rng = SeededRng::new(6);
+        let mut sv = StateVector::zero_with(7, options).unwrap();
+        let single = sv.run_circuit(&c, &mut rng).unwrap();
+        match &want {
+            None => want = Some((bits, single, sv.amplitudes().to_vec())),
+            Some((b0, s0, a0)) => {
+                assert_eq!(&bits, b0, "{options:?}");
+                assert_eq!(&single, s0, "{options:?}");
+                assert_eq!(sv.amplitudes(), &a0[..], "{options:?}");
+            }
+        }
+    }
 }

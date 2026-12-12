@@ -19,12 +19,13 @@
 //! `docs/noise-parity.md`). A `delay` takes errors by name, and thermal relaxation over
 //! its duration ([`NoiseModel::with_delay_relaxation`], Aer's `RelaxationNoisePass`).
 
+use crate::frames::Frames;
 use crate::gates::{Mat2, Mat4};
 use crate::rng::RandomSource;
 use crate::statevector::StateVector;
 use crate::SimError;
 use num_complex::Complex64;
-use qcore_ir::{Circuit, Gate, Op, Qubit};
+use qcore_ir::{Case, Circuit, Gate, Op, Qubit};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -709,7 +710,13 @@ fn gate_name(op: &Op) -> Option<&'static str> {
         Op::Measure { .. } => "measure",
         Op::Reset { .. } => "reset",
         Op::Delay { .. } => "delay",
-        Op::Barrier | Op::IfElse { .. } => return None,
+        Op::Barrier
+        | Op::IfElse { .. }
+        | Op::While { .. }
+        | Op::For { .. }
+        | Op::Switch { .. }
+        | Op::Break
+        | Op::Continue => return None,
     })
 }
 
@@ -1281,9 +1288,10 @@ impl NoiseModel {
     }
 
     /// Runs `circuit` on `state` with this model's errors, writing measurements into
-    /// `clbits`: Kraus models sample during the run ([`Self::run_trajectory`]), Pauli-only
-    /// models pre-sample their errors (one draw per noisy op, in op order, the ops of
-    /// both bodies of a conditional block included), then the readout error takes one
+    /// `clbits`: Kraus models, and every model with gate errors on a circuit with loops,
+    /// sample during the run ([`Self::run_trajectory`]); other Pauli-only models
+    /// pre-sample their errors (one draw per noisy op, in op order, the ops of every body
+    /// of a conditional block or switch included), then the readout error takes one
     /// draw per measured clbit, in clbit order — or, in a circuit with conditional
     /// blocks, one draw right after each measurement. This is the draw order of one
     /// shot of the state-vector backend.
@@ -1295,7 +1303,7 @@ impl NoiseModel {
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
         let readout = circuit.has_conditions().then_some(self);
-        if self.has_kraus() {
+        if self.has_kraus() || (self.has_gate_errors() && circuit.has_loops()) {
             self.run_trajectory(state, circuit, rng, clbits)?;
         } else if self.has_gate_errors() {
             state.run_ops(&self.sample_errors(circuit, rng)?, rng, clbits, readout)?;
@@ -1309,8 +1317,9 @@ impl NoiseModel {
     /// Runs `circuit` on `state` with Kraus errors sampled during the run: gates between
     /// noisy points run fused; at each Kraus channel the queued ops run and a Kraus
     /// operator is sampled (one draw); Pauli errors are sampled when their op is reached
-    /// (one draw per channel) and queued as gates. At a conditional block the queued ops
-    /// run, the condition is read, and only the selected body runs (with its errors).
+    /// (one draw per channel) and queued as gates. Before control flow reads the
+    /// register (a condition, a `while` check, a switch) the queued ops run; only the ops
+    /// a path reaches run, each with its errors (`docs/control-flow.md`, D4).
     /// Measurements write into `clbits`.
     pub(crate) fn run_trajectory(
         &self,
@@ -1324,14 +1333,17 @@ impl NoiseModel {
             readout: circuit.has_conditions().then_some(self),
             queued: Circuit::new(circuit.num_qubits(), circuit.num_clbits()),
         };
-        t.run(state, circuit.ops(), rng, clbits)?;
+        let max = state.options().max_while_iterations;
+        t.run(state, Frames::new(circuit.ops(), max), rng, clbits)?;
         t.flush(state, rng, clbits)
     }
 
     /// The circuit with one sampled error at each noisy op, as X/Y/Z gates (before a
     /// measurement, after any other op); one draw from `rng` per noisy op, in op order,
-    /// through both bodies of every conditional block (then before else), so the draws
-    /// do not depend on the outcomes. The errors of a body that does not run are dropped.
+    /// through every body of every conditional block and switch (in [`Op::bodies`]
+    /// order), so the draws do not depend on the outcomes. The errors of a body that
+    /// does not run are dropped. A loop has no fixed number of draws: it fails with
+    /// [`SimError::UnsupportedNoise`] (callers that can, sample during the run instead).
     pub(crate) fn sample_errors(
         &self,
         circuit: &Circuit,
@@ -1350,32 +1362,67 @@ impl NoiseModel {
     fn sample_ops(&self, ops: &[Op], rng: &mut dyn RandomSource) -> Result<Vec<Op>, SimError> {
         let mut out = Vec::with_capacity(ops.len());
         for op in ops {
-            if let Op::IfElse {
-                condition,
-                then_ops,
-                else_ops,
-            } = op
-            {
-                let then_ops = self.sample_ops(then_ops, rng)?;
-                let else_ops = self.sample_ops(else_ops, rng)?;
-                out.push(Op::IfElse {
-                    condition: condition.clone(),
+            match op {
+                Op::IfElse {
+                    condition,
                     then_ops,
                     else_ops,
-                });
-                continue;
+                } => {
+                    let then_ops = self.sample_ops(then_ops, rng)?;
+                    let else_ops = self.sample_ops(else_ops, rng)?;
+                    out.push(Op::IfElse {
+                        condition: condition.clone(),
+                        then_ops,
+                        else_ops,
+                    });
+                    continue;
+                }
+                Op::Switch {
+                    clbits,
+                    cases,
+                    default,
+                } => {
+                    let mut sampled = Vec::with_capacity(cases.len());
+                    for case in cases {
+                        sampled.push(Case::new(
+                            case.values.clone(),
+                            self.sample_ops(&case.body, rng)?,
+                        ));
+                    }
+                    let default = self.sample_ops(default, rng)?;
+                    out.push(Op::Switch {
+                        clbits: clbits.clone(),
+                        cases: sampled,
+                        default,
+                    });
+                    continue;
+                }
+                Op::While { .. } | Op::For { .. } => return Err(SimError::UnsupportedNoise),
+                _ => {}
             }
             let before = is_before(op);
             if !before {
                 out.push(op.clone());
             }
-            for step in self.steps(op, rng)? {
-                if let Step::Paulis(paulis) = step {
-                    out.extend(paulis);
-                }
-            }
+            out.extend(self.pauli_errors(op, rng)?);
             if before {
                 out.push(op.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The Pauli errors of one run of `op` (not a block), sampled now: one draw per
+    /// Pauli channel in its chain. They go before `op` when [`is_before`], else after.
+    pub(crate) fn pauli_errors(
+        &self,
+        op: &Op,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<Op>, SimError> {
+        let mut out = Vec::new();
+        for step in self.steps(op, rng)? {
+            if let Step::Paulis(paulis) = step {
+                out.extend(paulis);
             }
         }
         Ok(out)
@@ -1442,26 +1489,18 @@ impl Trajectory<'_> {
     fn run(
         &mut self,
         state: &mut StateVector,
-        ops: &[Op],
+        mut frames: Frames<'_>,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
-        for op in ops {
-            if let Op::IfElse {
-                condition,
-                then_ops,
-                else_ops,
-            } = op
-            {
+        loop {
+            if frames.reads_register() {
+                // Queued measurements write the register control flow is about to read.
                 self.flush(state, rng, clbits)?;
-                let body = if condition.holds(clbits) {
-                    then_ops
-                } else {
-                    else_ops
-                };
-                self.run(state, body, rng, clbits)?;
-                continue;
             }
+            let Some(op) = frames.next(clbits)? else {
+                return Ok(());
+            };
             let before = is_before(op);
             if !before {
                 self.queued.push(op.clone()).expect(Self::VALID);
@@ -1487,7 +1526,6 @@ impl Trajectory<'_> {
                 self.queued.push(op.clone()).expect(Self::VALID);
             }
         }
-        Ok(())
     }
 }
 

@@ -1,53 +1,195 @@
-//! Program order through conditional blocks (M11, `docs/dynamic-circuits.md`).
+//! Program order through control flow: conditional blocks (M11,
+//! `docs/dynamic-circuits.md`), loops, switches and loop jumps (M12,
+//! `docs/control-flow.md`).
 
-use qcore_ir::Op;
+use crate::SimError;
+use qcore_ir::{register_value, Condition, Op};
 
-/// A position in a circuit's ops that steps into the body an [`Op::IfElse`] selects.
+/// What an open body is, and what happens at its end.
+#[derive(Clone, Debug)]
+enum Kind<'c> {
+    /// The circuit's own ops, or a body an `IfElse` or `Switch` selected: closes.
+    Body,
+    /// A `For` body with this many iterations still to run after the current one.
+    For(u64),
+    /// A `While` body: its condition is checked again; `iterations` counts the
+    /// iterations of this entry so far.
+    While {
+        condition: &'c Condition,
+        iterations: u64,
+    },
+}
+
+/// One open body: its ops, the index of the next op, its kind.
+#[derive(Clone, Debug)]
+struct Frame<'c> {
+    ops: &'c [Op],
+    next: usize,
+    kind: Kind<'c>,
+}
+
+/// A position in a circuit's ops that steps into the bodies control flow selects.
 ///
-/// [`Frames::next`] never returns an `IfElse`: a block is replaced, when it is reached,
-/// by the body its condition selects on the register at that point. A cursor that
-/// takes its ops from here runs exactly the ops of the path, in order, so a
-/// conditioned run applies the same kernels as the straight-line circuit of that path.
+/// [`Frames::next`] never returns a block op, `Break` or `Continue`: a block is
+/// replaced, when it is reached, by the body its condition, loop or register value
+/// selects at that point, and the jumps move the position. A cursor that takes its ops
+/// from here runs exactly the ops of the path, in order, so a control-flow run applies
+/// the same kernels as the straight-line circuit of that path.
 #[derive(Clone, Debug)]
 pub(crate) struct Frames<'c> {
-    /// `(ops, index of the next op)` per open body, the circuit's ops at the bottom.
-    stack: Vec<(&'c [Op], usize)>,
+    /// The open bodies, the circuit's ops at the bottom.
+    stack: Vec<Frame<'c>>,
+    /// The most iterations one entry of a `While` may run.
+    max_while_iterations: u64,
 }
 
 impl<'c> Frames<'c> {
-    pub(crate) fn new(ops: &'c [Op]) -> Self {
+    pub(crate) fn new(ops: &'c [Op], max_while_iterations: u64) -> Self {
         Frames {
-            stack: vec![(ops, 0)],
+            stack: vec![Frame {
+                ops,
+                next: 0,
+                kind: Kind::Body,
+            }],
+            max_while_iterations,
         }
     }
 
-    /// The next op of the path, evaluating each condition on `register` when its block
-    /// is reached; `None` at the end of the circuit.
-    pub(crate) fn next(&mut self, register: &[bool]) -> Option<&'c Op> {
+    /// True when the next call of [`Frames::next`] reads the register first: the next
+    /// op is an `IfElse`, `While` or `Switch`, or a `While` body ends. A caller that
+    /// queues measurements runs them before such a call.
+    pub(crate) fn reads_register(&self) -> bool {
+        let Some(top) = self.stack.last() else {
+            return false;
+        };
+        match top.ops.get(top.next) {
+            Some(op) => matches!(op, Op::IfElse { .. } | Op::While { .. } | Op::Switch { .. }),
+            None => matches!(top.kind, Kind::While { .. }),
+        }
+    }
+
+    /// The next op of the path, evaluating each condition and switch on `register`
+    /// when its block is reached; `None` at the end of the circuit. Fails when a
+    /// `While` entry would start more than `max_while_iterations` iterations.
+    pub(crate) fn next(&mut self, register: &[bool]) -> Result<Option<&'c Op>, SimError> {
         loop {
-            let (ops, next) = self.stack.last_mut()?;
-            let ops: &'c [Op] = ops;
-            let Some(op) = ops.get(*next) else {
-                self.stack.pop();
+            let Some(top) = self.stack.last_mut() else {
+                return Ok(None);
+            };
+            let ops: &'c [Op] = top.ops;
+            let Some(op) = ops.get(top.next) else {
+                self.end_of_body(register)?;
                 continue;
             };
-            *next += 1;
-            if let Op::IfElse {
-                condition,
-                then_ops,
-                else_ops,
-            } = op
-            {
-                let body = if condition.holds(register) {
-                    then_ops
-                } else {
-                    else_ops
-                };
-                self.stack.push((body, 0));
-                continue;
+            top.next += 1;
+            match op {
+                Op::IfElse {
+                    condition,
+                    then_ops,
+                    else_ops,
+                } => {
+                    let body = if condition.holds(register) {
+                        then_ops
+                    } else {
+                        else_ops
+                    };
+                    self.open(body, Kind::Body);
+                }
+                Op::While { condition, body } => {
+                    if condition.holds(register) {
+                        self.check_iterations(1)?;
+                        self.open(
+                            body,
+                            Kind::While {
+                                condition,
+                                iterations: 1,
+                            },
+                        );
+                    }
+                }
+                Op::For { range, body } => {
+                    let len = range.len();
+                    if len > 0 {
+                        self.open(body, Kind::For(len - 1));
+                    }
+                }
+                Op::Switch {
+                    clbits,
+                    cases,
+                    default,
+                } => {
+                    let value = register_value(clbits, register);
+                    let body = cases
+                        .iter()
+                        .find(|c| c.values.contains(&value))
+                        .map_or(default.as_slice(), |c| c.body.as_slice());
+                    self.open(body, Kind::Body);
+                }
+                Op::Break => {
+                    self.unwind_to_loop();
+                    self.stack.pop();
+                }
+                Op::Continue => {
+                    self.unwind_to_loop();
+                    let top = self
+                        .stack
+                        .last_mut()
+                        .expect("unwind_to_loop keeps the loop");
+                    top.next = top.ops.len();
+                }
+                _ => return Ok(Some(op)),
             }
-            return Some(op);
         }
+    }
+
+    fn open(&mut self, ops: &'c [Op], kind: Kind<'c>) {
+        self.stack.push(Frame { ops, next: 0, kind });
+    }
+
+    fn check_iterations(&self, iterations: u64) -> Result<(), SimError> {
+        if iterations > self.max_while_iterations {
+            return Err(SimError::LoopLimit {
+                max: self.max_while_iterations,
+            });
+        }
+        Ok(())
+    }
+
+    /// The top body has run its last op: a `For` with iterations left and a `While`
+    /// whose condition holds start again, every other body closes.
+    fn end_of_body(&mut self, register: &[bool]) -> Result<(), SimError> {
+        let top = self.stack.last_mut().expect("called with an open body");
+        match top.kind {
+            Kind::For(left) if left > 0 => {
+                top.kind = Kind::For(left - 1);
+                top.next = 0;
+            }
+            Kind::While {
+                condition,
+                iterations,
+            } if condition.holds(register) => {
+                self.check_iterations(iterations + 1)?;
+                let top = self.stack.last_mut().expect("still open");
+                top.kind = Kind::While {
+                    condition,
+                    iterations: iterations + 1,
+                };
+                top.next = 0;
+            }
+            _ => {
+                self.stack.pop();
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the bodies above the innermost loop (`Circuit::push` checked that a jump
+    /// sits inside one).
+    fn unwind_to_loop(&mut self) {
+        while matches!(self.stack.last().map(|f| &f.kind), Some(Kind::Body)) {
+            self.stack.pop();
+        }
+        debug_assert!(!self.stack.is_empty(), "a jump is inside a loop body");
     }
 }
 
@@ -83,9 +225,9 @@ mod tests {
         c.if_else(Condition::bit(1, true), vec![], vec![]).unwrap();
         c.h(2).unwrap();
         let path = |register: &[bool]| {
-            let mut f = Frames::new(c.ops());
+            let mut f = Frames::new(c.ops(), u64::MAX);
             let mut out = Vec::new();
-            while let Some(op) = f.next(register) {
+            while let Some(op) = f.next(register).unwrap() {
                 out.push(op.clone());
             }
             out

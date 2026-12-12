@@ -1,7 +1,7 @@
 //! Interactive sessions: apply gates, measure and peek step by step on one state.
 
 use num_complex::Complex64;
-use qcore_ir::{Circuit, Observable, Op};
+use qcore_ir::{Case, Circuit, Observable, Op};
 use qcore_sim::{
     DensityMatrix, MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions,
     StabilizerBackend, StabilizerState, StateVector, TruncationReport,
@@ -605,10 +605,40 @@ fn map_op(op: &Op, qubits: &[usize]) -> Op {
             ref else_ops,
         } => Op::IfElse {
             condition: condition.clone(),
-            then_ops: then_ops.iter().map(|op| map_op(op, qubits)).collect(),
-            else_ops: else_ops.iter().map(|op| map_op(op, qubits)).collect(),
+            then_ops: map_body(then_ops, qubits),
+            else_ops: map_body(else_ops, qubits),
         },
+        Op::While {
+            ref condition,
+            ref body,
+        } => Op::While {
+            condition: condition.clone(),
+            body: map_body(body, qubits),
+        },
+        Op::For { range, ref body } => Op::For {
+            range,
+            body: map_body(body, qubits),
+        },
+        Op::Switch {
+            ref clbits,
+            ref cases,
+            ref default,
+        } => Op::Switch {
+            clbits: clbits.clone(),
+            cases: cases
+                .iter()
+                .map(|c| Case::new(c.values.clone(), map_body(&c.body, qubits)))
+                .collect(),
+            default: map_body(default, qubits),
+        },
+        Op::Break => Op::Break,
+        Op::Continue => Op::Continue,
     }
+}
+
+/// The ops of `body` mapped by [`map_op`].
+fn map_body(body: &[Op], qubits: &[usize]) -> Vec<Op> {
+    body.iter().map(|op| map_op(op, qubits)).collect()
 }
 
 /// Basis-state indices of sampled bits (bit `q` is qubit `q`); at most 64 qubits.
@@ -667,6 +697,27 @@ mod tests {
             c.cx(q, q + 1).unwrap().cp(theta, q + 1, q).unwrap();
         }
         c
+    }
+
+    #[test]
+    fn apply_on_maps_qubits_inside_loops_and_switches() {
+        use qcore_ir::{Case, Condition, Gate, LoopRange};
+        let x = |target| Op::Gate {
+            gate: Gate::X,
+            target,
+        };
+        let mut c = Circuit::new(2, 2);
+        c.for_loop(LoopRange::new(0, 3), vec![x(0)]).unwrap();
+        c.measure(0, 0).unwrap();
+        c.switch(vec![0], vec![Case::new(vec![1], vec![x(1)])], vec![])
+            .unwrap();
+        c.measure(1, 1).unwrap();
+        c.while_loop(Condition::bit(1, false), vec![x(0), Op::Break])
+            .unwrap();
+        let mut s = Session::new(4, 0).unwrap();
+        assert_eq!(s.apply_on(&c, &[3, 1]).unwrap(), [true, true]);
+        let bits: Vec<bool> = (0..4).map(|q| s.measure(q).unwrap()).collect();
+        assert_eq!(bits, [false, true, false, true]);
     }
 
     #[test]

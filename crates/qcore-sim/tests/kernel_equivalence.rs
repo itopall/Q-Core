@@ -60,7 +60,12 @@ fn reference(circuit: &Circuit) -> Vec<Complex64> {
             | Op::Reset { .. }
             | Op::Delay { .. }
             | Op::Barrier
-            | Op::IfElse { .. } => {
+            | Op::IfElse { .. }
+            | Op::While { .. }
+            | Op::For { .. }
+            | Op::Switch { .. }
+            | Op::Break
+            | Op::Continue => {
                 unreachable!()
             }
         }
@@ -137,6 +142,7 @@ const FORCED_PARALLEL: SimOptions = SimOptions {
     simd: true,
     block_qubits: 0,
     remap_min_qubits: usize::MAX,
+    max_while_iterations: qcore_sim::DEFAULT_MAX_WHILE_ITERATIONS,
 };
 
 const SINGLE_QUBIT_FUSION: SimOptions = SimOptions {
@@ -146,6 +152,7 @@ const SINGLE_QUBIT_FUSION: SimOptions = SimOptions {
     simd: true,
     block_qubits: 0,
     remap_min_qubits: usize::MAX,
+    max_while_iterations: qcore_sim::DEFAULT_MAX_WHILE_ITERATIONS,
 };
 
 const SEQUENTIAL_FULL_FUSION: SimOptions = SimOptions {
@@ -155,6 +162,7 @@ const SEQUENTIAL_FULL_FUSION: SimOptions = SimOptions {
     simd: true,
     block_qubits: 0,
     remap_min_qubits: usize::MAX,
+    max_while_iterations: qcore_sim::DEFAULT_MAX_WHILE_ITERATIONS,
 };
 
 /// Forced parallel with tiny chunks, so blocking and remapping run on small circuits.
