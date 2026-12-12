@@ -130,14 +130,17 @@ probability falls to `NEGLIGIBLE_PATH = 1e-15` or below is dropped, and
 `OutcomeAverage` gets a `dropped: f64` field with the total probability dropped
 (owner decision 3). `max_branches` and the iteration limit still apply.
 
-**Fixture reference.** `for` and `switch` cases use M11's deferred-measurement twin
-on Aer's `density_matrix` method (the loop unrolled, `switch` as controlled bodies).
-A `while` cannot be unrolled exactly; its twin unrolls `k` rounds with a running
-"still looping" flag qubit, recomputed each round into a scratch qubit that is then
-reset (resets are exact channels on Aer's density matrix), so the qubit count stays
-fixed. `k` is chosen so the probability of still looping after `k` rounds is below
-1e-12, and the generator records that residual next to the case. The dynamic
-circuits are also run on Aer with shots and checked against the twin within 5σ.
+**Fixture reference** (#165, PR #166, `fixtures/aer/m12_control_flow.json`). The
+outcome tree, generalised from M11's per-path check: gate segments (resets included,
+exact channels on Aer's density matrix) run on Aer's `density_matrix` method from
+`set_density_matrix`, measurements and readout flips split between them, and every
+block and jump followed per path on the recorded register. A `while` path at
+absolute probability ≤ 1e-15 is dropped, as in `outcome_average`, and the generator
+stores the dropped total per case (at most about 1e-15). The dynamic circuits are
+also run on Aer with shots: counts within 5σ, and per-shot states within 1e-10 where
+the final register fixes the state. (Proposed first and not used: a deferred-
+measurement twin, with a reset-based flag qubit unrolling `while` for `k` rounds; the
+tree is as exact, needs no extra qubits and handles every construct the same way.)
 
 ## D6. OpenQASM 3
 
