@@ -1,7 +1,7 @@
 # Classical variables and expressions (M15): design record
 
-**Status:** proposed (#207), waiting for the owner's decisions on the open points at
-the end. Nothing is implemented yet. Builds on M11 (`docs/dynamic-circuits.md`) and M12
+**Status:** approved by the owner (#207, PR #208) with the proposed answer to each
+open point (recorded at the end). Nothing is implemented yet. Builds on M11 (`docs/dynamic-circuits.md`) and M12
 (`docs/control-flow.md`): the register rules, the readout rule, the `Frames` cursor, the
 outcome tree and `outcome_average` carry over.
 
@@ -231,9 +231,10 @@ The PRs follow M11–M14, ordered by what each PR's tests read (`AGENTS.md`):
 5. Python, the guide page and an example.
 6. The close-out, then v0.12.0.
 
-## Open points for the owner
+## Owner decisions (2026-12-13)
 
-Each has a proposed answer; the first alternative not taken is named.
+The owner took the proposed answer to each point; the first alternative not taken is
+named.
 
 1. **How conditions take an expression.** Keep `Condition { clbits, value }` for
    M11/M12 and add the expression forms beside it: `IfElse` and `While` take a new
