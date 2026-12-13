@@ -13,4 +13,5 @@ qcore-ir = { path = "../qcore-ir" }
 [dev-dependencies]
 num-complex = "0.4.6"
 qcore-sim = { path = "../qcore-sim" }
+qcore-qasm = { path = "../qcore-qasm" }
 serde_json = "1.0.154"
