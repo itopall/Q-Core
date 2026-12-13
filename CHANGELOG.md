@@ -7,13 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-13
+
 Milestone M13, variational and time-evolution algorithms, designed in
 [docs/variational.md](docs/variational.md)
 ([#179](https://github.com/itopall/Q-Core/issues/179),
 [#180](https://github.com/itopall/Q-Core/pull/180)): exact adjoint and shot-based
 parameter-shift gradients of expectation values, first- and second-order Trotter
 circuits for `e^{-iHt}`, controlled circuits and quantum phase estimation, a small VQE
-example and the Python API for them, checked against Qiskit Aer.
+example and the Python API for them, checked against Qiskit Aer. Like 0.9.0, it ships
+as prebuilt wheels and the sdist attached to the GitHub release; nothing is published
+to crates.io or PyPI.
 
 **Reproducibility.** No existing kernel, sampler or RNG use changed, so counts per seed
 of every existing circuit equal 0.9.0's on every backend. `SimError` and `AlgoError` are
@@ -68,6 +72,18 @@ NotControllable}`.
   1e-10 and counts within 5σ
   ([#181](https://github.com/itopall/Q-Core/issues/181),
   [#182](https://github.com/itopall/Q-Core/pull/182)).
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). New with M13: exact
+gradients run on the state vector only (adjoint differentiation; no exact gradient on
+MPS, stabilizer or density matrix), shot-based gradients run through the estimator
+(`parameter_shift`), and neither supports measurements, resets or control flow;
+Trotter formulas are order 1 and 2 only; the IR has no global phase (identity terms
+are dropped by `trotter`, and applied as `Phase` on the control by `append_trotter`);
+`phase_estimation` repeats the controlled unitary `2^j` times (use
+`phase_estimation_powers` for cheaper powers); and there is no optimizer library. The
+limitations listed for 0.9.0 still apply.
 
 ## [0.9.0] — 2026-12-12
 
@@ -854,7 +870,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/itopall/Q-Core/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/itopall/Q-Core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/itopall/Q-Core/releases/tag/v0.8.0
 [0.7.0]: https://github.com/itopall/Q-Core/releases/tag/v0.7.0
