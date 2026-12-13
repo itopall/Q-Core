@@ -1,8 +1,9 @@
 //! Runtime: batch execution with seeded shots, shot-based expectation estimates,
-//! gradients of expectation values, and interactive [`Session`]s.
+//! gradients of expectation values, optimizers, and interactive [`Session`]s.
 
 mod estimate;
 mod gradient;
+pub mod optimize;
 mod session;
 
 pub use estimate::{

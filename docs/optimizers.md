@@ -1,7 +1,8 @@
 # Optimizers for variational algorithms (M14): design record
 
 **Status:** approved by the owner (#195, PR #196) with the proposed answer to each
-open point (recorded at the end). Nothing is implemented yet.
+open point (recorded at the end). Implemented so far: the optimizers in
+`qcore_rt::optimize` (#197).
 
 **Goal.** Q-Core gains a small optimizer library on top of the M13 gradients: gradient
 descent with momentum, Adam, L-BFGS and SPSA, behind one interface over a cost
@@ -37,7 +38,9 @@ pub trait Optimizer {
   it works with a value-only cost.
 - `OptimizeResult { x, value, iterations, evaluations, converged, reason, history }`.
   `history` has one `Step { iteration, value, gradient_norm: Option<f64> }` per
-  iteration, the start included; `evaluations` counts calls of `cost`; `reason` is
+  iteration, the start included, with `gradient_norm` the max-norm `‖g‖∞`; for SPSA
+  `value` is the mean of the iteration's two perturbed evaluations and the last entry
+  is the final evaluation; `evaluations` counts calls of `cost`; `reason` is
   `StopReason::{GradientTolerance, ValueTolerance, MaxIterations}`; `converged` is
   `true` for the first two.
 - `OptimizeError<E>`: `Cost(E)` (the cost function's own error, passed through),
@@ -67,7 +70,7 @@ check covers it).
 **L-BFGS** (`Lbfgs { memory: 10, max_iterations: 200, gradient_tolerance: 1e-8,
 value_tolerance: 0.0, max_line_search_steps: 30 }`): the two-loop recursion on the
 last `memory` pairs `(s, y)` gives a direction `d`, with a first-step length of
-`1/‖g‖` (empty memory) and `1` afterwards. The line search is backtracking on the
+`min(1, 1/‖g‖)` (empty memory) and `1` afterwards. The line search is backtracking on the
 Armijo condition `f(x+αd) ≤ f(x) + 10⁻⁴·α·gᵀd`, starting at that length and halving
 each time. A pair is stored only when `sᵀy > 10⁻¹⁰·‖s‖·‖y‖`, so the implicit
 inverse Hessian stays positive definite without a Wolfe search. If `d` is not a
@@ -156,8 +159,8 @@ ansatz and Hamiltonian (ground energy −√2) and replace the hand-written loop
   `10 000` iterations; gradient descent is not run on it (it needs a tuned rate and
   proves nothing).
 - **SPSA.** The perturbation sequence of a seed is fixed (a test pins the first draws
-  against `SeededRng`); on a noisy quadratic the average of the last iterates is
-  within 5σ of the minimum; two runs with one seed are identical, two seeds differ.
+  against `SeededRng`); on a noisy quadratic the final value is below 0.05 from
+  a start at value 3; two runs with one seed are identical, two seeds differ.
 - **VQE.** The Rust example's loop reaches the ground energy within `1e-6`
   (L-BFGS) and within 5σ of the analytic value from the shot-based SPSA run.
 - **Errors.** A cost that errs, returns `NaN`, returns a gradient of the wrong length
@@ -167,12 +170,15 @@ ansatz and Hamiltonian (ground energy −√2) and replace the hand-written loop
 - **Python tests.** They mirror the Rust tests through `qcore.minimize`.
 - **Mutation checks.** Each of these must fail a test:
   - Adam without the bias correction;
-  - L-BFGS that stores every `(s, y)` pair, without the `sᵀy` check, on the
-    Rosenbrock start `(−1.2, 1)`;
+  - L-BFGS that stores every `(s, y)` pair, without the `sᵀy` check (a double-well
+    function with a region of negative curvature, whose run length is pinned; the
+    Rosenbrock start `(−1.2, 1)` never reaches such a pair);
   - L-BFGS that drops the Armijo check;
   - SPSA that uses one draw for all components, or a one-sided difference
     `f(x + c_kΔ) − f(x)`;
-  - momentum applied as `x ← x − η·g + μ·v` (a different recursion).
+  - momentum without accumulating the velocity (`v ← −η·g`, `x ← x + v + μ·v_old`),
+    which agrees with the heavy ball for two steps, so the hand-worked check runs
+    three.
 
 ## Out of scope
 
