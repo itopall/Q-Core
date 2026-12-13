@@ -7,6 +7,40 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M14, optimizers for variational algorithms, designed in
+[docs/optimizers.md](docs/optimizers.md)
+([#195](https://github.com/itopall/Q-Core/issues/195),
+[#196](https://github.com/itopall/Q-Core/pull/196)): gradient descent with momentum,
+Adam, L-BFGS and SPSA behind one `Optimizer` interface, the Python `qcore.minimize`,
+and the VQE examples moved onto them.
+
+**Reproducibility.** No existing kernel, sampler or RNG use changed, so counts per seed
+of every existing circuit equal 0.10.0's on every backend. Every optimizer is
+single-threaded sequential `f64` arithmetic: the same cost function, start and options
+give the same result bit for bit, and SPSA's only randomness is its own `SeededRng`
+seed. No existing enum gained a variant; `OptimizeError` is a new type.
+
+### Added
+
+- **Optimizers.** `qcore_rt::optimize`
+  (`crates/qcore-rt/src/optimize.rs`) with the `Optimizer` trait
+  (`minimize(&self, cost, start) -> Result<OptimizeResult, OptimizeError<E>>`), where
+  `cost` is a closure returning an `Evaluation` (a value and an optional gradient), and
+  four implementations: `GradientDescent` (heavy-ball momentum), `Adam` (bias-corrected),
+  `Lbfgs` (two-loop recursion, Armijo backtracking, pairs kept only when `sᵀy > 0`) and
+  `Spsa` (Spall's gains, Rademacher draws from `SeededRng`; two values per step and no
+  gradient, so it runs on shot-based estimates). `OptimizeResult` carries `x`, `value`,
+  `iterations`, `evaluations`, `converged`, a `StopReason` and the per-iteration
+  history ([#197](https://github.com/itopall/Q-Core/issues/197),
+  [#198](https://github.com/itopall/Q-Core/pull/198)).
+- **Python and the VQE examples.** `qcore.minimize(fun, x0, method="lbfgs", jac=None,
+  **options)` returns a frozen `OptimizeResult` (`x` as a NumPy array); `fun` may return
+  a float or a `(value, gradient)` pair, so `lambda x: qcore.gradient(...)` is a valid
+  cost. The Rust and Python VQE examples run L-BFGS on exact gradients (to −√2 within
+  1e-6) and SPSA on 4000-shot estimates (within 5σ), and the guide has an Optimizers
+  section ([#199](https://github.com/itopall/Q-Core/issues/199),
+  [#200](https://github.com/itopall/Q-Core/pull/200)).
+
 ## [0.10.0] — 2026-12-13
 
 Milestone M13, variational and time-evolution algorithms, designed in
