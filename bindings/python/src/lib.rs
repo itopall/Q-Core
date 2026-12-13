@@ -1105,6 +1105,30 @@ fn expectation(
     simulate(circuit, s)?.expectation(&obs).map_err(value_error)
 }
 
+fn estimate_options(allocation: &str, grouping: &str) -> PyResult<qcore_rt::EstimateOptions> {
+    Ok(qcore_rt::EstimateOptions {
+        allocation: match allocation {
+            "equal" => qcore_rt::Allocation::Equal,
+            "weighted" => qcore_rt::Allocation::Weighted,
+            "variance" => qcore_rt::Allocation::Variance,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown allocation {other:?}; expected \"equal\", \"weighted\" or \"variance\""
+                )))
+            }
+        },
+        grouping: match grouping {
+            "term_order" => qcore_rt::Grouping::TermOrder,
+            "largest_first" => qcore_rt::Grouping::LargestFirst,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown grouping {other:?}; expected \"term_order\" or \"largest_first\""
+                )))
+            }
+        },
+    })
+}
+
 /// Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense
 /// `(label, coeff)` or sparse `(letters, qubits, coeff)`.
 ///
@@ -1137,27 +1161,7 @@ fn estimate<'py>(
     allocation: &str,
     grouping: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = qcore_rt::EstimateOptions {
-        allocation: match allocation {
-            "equal" => qcore_rt::Allocation::Equal,
-            "weighted" => qcore_rt::Allocation::Weighted,
-            "variance" => qcore_rt::Allocation::Variance,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown allocation {other:?}; expected \"equal\", \"weighted\" or \"variance\""
-                )))
-            }
-        },
-        grouping: match grouping {
-            "term_order" => qcore_rt::Grouping::TermOrder,
-            "largest_first" => qcore_rt::Grouping::LargestFirst,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown grouping {other:?}; expected \"term_order\" or \"largest_first\""
-                )))
-            }
-        },
-    };
+    let options = estimate_options(allocation, grouping)?;
     let obs = observable(circuit.inner.num_qubits(), terms)?;
     let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
     let e = qcore_rt::estimate_with_options(
@@ -1176,6 +1180,159 @@ fn estimate<'py>(
     d.set_item("shots", e.shots)?;
     d.set_item("group_shots", e.group_shots)?;
     Ok(d)
+}
+
+/// Exact `⟨O⟩` and its gradient with respect to the circuit's parameters by adjoint
+/// differentiation, returning `(value, gradient)`.
+///
+/// Parameter `i` takes `values[i]` (`len(values)` must equal `circuit.num_params`); a
+/// parameter used nowhere gets 0. `terms` are dense `(label, coeff)` or sparse
+/// `(letters, qubits, coeff)`, as in `expectation`. The circuit must have no
+/// measurement, reset or control flow.
+#[pyfunction]
+fn gradient(
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    values: Vec<f64>,
+) -> PyResult<(f64, Vec<f64>)> {
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
+    let g = qcore_rt::gradient(&circuit.inner, &obs, &values).map_err(value_error)?;
+    Ok((g.value, g.gradient))
+}
+
+/// Shot-based gradient of `⟨O⟩` by the parameter-shift rule, returning
+/// `(gradient, std_errors)`.
+///
+/// Each occurrence `θ_j = coeff_j · values[i]` of a parameter in `circuit` is shifted by
+/// `±π/2` and estimated with `shots` shots, adding `coeff_j · (E₊ − E₋) / 2` to
+/// component `i`. The seeds of the runs come from one seeded stream (from `seed`) in
+/// occurrence order (`+` before `−`), so the same seed and options give the same
+/// gradient. Cost: `2 × occurrences` estimates, each measuring every qubit-wise
+/// commuting group of the observable. `terms`, `noise`, `method`, `max_bond`,
+/// `truncation_threshold`, `allocation` and `grouping` are as in `estimate`; the circuit
+/// must have no measurement, reset or control flow.
+#[pyfunction]
+#[pyo3(signature = (circuit, terms, values, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None, allocation = "equal", grouping = "term_order"))]
+// One argument per Python keyword argument; a struct would change the Python API.
+#[allow(clippy::too_many_arguments)]
+fn parameter_shift(
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    values: Vec<f64>,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+    method: &str,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+    allocation: &str,
+    grouping: &str,
+) -> PyResult<(Vec<f64>, Vec<f64>)> {
+    let options = estimate_options(allocation, grouping)?;
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
+    let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
+    let g = qcore_rt::parameter_shift(
+        backend.as_ref(),
+        &circuit.inner,
+        &obs,
+        &values,
+        shots,
+        seed,
+        options,
+    )
+    .map_err(value_error)?;
+    Ok((g.gradient, g.std_errors))
+}
+
+/// Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
+/// `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
+///
+/// `terms` are dense `(label, coeff)` or sparse `(letters, qubits, coeff)`, as in
+/// `expectation`, taken in order; `time` is a float or a `Param`. Identity terms are
+/// left out, so the state equals Qiskit's `PauliEvolutionGate` times `e^{+i c_I t}`.
+#[pyfunction]
+#[pyo3(signature = (terms, num_qubits, time, steps = 1, order = 1))]
+fn trotter(
+    terms: Vec<PyTerm>,
+    num_qubits: usize,
+    time: &Bound<'_, PyAny>,
+    steps: usize,
+    order: usize,
+) -> PyResult<PyCircuit> {
+    let obs = observable(num_qubits, terms)?;
+    if obs.num_qubits() != num_qubits {
+        return Err(PyValueError::new_err(format!(
+            "observable has {} qubits, expected {num_qubits}",
+            obs.num_qubits()
+        )));
+    }
+    let time = to_angle(time)?;
+    let order = match order {
+        1 => qcore_algo::TrotterOrder::First,
+        2 => qcore_algo::TrotterOrder::Second,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown Trotter order {other}; expected 1 or 2"
+            )))
+        }
+    };
+    qcore_algo::trotter(&obs, time, steps, order)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Controlled form of `circuit` with one extra control qubit: control is qubit 0 and
+/// circuit qubit `q` becomes qubit `q + 1` (as Qiskit's `QuantumCircuit.control()`).
+///
+/// Parametric angles stay parametric; measurements, resets and control flow raise
+/// `ValueError`.
+#[pyfunction]
+fn controlled(circuit: &PyCircuit) -> PyResult<PyCircuit> {
+    qcore_algo::controlled(&circuit.inner)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Quantum phase-estimation circuit for `unitary` with `num_evaluation` evaluation
+/// qubits.
+///
+/// Evaluation qubits come first (`0..num_evaluation`), followed by the target register,
+/// with `num_evaluation` classical bits (clbit `j` for evaluation qubit `j`) and no
+/// measurement included. Uses Qiskit's bit order (evaluation qubit 0 is the most
+/// significant bit of the phase, so count keys equal Qiskit's); decode an outcome with
+/// `phase_from_bits`.
+#[pyfunction]
+fn phase_estimation(num_evaluation: usize, unitary: &PyCircuit) -> PyResult<PyCircuit> {
+    qcore_algo::phase_estimation(num_evaluation, &unitary.inner)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Quantum phase-estimation circuit with caller-supplied powers `powers[j] = U^{2^j}`.
+///
+/// Evaluation qubits come first (`0..num_evaluation`), followed by the target register,
+/// with `num_evaluation` classical bits (clbit `j` for evaluation qubit `j`) and no
+/// measurement included. Uses Qiskit's bit order (count keys equal Qiskit's); decode an
+/// outcome with `phase_from_bits`.
+#[pyfunction]
+fn phase_estimation_powers(
+    num_evaluation: usize,
+    powers: Vec<PyRef<'_, PyCircuit>>,
+) -> PyResult<PyCircuit> {
+    let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
+    qcore_algo::phase_estimation_powers(num_evaluation, &powers)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Decodes an evaluation register value `bits` into the phase `k / 2**num_evaluation`.
+///
+/// `bits` is the evaluation register value (bit `j` is clbit `j`, i.e. evaluation
+/// qubit `j`), in Qiskit's bit order: for example `int("110", 2)` gives `0.375` for 3
+/// evaluation qubits.
+#[pyfunction]
+fn phase_from_bits(bits: u64, num_evaluation: usize) -> PyResult<f64> {
+    qcore_algo::phase_from_bits(bits, num_evaluation).map_err(value_error)
 }
 
 /// QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`.
@@ -1396,6 +1553,13 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_auto, m)?)?;
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
     m.add_function(wrap_pyfunction!(estimate, m)?)?;
+    m.add_function(wrap_pyfunction!(gradient, m)?)?;
+    m.add_function(wrap_pyfunction!(parameter_shift, m)?)?;
+    m.add_function(wrap_pyfunction!(trotter, m)?)?;
+    m.add_function(wrap_pyfunction!(controlled, m)?)?;
+    m.add_function(wrap_pyfunction!(phase_estimation, m)?)?;
+    m.add_function(wrap_pyfunction!(phase_estimation_powers, m)?)?;
+    m.add_function(wrap_pyfunction!(phase_from_bits, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
     m.add_function(wrap_pyfunction!(maxcut_observable, m)?)?;
     m.add_function(wrap_pyfunction!(from_qasm3, m)?)?;

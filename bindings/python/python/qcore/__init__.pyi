@@ -502,6 +502,90 @@ def estimate(
     `truncation_threshold` are as in `run`. The circuit must have no measurement or
     reset; `shots` must be at least 2."""
 
+def gradient(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    values: list[float],
+) -> tuple[float, list[float]]:
+    """Exact `⟨O⟩` and its gradient with respect to the circuit's parameters by adjoint
+    differentiation, returning `(value, gradient)`.
+
+    Parameter `i` takes `values[i]` (`len(values)` must equal `circuit.num_params`); a
+    parameter used nowhere gets 0. `terms` are dense `(label, coeff)` or sparse
+    `(letters, qubits, coeff)`, as in `expectation`. The circuit must have no
+    measurement, reset or control flow."""
+
+def parameter_shift(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    values: list[float],
+    shots: int,
+    seed: int = 0,
+    noise: Optional[NoiseModel] = None,
+    method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
+    max_bond: Optional[int] = None,
+    truncation_threshold: Optional[float] = None,
+    allocation: Literal["equal", "weighted", "variance"] = "equal",
+    grouping: Literal["term_order", "largest_first"] = "term_order",
+) -> tuple[list[float], list[float]]:
+    """Shot-based gradient of `⟨O⟩` by the parameter-shift rule, returning
+    `(gradient, std_errors)`.
+
+    Each occurrence `θ_j = coeff_j · values[i]` of a parameter in `circuit` is shifted by
+    `±π/2` and estimated with `shots` shots, adding `coeff_j · (E₊ − E₋) / 2` to
+    component `i`. The seeds of the runs come from one seeded stream (from `seed`) in
+    occurrence order (`+` before `−`), so the same seed and options give the same
+    gradient. Cost: `2 × occurrences` estimates, each measuring every qubit-wise
+    commuting group of the observable. `terms`, `noise`, `method`, `max_bond`,
+    `truncation_threshold`, `allocation` and `grouping` are as in `estimate`; the circuit
+    must have no measurement, reset or control flow."""
+
+def trotter(
+    terms: _PauliTerms,
+    num_qubits: int,
+    time: _Angle,
+    steps: int = 1,
+    order: Literal[1, 2] = 1,
+) -> Circuit:
+    """Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
+    `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
+
+    `terms` are dense `(label, coeff)` or sparse `(letters, qubits, coeff)`, as in
+    `expectation`, taken in order; `time` is a float or a `Param`. Identity terms are
+    left out, so the state equals Qiskit's `PauliEvolutionGate` times `e^{+i c_I t}`."""
+
+def controlled(circuit: Circuit) -> Circuit:
+    """Controlled form of `circuit` with one extra control qubit: control is qubit 0 and
+    circuit qubit `q` becomes qubit `q + 1` (as Qiskit's `QuantumCircuit.control()`).
+
+    Parametric angles stay parametric; measurements, resets and control flow raise
+    `ValueError`."""
+
+def phase_estimation(num_evaluation: int, unitary: Circuit) -> Circuit:
+    """Quantum phase-estimation circuit for `unitary` with `num_evaluation` evaluation
+    qubits.
+
+    Evaluation qubits come first (`0..num_evaluation`), followed by the target register,
+    with `num_evaluation` classical bits (clbit `j` for evaluation qubit `j`) and no
+    measurement included. Uses Qiskit's bit order (evaluation qubit 0 is the most
+    significant bit of the phase, so count keys equal Qiskit's); decode an outcome with
+    `phase_from_bits`."""
+
+def phase_estimation_powers(num_evaluation: int, powers: list[Circuit]) -> Circuit:
+    """Quantum phase-estimation circuit with caller-supplied powers `powers[j] = U^{2^j}`.
+
+    Evaluation qubits come first (`0..num_evaluation`), followed by the target register,
+    with `num_evaluation` classical bits (clbit `j` for evaluation qubit `j`) and no
+    measurement included. Uses Qiskit's bit order (count keys equal Qiskit's); decode an
+    outcome with `phase_from_bits`."""
+
+def phase_from_bits(bits: int, num_evaluation: int) -> float:
+    """Decodes an evaluation register value `bits` into the phase `k / 2**num_evaluation`.
+
+    `bits` is the evaluation register value (bit `j` is clbit `j`, i.e. evaluation
+    qubit `j`), in Qiskit's bit order: for example `int("110", 2)` gives `0.375` for 3
+    evaluation qubits."""
+
 def qaoa_maxcut(n: int, edges: list[_Edge], reps: int) -> Circuit:
     """QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`."""
 
