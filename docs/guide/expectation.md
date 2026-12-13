@@ -91,11 +91,24 @@ same gradient from shots, as hardware would: each parametric gate runs shifted b
 ±π/2 through the estimator, with its options (`noise`, `allocation`, …), and every
 component comes with a standard error. It costs two estimates per parametric gate.
 
-A plain gradient-descent loop is enough for a small VQE:
+## Optimizers
+
+`qcore.minimize(fun, x0, method="lbfgs")` minimizes a cost function and returns an
+`OptimizeResult` (`x`, `value`, `iterations`, `evaluations`, `converged`, `reason`,
+`history`). `fun(x)` takes a list of floats and returns a float, or with `jac=True`
+(the default for every method but SPSA) a `(value, gradient)` pair, so
+`lambda x: qcore.gradient(circuit, terms, x)` is a valid `fun`. The methods are
+`"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` (exact gradients) and
+`"spsa"` (two values per step, no gradient, so it works on shot-based estimates);
+options are keyword arguments, and a run is deterministic (SPSA's only randomness
+is its `seed`). The learning rates and SPSA gains default to starting points tuned
+to the example below, not recommendations.
+
+A small VQE uses L-BFGS on the exact gradient, then SPSA on shot-based energies:
 
 <!-- example: bindings/python/examples/vqe.py -->
 ```python
-"""A small VQE: minimize a 2-qubit Hamiltonian with exact (adjoint) gradients."""
+"""A small VQE: L-BFGS on exact (adjoint) gradients, then SPSA on shot-based energies."""
 
 import math
 
@@ -112,21 +125,40 @@ ansatz.cx(0, 1)
 ansatz.ry(qcore.Param(2), 0)
 ansatz.ry(qcore.Param(3), 1)
 
-values = [0.5, -0.5, 0.5, -0.5]
-learning_rate = 0.2
-for _ in range(300):
-    _, grad = qcore.gradient(ansatz, hamiltonian, values)
-    values = [v - learning_rate * d for v, d in zip(values, grad)]
+start = [0.5, -0.5, 0.5, -0.5]
 
-energy, _ = qcore.gradient(ansatz, hamiltonian, values)
-print(f"energy after 300 steps: {energy:.9f}")
+# `qcore.gradient` returns (value, gradient), the pair L-BFGS wants.
+result = qcore.minimize(lambda x: qcore.gradient(ansatz, hamiltonian, x), start, method="lbfgs")
+print(f"L-BFGS energy after {result.iterations} iterations: {result.value:.9f}")
 print(f"exact ground energy: {-math.sqrt(2):.9f}")
+
+
+# SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).
+calls = 0
+std_error = float("nan")
+
+
+def energy(x):
+    global calls, std_error
+    calls += 1
+    estimate = qcore.estimate(ansatz.bind(x), hamiltonian, shots=4000, seed=1000 + calls)
+    std_error = estimate["std_error"]
+    return estimate["value"]
+
+
+noisy = qcore.minimize(energy, start, method="spsa", a=0.6, max_iterations=300, seed=5)
+exact, _ = qcore.gradient(ansatz, hamiltonian, list(noisy.x))
+print(
+    f"SPSA energy estimate (4000 shots): {noisy.value:.4f} ± {std_error:.4f}; "
+    f"exact at its parameters: {exact:.4f}"
+)
 ```
 
 <!-- output: bindings/python/examples/vqe.py -->
 ```text
-energy after 300 steps: -1.414213562
+L-BFGS energy after 16 iterations: -1.414213562
 exact ground energy: -1.414213562
+SPSA energy estimate (4000 shots): -1.4090 ± 0.0157; exact at its parameters: -1.4072
 ```
 
 Next: [noise](noise.md).

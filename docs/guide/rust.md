@@ -149,19 +149,27 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `qcore_rt::gradient` gives the exact energy and its gradient by adjoint
 differentiation; `qcore_rt::parameter_shift` estimates the gradient from shots.
+`qcore_rt::optimize` minimizes a cost function: `GradientDescent` (with momentum),
+`Adam`, `Lbfgs` and `Spsa` all implement `Optimizer`, whose `minimize` takes a closure
+returning an `Evaluation` (a value and, when the optimizer needs it, a gradient) and
+returns an `OptimizeResult` with the history. The example runs L-BFGS on exact
+gradients and SPSA on shot-based estimates.
 
 <!-- example: crates/qcore-rt/examples/vqe.rs -->
 ```rust
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
-//! real-amplitude ansatz and plain gradient descent on exact (adjoint) gradients.
+//! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
+//! SPSA on shot-based energy estimates.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
+use qcore_rt::optimize::{Evaluation, Lbfgs, Optimizer, Spsa};
 
-/// Runs `steps` gradient-descent steps from the fixed start and returns the energy.
-pub fn minimize(steps: usize) -> Result<f64, Box<dyn std::error::Error>> {
-    // H = ZZ + 0.5 (XI + IX); its ground energy is −√2.
+type Problem = (Circuit, Observable);
+
+/// The ansatz and the Hamiltonian `H = ZZ + 0.5 (XI + IX)`, whose ground energy is −√2.
+fn problem() -> Result<Problem, Box<dyn std::error::Error>> {
     let h = Observable::from_labels(&[("ZZ", 1.0), ("XI", 0.5), ("IX", 0.5)])?;
 
     // Ry layer, CX, Ry layer: real amplitudes, 4 parameters.
@@ -172,24 +180,73 @@ pub fn minimize(steps: usize) -> Result<f64, Box<dyn std::error::Error>> {
         .cx(0, 1)?
         .ry(Angle::param(2), 0)?
         .ry(Angle::param(3), 1)?;
+    Ok((ansatz, h))
+}
 
-    let mut values = vec![0.5, -0.5, 0.5, -0.5];
-    let learning_rate = 0.2;
-    for _ in 0..steps {
-        let g = qcore_rt::gradient(&ansatz, &h, &values)?;
-        for (v, d) in values.iter_mut().zip(&g.gradient) {
-            *v -= learning_rate * d;
-        }
-    }
-    Ok(qcore_rt::gradient(&ansatz, &h, &values)?.value)
+const START: [f64; 4] = [0.5, -0.5, 0.5, -0.5];
+
+/// L-BFGS on exact gradients: the energy it reaches and the iterations it took.
+pub fn minimize_exact() -> Result<(f64, usize), Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let mut cost = |x: &[f64]| {
+        let g = qcore_rt::gradient(&ansatz, &h, x)?;
+        Ok::<_, qcore_sim::SimError>(Evaluation::with_gradient(g.value, g.gradient))
+    };
+    let result = Lbfgs::default().minimize(&mut cost, &START)?;
+    Ok((result.value, result.iterations))
+}
+
+/// What the shot-based run found.
+pub struct ShotRun {
+    /// The last energy estimate.
+    pub estimate: f64,
+    /// Its standard error.
+    pub std_error: f64,
+    /// The exact energy at the parameters SPSA returned.
+    pub exact: f64,
+}
+
+/// SPSA on estimates of `shots` shots per energy; evaluation `i` uses seed `1000 + i`.
+pub fn minimize_shots(shots: usize) -> Result<ShotRun, Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let mut calls = 0u64;
+    let mut std_error = f64::NAN;
+    let mut cost = |x: &[f64]| {
+        calls += 1;
+        let e = qcore_rt::estimate(&ansatz.bind(x)?, &h, shots, 1000 + calls)?;
+        std_error = e.std_error;
+        Ok::<_, Box<dyn std::error::Error>>(Evaluation::value_only(e.value))
+    };
+    let spsa = Spsa {
+        a: 0.6,
+        max_iterations: 300,
+        seed: 5,
+        ..Spsa::default()
+    };
+    let result = spsa
+        .minimize(&mut cost, &START)
+        .map_err(|e| e.to_string())?;
+    let exact = qcore_rt::gradient(&ansatz, &h, &result.x)?.value;
+    Ok(ShotRun {
+        estimate: result.value,
+        std_error,
+        exact,
+    })
 }
 
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let energy = minimize(300)?;
     let exact = -std::f64::consts::SQRT_2;
-    println!("energy after 300 steps: {energy:.9}");
+    let (energy, iterations) = minimize_exact()?;
+    println!("L-BFGS energy after {iterations} iterations: {energy:.9}");
     println!("exact ground energy: {exact:.9}");
     assert!((energy - exact).abs() < 1e-6);
+
+    let run = minimize_shots(4000)?;
+    println!(
+        "SPSA energy estimate (4000 shots): {:.4} ± {:.4}; exact at its parameters: {:.4}",
+        run.estimate, run.std_error, run.exact
+    );
+    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
     Ok(())
 }
 ```

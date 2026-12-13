@@ -2,7 +2,8 @@
 
 **Status:** approved by the owner (#195, PR #196) with the proposed answer to each
 open point (recorded at the end). Implemented so far: the optimizers in
-`qcore_rt::optimize` (#197).
+`qcore_rt::optimize` (#197), and `qcore.minimize` with the VQE examples and the guide
+page (#199).
 
 **Goal.** Q-Core gains a small optimizer library on top of the M13 gradients: gradient
 descent with momentum, Adam, L-BFGS and SPSA, behind one interface over a cost

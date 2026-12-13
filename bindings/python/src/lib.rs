@@ -12,9 +12,12 @@ use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use qcore_ir::{
     Angle, Case, Circuit, Condition, Gate, IrError, LoopRange, Observable, Op, TimeUnit,
+};
+use qcore_rt::optimize::{
+    Adam, Evaluation, GradientDescent, Lbfgs, OptimizeError, Optimizer, Spsa, StopReason,
 };
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
@@ -1244,6 +1247,241 @@ fn parameter_shift(
     Ok((g.gradient, g.std_errors))
 }
 
+/// The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
+/// `evaluations`, `converged`, `reason` and `history`.
+#[pyclass(name = "OptimizeResult", module = "qcore", frozen)]
+struct PyOptimizeResult {
+    x: Vec<f64>,
+    /// The cost at `x`.
+    #[pyo3(get)]
+    value: f64,
+    /// Steps taken.
+    #[pyo3(get)]
+    iterations: usize,
+    /// Calls of the cost function.
+    #[pyo3(get)]
+    evaluations: usize,
+    /// `True` when the run stopped on a tolerance (never for SPSA).
+    #[pyo3(get)]
+    converged: bool,
+    /// `"gradient_tolerance"`, `"value_tolerance"` or `"max_iterations"`.
+    #[pyo3(get)]
+    reason: &'static str,
+    history: Vec<(usize, f64, Option<f64>)>,
+}
+
+#[pymethods]
+impl PyOptimizeResult {
+    /// The final parameters, as a one-dimensional `float64` array.
+    #[getter]
+    fn x<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.x)
+    }
+
+    /// One `(iteration, value, gradient_norm)` per iteration, the start included;
+    /// `gradient_norm` is the max-norm of the gradient, `None` for SPSA.
+    #[getter]
+    fn history(&self) -> Vec<(usize, f64, Option<f64>)> {
+        self.history.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "OptimizeResult(value={}, iterations={}, evaluations={}, converged={}, reason={:?})",
+            self.value, self.iterations, self.evaluations, self.converged, self.reason
+        )
+    }
+}
+
+fn option_number(key: &str, v: &Bound<'_, PyAny>) -> PyResult<f64> {
+    v.extract::<f64>()
+        .map_err(|_| PyValueError::new_err(format!("option `{key}` must be a number")))
+}
+
+fn option_count(key: &str, v: &Bound<'_, PyAny>) -> PyResult<usize> {
+    v.extract::<usize>().map_err(|_| {
+        PyValueError::new_err(format!("option `{key}` must be a non-negative integer"))
+    })
+}
+
+enum AnyOptimizer {
+    GradientDescent(GradientDescent),
+    Adam(Adam),
+    Lbfgs(Lbfgs),
+    Spsa(Spsa),
+}
+
+fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<AnyOptimizer> {
+    let unknown = |key: &str, names: &str| {
+        PyValueError::new_err(format!(
+            "unknown option `{key}` for method \"{method}\"; expected one of {names}"
+        ))
+    };
+    let items: Vec<(String, Bound<'_, PyAny>)> = match options {
+        Some(d) => d
+            .iter()
+            .map(|(k, v)| Ok((k.extract::<String>()?, v)))
+            .collect::<PyResult<_>>()?,
+        None => Vec::new(),
+    };
+    match method {
+        "gradient_descent" => {
+            let mut o = GradientDescent::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "learning_rate" => o.learning_rate = option_number(k, v)?,
+                    "momentum" => o.momentum = option_number(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "learning_rate, momentum, max_iterations, gradient_tolerance, value_tolerance",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::GradientDescent(o))
+        }
+        "adam" => {
+            let mut o = Adam::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "learning_rate" => o.learning_rate = option_number(k, v)?,
+                    "beta1" => o.beta1 = option_number(k, v)?,
+                    "beta2" => o.beta2 = option_number(k, v)?,
+                    "epsilon" => o.epsilon = option_number(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "learning_rate, beta1, beta2, epsilon, max_iterations, gradient_tolerance, value_tolerance",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Adam(o))
+        }
+        "lbfgs" => {
+            let mut o = Lbfgs::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "memory" => o.memory = option_count(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "max_line_search_steps" => o.max_line_search_steps = option_count(k, v)?,
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "memory, max_iterations, gradient_tolerance, value_tolerance, max_line_search_steps",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Lbfgs(o))
+        }
+        "spsa" => {
+            let mut o = Spsa::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "a" => o.a = option_number(k, v)?,
+                    "c" => o.c = option_number(k, v)?,
+                    "big_a" => o.big_a = option_number(k, v)?,
+                    "alpha" => o.alpha = option_number(k, v)?,
+                    "gamma" => o.gamma = option_number(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "seed" => {
+                        o.seed = v.extract::<u64>().map_err(|_| {
+                            PyValueError::new_err("option `seed` must be a non-negative integer")
+                        })?
+                    }
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "a, c, big_a, alpha, gamma, max_iterations, seed",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Spsa(o))
+        }
+        other => Err(PyValueError::new_err(format!(
+            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\" or \"spsa\""
+        ))),
+    }
+}
+
+/// Minimizes `fun` from `x0` and returns an `OptimizeResult`.
+///
+/// `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
+/// `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
+/// `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` or
+/// `"spsa"`; `jac` defaults to `True` for every method but `"spsa"`, which never reads a
+/// gradient. The options are the keyword names of the method (`learning_rate`,
+/// `momentum`, `beta1`, `beta2`, `epsilon`, `memory`, `max_line_search_steps`, `a`, `c`,
+/// `big_a`, `alpha`, `gamma`, `seed`, and for all `max_iterations`, `gradient_tolerance`
+/// and `value_tolerance` except SPSA's); an unknown method or option is a `ValueError`,
+/// and an exception in `fun` propagates unchanged. A run is deterministic: the same
+/// `fun`, `x0` and options give the same result, and SPSA's only randomness is `seed`.
+#[pyfunction]
+#[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, **options))]
+fn minimize(
+    fun: &Bound<'_, PyAny>,
+    x0: Vec<f64>,
+    method: &str,
+    jac: Option<bool>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyOptimizeResult> {
+    let py = fun.py();
+    let optimizer = optimizer_for(method, options)?;
+    let jac = jac.unwrap_or(method != "spsa");
+    let mut cost = |x: &[f64]| -> PyResult<Evaluation> {
+        let out = fun.call1((PyList::new(py, x)?,))?;
+        if jac {
+            let (value, gradient): (f64, Vec<f64>) = out.extract().map_err(|_| {
+                PyValueError::new_err("with jac=True, fun must return (value, gradient)")
+            })?;
+            Ok(Evaluation::with_gradient(value, gradient))
+        } else {
+            let value: f64 = out
+                .extract()
+                .map_err(|_| PyValueError::new_err("with jac=False, fun must return a float"))?;
+            Ok(Evaluation::value_only(value))
+        }
+    };
+    let result = match &optimizer {
+        AnyOptimizer::GradientDescent(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::Adam(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::Lbfgs(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::Spsa(o) => o.minimize(&mut cost, &x0),
+    }
+    .map_err(|e| match e {
+        OptimizeError::Cost(e) => e,
+        other => PyValueError::new_err(other.to_string()),
+    })?;
+    Ok(PyOptimizeResult {
+        x: result.x,
+        value: result.value,
+        iterations: result.iterations,
+        evaluations: result.evaluations,
+        converged: result.converged,
+        reason: match result.reason {
+            StopReason::GradientTolerance => "gradient_tolerance",
+            StopReason::ValueTolerance => "value_tolerance",
+            StopReason::MaxIterations => "max_iterations",
+        },
+        history: result
+            .history
+            .into_iter()
+            .map(|s| (s.iteration, s.value, s.gradient_norm))
+            .collect(),
+    })
+}
+
 /// Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
 /// `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
 ///
@@ -1545,6 +1783,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySession>()?;
     m.add_class::<PyNoiseModel>()?;
     m.add_class::<PyParam>()?;
+    m.add_class::<PyOptimizeResult>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(density_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(outcome_average, m)?)?;
@@ -1555,6 +1794,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate, m)?)?;
     m.add_function(wrap_pyfunction!(gradient, m)?)?;
     m.add_function(wrap_pyfunction!(parameter_shift, m)?)?;
+    m.add_function(wrap_pyfunction!(minimize, m)?)?;
     m.add_function(wrap_pyfunction!(trotter, m)?)?;
     m.add_function(wrap_pyfunction!(controlled, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation, m)?)?;

@@ -6,7 +6,7 @@ are generated from the runtime `__doc__`, so edit them only in `src/lib.rs` and 
 `tools/sync_stub_docs.py` (a test fails when they are stale).
 """
 
-from typing import Literal, Optional, Sequence, Union, final
+from typing import Callable, Literal, Optional, Sequence, Union, final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -50,6 +50,34 @@ class Param:
     def __mul__(self, k: float) -> Param: ...
     def __rmul__(self, k: float) -> Param: ...
     def __neg__(self) -> Param: ...
+
+@final
+class OptimizeResult:
+    """The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
+    `evaluations`, `converged`, `reason` and `history`."""
+
+    @property
+    def x(self) -> NDArray[np.float64]:
+        """The final parameters, as a one-dimensional `float64` array."""
+    @property
+    def value(self) -> float:
+        """The cost at `x`."""
+    @property
+    def iterations(self) -> int:
+        """Steps taken."""
+    @property
+    def evaluations(self) -> int:
+        """Calls of the cost function."""
+    @property
+    def converged(self) -> bool:
+        """`True` when the run stopped on a tolerance (never for SPSA)."""
+    @property
+    def reason(self) -> Literal["gradient_tolerance", "value_tolerance", "max_iterations"]:
+        """`"gradient_tolerance"`, `"value_tolerance"` or `"max_iterations"`."""
+    @property
+    def history(self) -> list[tuple[int, float, Optional[float]]]:
+        """One `(iteration, value, gradient_norm)` per iteration, the start included;
+        `gradient_norm` is the max-norm of the gradient, `None` for SPSA."""
 
 @final
 class Circuit:
@@ -539,6 +567,26 @@ def parameter_shift(
     commuting group of the observable. `terms`, `noise`, `method`, `max_bond`,
     `truncation_threshold`, `allocation` and `grouping` are as in `estimate`; the circuit
     must have no measurement, reset or control flow."""
+
+def minimize(
+    fun: Callable[[list[float]], Union[float, tuple[float, Sequence[float]]]],
+    x0: Sequence[float],
+    method: Literal["gradient_descent", "adam", "lbfgs", "spsa"] = "lbfgs",
+    jac: Optional[bool] = None,
+    **options: float,
+) -> OptimizeResult:
+    """Minimizes `fun` from `x0` and returns an `OptimizeResult`.
+
+    `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
+    `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
+    `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` or
+    `"spsa"`; `jac` defaults to `True` for every method but `"spsa"`, which never reads a
+    gradient. The options are the keyword names of the method (`learning_rate`,
+    `momentum`, `beta1`, `beta2`, `epsilon`, `memory`, `max_line_search_steps`, `a`, `c`,
+    `big_a`, `alpha`, `gamma`, `seed`, and for all `max_iterations`, `gradient_tolerance`
+    and `value_tolerance` except SPSA's); an unknown method or option is a `ValueError`,
+    and an exception in `fun` propagates unchanged. A run is deterministic: the same
+    `fun`, `x0` and options give the same result, and SPSA's only randomness is `seed`."""
 
 def trotter(
     terms: _PauliTerms,

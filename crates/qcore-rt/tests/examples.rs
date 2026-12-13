@@ -27,10 +27,11 @@ fn session_example_runs() {
 #[test]
 fn vqe_example_reaches_the_ground_energy() {
     vqe::main().unwrap();
-    // The descent converges: more steps only get closer to −√2.
     let exact = -std::f64::consts::SQRT_2;
-    let early = vqe::minimize(100).unwrap();
-    let late = vqe::minimize(300).unwrap();
-    assert!((late - exact).abs() < 1e-6);
-    assert!((late - exact).abs() < (early - exact).abs());
+    let (energy, iterations) = vqe::minimize_exact().unwrap();
+    assert!((energy - exact).abs() < 1e-6);
+    assert!(iterations < 100, "{iterations}");
+    let run = vqe::minimize_shots(4000).unwrap();
+    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
+    assert!(run.exact < -1.3, "{}", run.exact);
 }
