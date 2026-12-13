@@ -1,8 +1,9 @@
 # Variational and time-evolution algorithms (M13): design record
 
 **Status:** approved by the owner (#179, PR #180) with the proposed answer to each
-open point (recorded at the end). Implemented so far: the Aer fixture (#181) and the
-gradients (#183), and Trotter, controlled circuits and phase estimation (#185).
+open point (recorded at the end). Implemented so far: the Aer fixture (#181), the
+gradients (#183), Trotter, controlled circuits and phase estimation (#185), and the
+Python API with the VQE example (#187).
 
 **Goal.** Q-Core gains gradients of an expectation value with respect to circuit
 parameters, Trotter circuits for `e^{-iHt}` from an `Observable`, quantum phase
