@@ -74,6 +74,13 @@ simulated with AerSimulator(method="statevector"), and written to:
   (gate segments on AerSimulator(method="density_matrix"), measurements and readout flips
   split between them; while paths below 1e-15 dropped and their total recorded), Pauli
   expectations. The generator checks every case against Aer's own run of the dynamic circuit.
+- fixtures/aer/m13_variational.json — variational and time-evolution references (M13):
+  parametric circuits in Q-Core's basis with exact Pauli expectations and parameter-shift
+  gradients from AerSimulator(method="statevector") (checked against central finite
+  differences), LieTrotter and SuzukiTrotter(order=2) state vectors (checked against the
+  explicit product formula and distinguished from the exact exponential), and
+  phase_estimation exact evaluation-register probabilities and 4096-shot counts (checked
+  within 5σ).
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -112,6 +119,7 @@ OUT_ESTIMATOR = FIXTURES / "estimator.json"
 OUT_DELAY = FIXTURES / "delay_noise.json"
 OUT_M11 = FIXTURES / "m11_feed_forward.json"
 OUT_M12 = FIXTURES / "m12_control_flow.json"
+OUT_M13 = FIXTURES / "m13_variational.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -241,6 +249,7 @@ def main():
     write_estimator()
     write_m11()
     write_m12()
+    write_m13()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -2635,6 +2644,421 @@ def write_m12():
                                        "for final registers that fix the state)")
     OUT_M12.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} control-flow cases to {OUT_M12}")
+
+
+# ---------------------------------------------------------------- M13: variational, Trotter and QPE
+
+M13_QPE_SHOTS = 4096
+M13_QPE_SEED = 1234
+
+
+def _aer_expectation(qc, op):
+    """Exact ⟨O⟩ of a bound circuit via Aer's save_expectation_value instruction."""
+    sim = AerSimulator(method="statevector")
+    run = qc.copy()
+    run.save_expectation_value(op, list(range(run.num_qubits)), label="expval")
+    result = sim.run(transpile(run, sim, optimization_level=0)).result()
+    return float(result.data()["expval"])
+
+
+def _m13_gradient_cases():
+    """Parametric circuits in Q-Core's basis with shared parameters, non-unit coefficients,
+    Phase/CP angles, multi-qubit entanglement and multi-term observables."""
+    cases = []
+
+    a, b = Parameter("a"), Parameter("b")
+    qc1 = QuantumCircuit(1)
+    qc1.ry(a, 0)
+    qc1.rx(b, 0)
+    cases.append((
+        "single_qubit_ry_rx",
+        qc1,
+        {"a": 0.73, "b": -0.41},
+        [("Z", 1.0), ("X", -0.5), ("Y", 0.3)],
+    ))
+
+    a, b = Parameter("a"), Parameter("b")
+    qc2 = QuantumCircuit(2)
+    qc2.ry(2 * a, 0)
+    qc2.cx(0, 1)
+    qc2.rz(-0.5 * a, 1)
+    qc2.rx(b, 0)
+    qc2.ry(1.5 * b, 1)
+    qc2.cx(1, 0)
+    qc2.rz(0.7, 0)
+    cases.append((
+        "shared_and_scaled_n2",
+        qc2,
+        {"a": 0.42, "b": -0.65},
+        [("ZZ", 0.8), ("XI", -0.6), ("IY", 0.4), ("II", 0.25)],
+    ))
+
+    theta, phi = Parameter("theta"), Parameter("phi")
+    qc3 = QuantumCircuit(2)
+    qc3.h(0)
+    qc3.ry(0.7, 1)
+    qc3.p(theta, 0)
+    qc3.cp(phi, 0, 1)
+    qc3.p(-0.5 * phi, 1)
+    qc3.cp(2 * theta, 1, 0)
+    qc3.ry(0.9, 0)
+    qc3.rx(-0.4, 1)
+    cases.append((
+        "phase_and_cp_n2",
+        qc3,
+        {"theta": 0.55, "phi": -0.83},
+        [("XX", 1.0), ("YZ", -0.7), ("ZI", 0.5)],
+    ))
+
+    a, b, c = Parameter("a"), Parameter("b"), Parameter("c")
+    qc4 = QuantumCircuit(3)
+    qc4.ry(a, 0)
+    qc4.ry(-1.5 * b, 1)
+    qc4.h(2)
+    qc4.cx(0, 1)
+    qc4.cp(c, 1, 2)
+    qc4.rz(2 * a, 2)
+    qc4.cz(0, 2)
+    qc4.p(0.5 * c, 0)
+    qc4.rx(-0.75 * b, 1)
+    qc4.cx(2, 0)
+    qc4.ry(0.6, 2)
+    cases.append((
+        "entangled_n3_multi_term",
+        qc4,
+        {"a": 0.31, "b": 0.87, "c": -0.49},
+        [("XYZ", 0.9), ("ZZI", -0.5), ("IXZ", 0.65), ("YII", -0.35), ("III", 0.4)],
+    ))
+
+    t0, t1, t2, t3 = Parameter("t0"), Parameter("t1"), Parameter("t2"), Parameter("t3")
+    qc5 = QuantumCircuit(4)
+    qc5.ry(t0, 0)
+    qc5.ry(t1, 1)
+    qc5.ry(t2, 2)
+    qc5.ry(t3, 3)
+    qc5.cx(0, 1)
+    qc5.cx(1, 2)
+    qc5.cx(2, 3)
+    qc5.rz(-0.5 * t0, 1)
+    qc5.cp(1.5 * t1, 0, 2)
+    qc5.p(2 * t2, 3)
+    qc5.rx(-t3, 0)
+    qc5.cx(3, 0)
+    qc5.ry(0.5 * t3, 2)
+    qc5.rz(t1, 3)
+    qc5.ry(0.4, 1)
+    cases.append((
+        "entangled_n4_vqe_like",
+        qc5,
+        {"t0": 0.61, "t1": -0.37, "t2": 0.92, "t3": -0.54},
+        [("ZZZZ", 0.7), ("XXII", -0.45), ("IIYY", 0.55), ("ZIXI", -0.3), ("IIII", 0.15)],
+    ))
+
+    return cases
+
+
+def _m13_trotter_cases():
+    """(name, prep_circuit, terms, time, time_is_param, steps, order)."""
+    prep2 = QuantumCircuit(2)
+    prep2.ry(0.7, 0)
+    prep2.rz(0.4, 0)
+    prep2.h(1)
+    prep2.cx(0, 1)
+    prep2.ry(-0.5, 1)
+
+    prep3 = QuantumCircuit(3)
+    prep3.ry(0.6, 0)
+    prep3.h(1)
+    prep3.ry(-0.8, 2)
+    prep3.cx(0, 1)
+    prep3.rz(0.5, 1)
+    prep3.cx(1, 2)
+
+    h2 = [("XX", 0.5), ("ZI", 0.3), ("IY", -0.2), ("II", 0.7)]
+    h3_no_id = [("XXI", 0.45), ("IYY", -0.35), ("ZIZ", 0.6), ("IXZ", -0.25), ("YII", 0.5)]
+    h3_with_id = [("XXI", 0.45), ("IYY", -0.35), ("ZIZ", 0.6), ("IXZ", -0.25), ("III", 0.4)]
+
+    return [
+        ("n2_lie_r1", prep2, h2, 0.8, False, 1, 1),
+        ("n2_lie_r3", prep2, h2, 0.8, False, 3, 1),
+        ("n2_suzuki2_r1", prep2, h2, 0.8, False, 1, 2),
+        ("n2_suzuki2_r3_param_time", prep2, h2, 0.8, True, 3, 2),
+        ("n3_lie_r1", prep3, h3_no_id, 0.65, False, 1, 1),
+        ("n3_suzuki2_r3_param_time", prep3, h3_with_id, 0.65, True, 3, 2),
+    ]
+
+
+def _trotter_product_state(psi0, terms, time, steps, order):
+    """Apply the explicit Lie or second-order Suzuki product formula (terms in operator
+    order, global phase included) to state vector `psi0`."""
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+    from scipy.linalg import expm
+
+    mats = [(c, Pauli(label).to_matrix()) for label, c in terms]
+    dt = time / steps
+    psi = np.array(psi0, dtype=complex, copy=True)
+    if order == 1:
+        step_ops = [expm(-1j * c * m * dt) for c, m in mats]
+    elif order == 2:
+        half = [expm(-1j * c * m * (dt / 2.0)) for c, m in mats[:-1]]
+        last = expm(-1j * mats[-1][0] * mats[-1][1] * dt)
+        step_ops = half + [last] + list(reversed(half))
+    else:
+        raise ValueError(f"unsupported Trotter order {order}")
+    for _ in range(steps):
+        for u in step_ops:
+            psi = u @ psi
+    return psi
+
+
+def _m13_qpe_cases():
+    """(name, num_evaluation, unitary_circuit, prep_circuit)."""
+    from qiskit.circuit.library import PauliEvolutionGate
+    from qiskit.synthesis import LieTrotter
+
+    u_exact = QuantumCircuit(1)
+    u_exact.p(2.0 * math.pi * 0.375, 0)
+    prep_one = QuantumCircuit(1)
+    prep_one.x(0)
+
+    u_inexact = QuantumCircuit(1)
+    u_inexact.p(2.0 * math.pi * 0.3, 0)
+
+    prep_super = QuantumCircuit(1)
+    prep_super.ry(1.2, 0)
+
+    u_two = QuantumCircuit(2)
+    u_two.rz(0.7, 0)
+    u_two.cx(0, 1)
+    u_two.p(1.3, 1)
+    u_two.cx(0, 1)
+    u_two.rz(-0.4, 1)
+    prep_two = QuantumCircuit(2)
+    prep_two.ry(0.8, 0)
+    prep_two.h(1)
+
+    h_qpe = SparsePauliOp.from_list([("XX", 0.5), ("ZI", 0.3), ("IY", -0.2)])
+    evo = QuantumCircuit(2)
+    evo.append(PauliEvolutionGate(h_qpe, 0.4, synthesis=LieTrotter(reps=1)), [0, 1])
+    u_trotter = transpile(evo, basis_gates=QCORE_BASIS, optimization_level=0, seed_transpiler=1)
+    prep_trotter = QuantumCircuit(2)
+    prep_trotter.ry(0.6, 0)
+    prep_trotter.rx(0.9, 1)
+
+    return [
+        ("phase_exact_0375_m3", 3, u_exact, prep_one),
+        ("phase_inexact_03_m4", 4, u_inexact, prep_one),
+        ("phase_superposition_0375_m3", 3, u_exact, prep_super),
+        ("two_qubit_rz_cx_p_m3", 3, u_two, prep_two),
+        ("trotter_step_m3", 3, u_trotter, prep_trotter),
+    ]
+
+
+def write_m13():
+    import numpy as np
+    from qiskit.circuit import ParameterExpression
+    from qiskit.circuit.library import PauliEvolutionGate, phase_estimation
+    from qiskit.quantum_info import Pauli
+    from qiskit.synthesis import LieTrotter, SuzukiTrotter
+    from scipy.linalg import expm
+
+    # 1) Gradients
+    gradients = []
+    for name, qc, val_map, terms in _m13_gradient_cases():
+        _assert_in_basis(qc)
+        qasm = qasm3.dumps(qc)
+        param_names = re.findall(
+            r"^input\s+float\[64\]\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", qasm, flags=re.MULTILINE
+        )
+        assert len(param_names) == qc.num_parameters and set(param_names) == {
+            p.name for p in qc.parameters
+        }, (name, param_names)
+        values = [float(val_map[pname]) for pname in param_names]
+        param_by_name = {p.name: p for p in qc.parameters}
+        binding = {param_by_name[pname]: v for pname, v in zip(param_names, values)}
+        bound = qc.assign_parameters(binding)
+        op = SparsePauliOp.from_list(terms)
+        value = _aer_expectation(bound, op)
+        sv_val = float(Statevector(bound).expectation_value(op).real)
+        assert abs(value - sv_val) < 1e-12, f"{name}: Aer {value} vs Statevector {sv_val}"
+
+        grad_by_name = {pname: 0.0 for pname in param_names}
+        for k, inst in enumerate(qc.data):
+            if not inst.operation.params:
+                continue
+            assert len(inst.operation.params) == 1, f"{name}: multi-angle op {inst.operation.name}"
+            expr = inst.operation.params[0]
+            if not isinstance(expr, ParameterExpression) or not expr.parameters:
+                continue
+            bound_angle = float(bound.data[k].operation.params[0])
+            qc_plus = bound.copy()
+            op_plus = qc_plus.data[k].operation.copy()
+            op_plus.params = [bound_angle + math.pi / 2.0]
+            qc_plus.data[k] = qc_plus.data[k].replace(operation=op_plus)
+            qc_minus = bound.copy()
+            op_minus = qc_minus.data[k].operation.copy()
+            op_minus.params = [bound_angle - math.pi / 2.0]
+            qc_minus.data[k] = qc_minus.data[k].replace(operation=op_minus)
+            shift = (_aer_expectation(qc_plus, op) - _aer_expectation(qc_minus, op)) / 2.0
+            for param in expr.parameters:
+                d = expr.gradient(param)
+                assert not (isinstance(d, ParameterExpression) and d.parameters), (name, expr, param)
+                grad_by_name[param.name] += float(d) * shift
+        gradient = [grad_by_name[pname] for pname in param_names]
+
+        # Guard: central finite difference (step 1e-5) within 1e-6.
+        eps = 1e-5
+        for i, pname in enumerate(param_names):
+            p = param_by_name[pname]
+            b_plus = dict(binding)
+            b_plus[p] = values[i] + eps
+            b_minus = dict(binding)
+            b_minus[p] = values[i] - eps
+            fd = (_aer_expectation(qc.assign_parameters(b_plus), op)
+                  - _aer_expectation(qc.assign_parameters(b_minus), op)) / (2.0 * eps)
+            assert abs(fd - gradient[i]) < 1e-6, (
+                f"{name}[{pname}]: parameter-shift {gradient[i]} vs finite-diff {fd}"
+            )
+
+        gradients.append({
+            "name": name,
+            "num_qubits": qc.num_qubits,
+            "qasm": qasm,
+            "param_names": param_names,
+            "values": values,
+            "terms": [[label, float(coeff)] for label, coeff in terms],
+            "value": value,
+            "gradient": gradient,
+        })
+
+    # 2) Trotter
+    trotter = []
+    max_diff_from_exact = 0.0
+    for name, prep, terms, time, time_is_param, steps, order in _m13_trotter_cases():
+        _assert_in_basis(prep)
+        n = prep.num_qubits
+        H = SparsePauliOp.from_list(terms)
+        synth = LieTrotter(reps=steps) if order == 1 else SuzukiTrotter(order=2, reps=steps)
+        t_param = Parameter("t") if time_is_param else None
+        evo = PauliEvolutionGate(H, time=t_param if time_is_param else time, synthesis=synth)
+        qc = prep.copy()
+        qc.append(evo, list(range(n)))
+        if time_is_param:
+            qc = qc.assign_parameters({t_param: time})
+        sv = np.asarray(statevector(qc))
+
+        # Guard (a): Aer state matches the explicit product formula (global phase included).
+        psi0 = np.asarray(statevector(prep))
+        psi_prod = _trotter_product_state(psi0, terms, time, steps, order)
+        diff_prod = float(np.max(np.abs(sv - psi_prod)))
+        assert diff_prod < 1e-12, f"{name}: Aer state vs product formula diff {diff_prod}"
+
+        # Guard (b): track separation from the exact exponential expm(-i H t).
+        h_mat = sum(c * Pauli(label).to_matrix() for label, c in terms)
+        psi_exact = expm(-1j * h_mat * time) @ psi0
+        max_diff_from_exact = max(max_diff_from_exact, float(np.max(np.abs(sv - psi_exact))))
+
+        identity_coeff = float(sum(c for label, c in terms if set(label) == {"I"}))
+        trotter.append({
+            "name": name,
+            "num_qubits": n,
+            "terms": [[label, float(coeff)] for label, coeff in terms],
+            "time": float(time),
+            "time_is_param": bool(time_is_param),
+            "steps": steps,
+            "order": order,
+            "identity_coeff": identity_coeff,
+            "prep_qasm": qasm3.dumps(prep),
+            "amplitudes": [[float(a.real), float(a.imag)] for a in sv],
+        })
+    assert max_diff_from_exact > 1e-6, (
+        f"Trotter cases did not separate from exact expm(-iHt): max diff {max_diff_from_exact}"
+    )
+
+    # 3) QPE
+    qpe = []
+    sim = AerSimulator(method="statevector")
+    for name, m, u_qc, prep_qc in _m13_qpe_cases():
+        _assert_in_basis(u_qc)
+        _assert_in_basis(prep_qc)
+        assert abs(float(u_qc.global_phase)) < 1e-12, (
+            f"{name}: unitary has non-zero global_phase {u_qc.global_phase}"
+        )
+        n_t = u_qc.num_qubits
+        full = QuantumCircuit(m + n_t)
+        full.compose(prep_qc, qubits=list(range(m, m + n_t)), inplace=True)
+        full.compose(phase_estimation(m, u_qc), qubits=list(range(m + n_t)), inplace=True)
+
+        sv = np.asarray(statevector(full))
+        probs_arr = np.abs(sv) ** 2
+        eval_mask = (1 << m) - 1
+        marginal = {}
+        for idx, p in enumerate(probs_arr):
+            key = format(idx & eval_mask, f"0{m}b")
+            marginal[key] = marginal.get(key, 0.0) + float(p)
+        probabilities = {k: p for k, p in sorted(marginal.items()) if p > 1e-15}
+        assert abs(sum(probabilities.values()) - 1.0) < 1e-12, (
+            f"{name}: probabilities sum to {sum(probabilities.values())}"
+        )
+
+        measured = QuantumCircuit(m + n_t, m)
+        measured.compose(full, qubits=list(range(m + n_t)), inplace=True)
+        measured.measure(list(range(m)), list(range(m)))
+        raw_counts = sim.run(
+            transpile(measured, sim, optimization_level=0),
+            shots=M13_QPE_SHOTS,
+            seed_simulator=M13_QPE_SEED,
+        ).result().get_counts()
+        counts = {k: int(v) for k, v in sorted(raw_counts.items())}
+
+        for k in set(counts) | set(probabilities):
+            p = probabilities.get(k, 0.0)
+            sigma = math.sqrt(p * (1.0 - p) / M13_QPE_SHOTS)
+            assert abs(counts.get(k, 0) / M13_QPE_SHOTS - p) <= 5.0 * sigma + 1e-9, (
+                f"{name}: {k} count {counts.get(k, 0)}/{M13_QPE_SHOTS} vs p={p}"
+            )
+        if name == "phase_exact_0375_m3":
+            assert len(probabilities) == 1 and probabilities.get("110", 0.0) >= 1.0 - 1e-12, (
+                f"{name}: expected single outcome '110' (6, MSB=q0), got {probabilities}"
+            )
+
+        qpe.append({
+            "name": name,
+            "num_evaluation": m,
+            "num_target": n_t,
+            "unitary_qasm": qasm3.dumps(u_qc),
+            "prep_qasm": qasm3.dumps(prep_qc),
+            "probabilities": probabilities,
+            "counts": counts,
+            "shots": M13_QPE_SHOTS,
+            "seed": M13_QPE_SEED,
+        })
+
+    generator = dict(
+        GENERATOR,
+        method=(
+            "AerSimulator(method='statevector') with transpile optimization_level=0: "
+            "gradients via exact parameter-shift with save_expectation_value (checked against "
+            "central finite differences at 1e-5 within 1e-6 and Statevector within 1e-12); "
+            "Trotter via PauliEvolutionGate with LieTrotter / SuzukiTrotter(order=2) (checked "
+            "against the explicit product formula within 1e-12, global phase included, and "
+            "separated from exact expm(-iHt)); QPE via qiskit.circuit.library.phase_estimation "
+            f"with exact evaluation-register marginals and {M13_QPE_SHOTS}-shot counts "
+            f"(seed_simulator={M13_QPE_SEED}, checked within 5σ)"
+        ),
+    )
+    payload = {
+        "generator": generator,
+        "gradients": gradients,
+        "trotter": trotter,
+        "qpe": qpe,
+    }
+    OUT_M13.write_text(json.dumps(payload, indent=1) + "\n")
+    print(
+        f"wrote {len(gradients)} gradient, {len(trotter)} Trotter and "
+        f"{len(qpe)} QPE cases to {OUT_M13}"
+    )
 
 
 if __name__ == "__main__":

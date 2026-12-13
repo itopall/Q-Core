@@ -1,0 +1,654 @@
+{
+ "generator": {
+  "script": "tools/gen_aer_fixtures.py",
+  "qiskit": "2.6.2",
+  "qiskit_aer": "0.17.2",
+  "method": "AerSimulator(method='statevector') with transpile optimization_level=0: gradients via exact parameter-shift with save_expectation_value (checked against central finite differences at 1e-5 within 1e-6 and Statevector within 1e-12); Trotter via PauliEvolutionGate with LieTrotter / SuzukiTrotter(order=2) (checked against the explicit product formula within 1e-12, global phase included, and separated from exact expm(-iHt)); QPE via qiskit.circuit.library.phase_estimation with exact evaluation-register marginals and 4096-shot counts (seed_simulator=1234, checked within 5\u03c3)"
+ },
+ "gradients": [
+  {
+   "name": "single_qubit_ry_rx",
+   "num_qubits": 1,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] a;\ninput float[64] b;\nqubit[1] q;\nry(a) q[0];\nrx(b) q[0];\n",
+   "param_names": [
+    "a",
+    "b"
+   ],
+   "values": [
+    0.73,
+    -0.41
+   ],
+   "terms": [
+    [
+     "Z",
+     1.0
+    ],
+    [
+     "X",
+     -0.5
+    ],
+    [
+     "Y",
+     0.3
+    ]
+   ],
+   "value": 0.4390901838435155,
+   "gradient": [
+    -1.0639333666570479,
+    0.09200897944376316
+   ]
+  },
+  {
+   "name": "shared_and_scaled_n2",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] a;\ninput float[64] b;\nqubit[2] q;\nry(2*a) q[0];\ncx q[0], q[1];\nrz((-0.5)*a) q[1];\nrx(b) q[0];\nry(1.5*b) q[1];\ncx q[1], q[0];\nrz(0.7) q[0];\n",
+   "param_names": [
+    "a",
+    "b"
+   ],
+   "values": [
+    0.42,
+    -0.65
+   ],
+   "terms": [
+    [
+     "ZZ",
+     0.8
+    ],
+    [
+     "XI",
+     -0.6
+    ],
+    [
+     "IY",
+     0.4
+    ],
+    [
+     "II",
+     0.25
+    ]
+   ],
+   "value": 0.5024787203223828,
+   "gradient": [
+    -1.49144492181577,
+    -0.11813658432671287
+   ]
+  },
+  {
+   "name": "phase_and_cp_n2",
+   "num_qubits": 2,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] phi;\ninput float[64] theta;\nqubit[2] q;\nh q[0];\nry(0.7) q[1];\np(theta) q[0];\ncp(phi) q[0], q[1];\np((-0.5)*phi) q[1];\ncp(2*theta) q[1], q[0];\nry(0.9) q[0];\nrx(-0.4) q[1];\n",
+   "param_names": [
+    "phi",
+    "theta"
+   ],
+   "values": [
+    -0.83,
+    0.55
+   ],
+   "terms": [
+    [
+     "XX",
+     1.0
+    ],
+    [
+     "YZ",
+     -0.7
+    ],
+    [
+     "ZI",
+     0.5
+    ]
+   ],
+   "value": 0.8919796423389235,
+   "gradient": [
+    0.10071379599921892,
+    -0.2158000650909745
+   ]
+  },
+  {
+   "name": "entangled_n3_multi_term",
+   "num_qubits": 3,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] a;\ninput float[64] b;\ninput float[64] c;\nqubit[3] q;\nry(a) q[0];\nry((-1.5)*b) q[1];\nh q[2];\ncx q[0], q[1];\ncp(c) q[1], q[2];\nrz(2*a) q[2];\ncz q[0], q[2];\np(0.5*c) q[0];\nrx((-0.75)*b) q[1];\ncx q[2], q[0];\nry(0.6) q[2];\n",
+   "param_names": [
+    "a",
+    "b",
+    "c"
+   ],
+   "values": [
+    0.31,
+    0.87,
+    -0.49
+   ],
+   "terms": [
+    [
+     "XYZ",
+     0.9
+    ],
+    [
+     "ZZI",
+     -0.5
+    ],
+    [
+     "IXZ",
+     0.65
+    ],
+    [
+     "YII",
+     -0.35
+    ],
+    [
+     "III",
+     0.4
+    ]
+   ],
+   "value": 0.5444464251715748,
+   "gradient": [
+    0.09634463911031887,
+    -0.5902527379912437,
+    -0.06431303761337877
+   ]
+  },
+  {
+   "name": "entangled_n4_vqe_like",
+   "num_qubits": 4,
+   "qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\ninput float[64] t0;\ninput float[64] t1;\ninput float[64] t2;\ninput float[64] t3;\nqubit[4] q;\nry(t0) q[0];\nry(t1) q[1];\nry(t2) q[2];\nry(t3) q[3];\ncx q[0], q[1];\ncx q[1], q[2];\ncx q[2], q[3];\nrz((-0.5)*t0) q[1];\ncp(1.5*t1) q[0], q[2];\np(2*t2) q[3];\nrx(-t3) q[0];\ncx q[3], q[0];\nry(0.5*t3) q[2];\nrz(t1) q[3];\nry(0.4) q[1];\n",
+   "param_names": [
+    "t0",
+    "t1",
+    "t2",
+    "t3"
+   ],
+   "values": [
+    0.61,
+    -0.37,
+    0.92,
+    -0.54
+   ],
+   "terms": [
+    [
+     "ZZZZ",
+     0.7
+    ],
+    [
+     "XXII",
+     -0.45
+    ],
+    [
+     "IIYY",
+     0.55
+    ],
+    [
+     "ZIXI",
+     -0.3
+    ],
+    [
+     "IIII",
+     0.15
+    ]
+   ],
+   "value": 0.27441618398260853,
+   "gradient": [
+    -0.21713564538852145,
+    -0.08055892112394016,
+    -0.4661664651154146,
+    0.3671035362984265
+   ]
+  }
+ ],
+ "trotter": [
+  {
+   "name": "n2_lie_r1",
+   "num_qubits": 2,
+   "terms": [
+    [
+     "XX",
+     0.5
+    ],
+    [
+     "ZI",
+     0.3
+    ],
+    [
+     "IY",
+     -0.2
+    ],
+    [
+     "II",
+     0.7
+    ]
+   ],
+   "time": 0.8,
+   "time_is_param": false,
+   "steps": 1,
+   "order": 1,
+   "identity_coeff": 0.7,
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nry(0.7) q[0];\nrz(0.4) q[0];\nh q[1];\ncx q[0], q[1];\nry(-0.5) q[1];\n",
+   "amplitudes": [
+    [
+     0.3696506539928721,
+     -0.7141875886746203
+    ],
+    [
+     0.008360712805764552,
+     -0.14224653020765107
+    ],
+    [
+     0.3651883347385403,
+     -0.3756669309292401
+    ],
+    [
+     -0.05524261908559236,
+     -0.23547950128344106
+    ]
+   ]
+  },
+  {
+   "name": "n2_lie_r3",
+   "num_qubits": 2,
+   "terms": [
+    [
+     "XX",
+     0.5
+    ],
+    [
+     "ZI",
+     0.3
+    ],
+    [
+     "IY",
+     -0.2
+    ],
+    [
+     "II",
+     0.7
+    ]
+   ],
+   "time": 0.8,
+   "time_is_param": false,
+   "steps": 3,
+   "order": 1,
+   "identity_coeff": 0.7,
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nry(0.7) q[0];\nrz(0.4) q[0];\nh q[1];\ncx q[0], q[1];\nry(-0.5) q[1];\n",
+   "amplitudes": [
+    [
+     0.38992908159377626,
+     -0.7149740094162136
+    ],
+    [
+     0.017610983152748914,
+     -0.16945850182935876
+    ],
+    [
+     0.36889329731165243,
+     -0.3392942880461441
+    ],
+    [
+     -0.1006706898871417,
+     -0.21541513436229393
+    ]
+   ]
+  },
+  {
+   "name": "n2_suzuki2_r1",
+   "num_qubits": 2,
+   "terms": [
+    [
+     "XX",
+     0.5
+    ],
+    [
+     "ZI",
+     0.3
+    ],
+    [
+     "IY",
+     -0.2
+    ],
+    [
+     "II",
+     0.7
+    ]
+   ],
+   "time": 0.8,
+   "time_is_param": false,
+   "steps": 1,
+   "order": 2,
+   "identity_coeff": 0.7,
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nry(0.7) q[0];\nrz(0.4) q[0];\nh q[1];\ncx q[0], q[1];\nry(-0.5) q[1];\n",
+   "amplitudes": [
+    [
+     0.39757065662857166,
+     -0.7110022764466093
+    ],
+    [
+     0.02731328909738375,
+     -0.18059860162815095
+    ],
+    [
+     0.3816240191180029,
+     -0.3252000940968385
+    ],
+    [
+     -0.1181205371607455,
+     -0.19418293111597418
+    ]
+   ]
+  },
+  {
+   "name": "n2_suzuki2_r3_param_time",
+   "num_qubits": 2,
+   "terms": [
+    [
+     "XX",
+     0.5
+    ],
+    [
+     "ZI",
+     0.3
+    ],
+    [
+     "IY",
+     -0.2
+    ],
+    [
+     "II",
+     0.7
+    ]
+   ],
+   "time": 0.8,
+   "time_is_param": true,
+   "steps": 3,
+   "order": 2,
+   "identity_coeff": 0.7,
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nry(0.7) q[0];\nrz(0.4) q[0];\nh q[1];\ncx q[0], q[1];\nry(-0.5) q[1];\n",
+   "amplitudes": [
+    [
+     0.40078514834524825,
+     -0.7112043719752517
+    ],
+    [
+     0.025957023318011807,
+     -0.1826177660521438
+    ],
+    [
+     0.3725563917820351,
+     -0.3237448171299882
+    ],
+    [
+     -0.12093394531283533,
+     -0.20323041063445807
+    ]
+   ]
+  },
+  {
+   "name": "n3_lie_r1",
+   "num_qubits": 3,
+   "terms": [
+    [
+     "XXI",
+     0.45
+    ],
+    [
+     "IYY",
+     -0.35
+    ],
+    [
+     "ZIZ",
+     0.6
+    ],
+    [
+     "IXZ",
+     -0.25
+    ],
+    [
+     "YII",
+     0.5
+    ]
+   ],
+   "time": 0.65,
+   "time_is_param": false,
+   "steps": 1,
+   "order": 1,
+   "identity_coeff": 0.0,
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nry(0.6) q[0];\nh q[1];\nry(-0.8) q[2];\ncx q[0], q[1];\nrz(0.5) q[1];\ncx q[1], q[2];\n",
+   "amplitudes": [
+    [
+     0.4941042844514632,
+     -0.5195211140188234
+    ],
+    [
+     0.18810760342068733,
+     -0.0956321741268771
+    ],
+    [
+     -0.2280090413734731,
+     0.1516483410807586
+    ],
+    [
+     -0.15391280232682847,
+     -0.19544984011348362
+    ],
+    [
+     -0.14568745598256355,
+     -0.10218517324318376
+    ],
+    [
+     0.052314353035126465,
+     0.11842521678012202
+    ],
+    [
+     0.4332207487769725,
+     0.16351024922969437
+    ],
+    [
+     0.182819397060129,
+     -0.09103259461083196
+    ]
+   ]
+  },
+  {
+   "name": "n3_suzuki2_r3_param_time",
+   "num_qubits": 3,
+   "terms": [
+    [
+     "XXI",
+     0.45
+    ],
+    [
+     "IYY",
+     -0.35
+    ],
+    [
+     "ZIZ",
+     0.6
+    ],
+    [
+     "IXZ",
+     -0.25
+    ],
+    [
+     "III",
+     0.4
+    ]
+   ],
+   "time": 0.65,
+   "time_is_param": true,
+   "steps": 3,
+   "order": 2,
+   "identity_coeff": 0.4,
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nry(0.6) q[0];\nh q[1];\nry(-0.8) q[2];\ncx q[0], q[1];\nrz(0.5) q[1];\ncx q[1], q[2];\n",
+   "amplitudes": [
+    [
+     0.3148961143011847,
+     -0.6369581033796856
+    ],
+    [
+     0.15529796132915494,
+     -0.10628372645355659
+    ],
+    [
+     -0.0670716386475518,
+     0.2542734158476269
+    ],
+    [
+     -0.1438803871221983,
+     -0.1543302556102123
+    ],
+    [
+     -0.25140606990825853,
+     0.1271748930282257
+    ],
+    [
+     -0.05543026371951697,
+     0.18758956824553247
+    ],
+    [
+     0.4293957845109975,
+     0.020491238395844664
+    ],
+    [
+     0.19935435979449512,
+     -0.06208493450416124
+    ]
+   ]
+  }
+ ],
+ "qpe": [
+  {
+   "name": "phase_exact_0375_m3",
+   "num_evaluation": 3,
+   "num_target": 1,
+   "unitary_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[1] q;\np(3*pi/4) q[0];\n",
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[1] q;\nx q[0];\n",
+   "probabilities": {
+    "110": 0.9999999999999998
+   },
+   "counts": {
+    "110": 4096
+   },
+   "shots": 4096,
+   "seed": 1234
+  },
+  {
+   "name": "phase_inexact_03_m4",
+   "num_evaluation": 4,
+   "num_target": 1,
+   "unitary_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[1] q;\np(3*pi/5) q[0];\n",
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[1] q;\nx q[0];\n",
+   "probabilities": {
+    "0000": 0.0020619689257829026,
+    "0001": 0.003906250000000007,
+    "0010": 0.05514834992131134,
+    "0011": 0.00138343115290595,
+    "0100": 0.004943416487140513,
+    "0101": 0.0018563755170383606,
+    "0110": 0.024764348009120064,
+    "0111": 0.001427362799227445,
+    "1000": 0.002928955571271897,
+    "1001": 0.002502786036498886,
+    "1010": 0.8755901975927113,
+    "1011": 0.0013516595404963342,
+    "1100": 0.01126552408736942,
+    "1101": 0.0015332556344768275,
+    "1110": 0.007699721404675539,
+    "1111": 0.0016363973199734019
+   },
+   "counts": {
+    "0000": 9,
+    "0001": 12,
+    "0010": 240,
+    "0011": 5,
+    "0100": 25,
+    "0101": 11,
+    "0110": 115,
+    "0111": 7,
+    "1000": 11,
+    "1001": 13,
+    "1010": 3554,
+    "1011": 7,
+    "1100": 49,
+    "1101": 2,
+    "1110": 32,
+    "1111": 4
+   },
+   "shots": 4096,
+   "seed": 1234
+  },
+  {
+   "name": "phase_superposition_0375_m3",
+   "num_evaluation": 3,
+   "num_target": 1,
+   "unitary_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[1] q;\np(3*pi/4) q[0];\n",
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[1] q;\nry(1.2) q[0];\n",
+   "probabilities": {
+    "000": 0.6811788772383367,
+    "110": 0.31882112276166324
+   },
+   "counts": {
+    "000": 2801,
+    "110": 1295
+   },
+   "shots": 4096,
+   "seed": 1234
+  },
+  {
+   "name": "two_qubit_rz_cx_p_m3",
+   "num_evaluation": 3,
+   "num_target": 2,
+   "unitary_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nrz(0.7) q[0];\ncx q[0], q[1];\np(1.3) q[1];\ncx q[0], q[1];\nrz(-0.4) q[1];\n",
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nry(0.8) q[0];\nh q[1];\n",
+   "probabilities": {
+    "000": 0.44612248060465,
+    "001": 0.0052991312354379065,
+    "010": 0.054813856971261336,
+    "011": 0.0067586287787847745,
+    "100": 0.4393756845879014,
+    "101": 0.004491574993516822,
+    "110": 0.018331444968450118,
+    "111": 0.024807197859996927
+   },
+   "counts": {
+    "000": 1813,
+    "001": 21,
+    "010": 227,
+    "011": 40,
+    "100": 1806,
+    "101": 23,
+    "110": 75,
+    "111": 91
+   },
+   "shots": 4096,
+   "seed": 1234
+  },
+  {
+   "name": "trotter_step_m3",
+   "num_evaluation": 3,
+   "num_target": 2,
+   "unitary_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nh q[0];\nh q[1];\ncx q[0], q[1];\nrz(0.4) q[1];\ncx q[0], q[1];\nh q[0];\nry(-0.16000000000000003) q[0];\nh q[1];\nrz(0.24) q[1];\n",
+   "prep_qasm": "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[2] q;\nry(0.6) q[0];\nrx(0.9) q[1];\n",
+   "probabilities": {
+    "000": 0.7229561674696587,
+    "001": 0.010689693430222236,
+    "010": 0.02021699089837117,
+    "011": 0.024702351456809466,
+    "100": 0.07437375535166832,
+    "101": 0.013152194066650571,
+    "110": 0.012107148273517913,
+    "111": 0.12180169905309746
+   },
+   "counts": {
+    "000": 2988,
+    "001": 36,
+    "010": 84,
+    "011": 91,
+    "100": 291,
+    "101": 53,
+    "110": 50,
+    "111": 503
+   },
+   "shots": 4096,
+   "seed": 1234
+  }
+ ]
+}
