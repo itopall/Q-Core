@@ -31,10 +31,11 @@ A probe (outside the repository, not committed):
 | Overflow and division | Qiskit's constructors only type the node; no document or code in `qiskit` fixes overflow, wrap-around, `DIV` rounding or division by zero for `Uint`. |
 | The `for` loop variable | `for_loop(range(3)) as i` gives a `Parameter`; `expr.lift(i)` fails (`failed to infer a type`). The loop variable cannot appear in an expression in Qiskit 2.6.2. |
 | `qasm3.dumps` | `bool b;`, `uint[4] u;` then `u = 0;` (declaration and initial store as two lines); stores `u = uint[4](c) ^ 3;`, `b = b && u < 2;`, `w = w << 1;`, `w = w * uint[8](u);`, `c[1] = b;`, `c = c & 5;`; conditions `if (b \|\| u == 3)`, `while (n < 3)`; operators written as in the spec. `switch` on a variable writes `int switch_dummy;`, `switch_dummy = v;`, then `switch (switch_dummy)`. A variable declared by `add_input` writes `input uint[4] x_0;`. |
-| Aer: runs | Conditions built from clbits and registers with `EQUAL`, `NOT_EQUAL`, `LESS`, `GREATER_EQUAL` (and their siblings), `BIT_AND`, `BIT_OR`, `BIT_XOR`, `BIT_NOT`, `LOGIC_AND`, `LOGIC_OR`, `LOGIC_NOT`; a `store` of a literal into a register. |
+| Aer: runs | Conditions built from clbits and registers with `EQUAL`, `NOT_EQUAL`, `LESS`, `GREATER_EQUAL` (and their siblings), `BIT_AND`, `BIT_OR`, `BIT_XOR`, `BIT_NOT`, `LOGIC_AND`, `LOGIC_OR`, `LOGIC_NOT`; a top-level `store` into a register or a clbit, from a literal or from a bit-operator expression (`bit_xor(d, 3)`). |
+| Aer: runs wrongly | A `store` inside an `if` block is applied whatever the condition (probed with a false condition: the register still took the stored value), so the fixture cases that Aer runs keep every store at the top level. |
 | Aer: does not run | `ADD`, `SUB`, `MUL`, `DIV`, `SHIFT_LEFT`, `SHIFT_RIGHT` (`AerError: unknown op`); `Index` (`unsupported expression`); a standalone `Bool` variable (`AttributeError: ... has no attribute 'width'`); a standalone `Uint` variable (the process aborts with `invalid cbit index`). |
 
-So Aer can check only the part of M15 that stays on clbits and registers. Everything
+So Aer can check only the part of M15 that stays on clbits and registers, with stores outside blocks. Everything
 with a variable, arithmetic or a shift needs another reference (D5).
 
 ## D1. IR
