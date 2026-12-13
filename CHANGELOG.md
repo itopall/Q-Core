@@ -7,6 +7,68 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M13, variational and time-evolution algorithms, designed in
+[docs/variational.md](docs/variational.md)
+([#179](https://github.com/itopall/Q-Core/issues/179),
+[#180](https://github.com/itopall/Q-Core/pull/180)): exact adjoint and shot-based
+parameter-shift gradients of expectation values, first- and second-order Trotter
+circuits for `e^{-iHt}`, controlled circuits and quantum phase estimation, a small VQE
+example and the Python API for them, checked against Qiskit Aer.
+
+**Reproducibility.** No existing kernel, sampler or RNG use changed, so counts per seed
+of every existing circuit equal 0.9.0's on every backend. `SimError` and `AlgoError` are
+not `#[non_exhaustive]`: Rust code that matches them exhaustively needs arms for
+`SimError::InvalidParameters` and `AlgoError::{ZeroSteps, RegisterMismatch,
+NotControllable}`.
+
+### Added
+
+- **Adjoint and parameter-shift gradients.** In `qcore-sim`,
+  `StateVector::adjoint_gradient(circuit, observable, values, options) -> Result<Gradient, SimError>`
+  (`crates/qcore-sim/src/statevector/gradient.rs`) computes exact gradients via
+  Jones–Gacon adjoint differentiation, one op at a time, bitwise independent of thread
+  count and SIMD, returning `Gradient { value, gradient }` (re-exported from
+  `qcore_sim`) and adding `SimError::InvalidParameters(IrError)`. In `qcore-rt`
+  (`crates/qcore-rt/src/gradient.rs`),
+  `gradient(circuit, observable, values) -> Result<Gradient, SimError>` wraps adjoint
+  differentiation, and
+  `parameter_shift(backend, circuit, observable, values, shots, seed, options) -> Result<ShiftGradient, EstimateError>`
+  returns `ShiftGradient { gradient, std_errors }`, drawing seeds from one `SeededRng`
+  in occurrence order and applying noise through the backend
+  ([#183](https://github.com/itopall/Q-Core/issues/183),
+  [#184](https://github.com/itopall/Q-Core/pull/184)).
+- **Trotter evolution, controlled circuits and phase estimation.** In `qcore-algo`:
+  `trotter(observable, time, steps, order)` and
+  `append_trotter(c, qubits, observable, time, steps, order, control)` with
+  `TrotterOrder::{First, Second}` (identity terms are dropped by `trotter` and applied
+  as `Phase(−c_I·t)` on the control by `append_trotter`); `controlled(circuit)` and
+  `append_controlled(c, unitary, control, targets)`;
+  `phase_estimation(num_evaluation, unitary)`,
+  `phase_estimation_powers(num_evaluation, powers)` and
+  `phase_from_bits(bits, num_evaluation)`, using Qiskit's layout (evaluation qubit 0 is
+  the most significant bit, so count keys equal Qiskit's). New `AlgoError` variants:
+  `ZeroSteps`, `RegisterMismatch { expected, got }` and `NotControllable { index }`.
+  Also corrected `docs/variational.md` D5: the swap-free inverse QFT is applied to the
+  evaluation qubits in reverse order
+  ([#185](https://github.com/itopall/Q-Core/issues/185),
+  [#186](https://github.com/itopall/Q-Core/pull/186)).
+- **Python API, VQE examples and user guide.** `qcore.gradient`,
+  `qcore.parameter_shift`, `qcore.trotter`, `qcore.controlled`,
+  `qcore.phase_estimation`, `qcore.phase_estimation_powers` and
+  `qcore.phase_from_bits`; VQE examples `crates/qcore-rt/examples/vqe.rs` and
+  `bindings/python/examples/vqe.py`; and new Gradients
+  ([docs/guide/expectation.md](docs/guide/expectation.md)) and VQE
+  ([docs/guide/rust.md](docs/guide/rust.md)) sections in the user guide
+  ([#187](https://github.com/itopall/Q-Core/issues/187),
+  [#188](https://github.com/itopall/Q-Core/pull/188)).
+- **Aer fixtures for M13** (`fixtures/aer/m13_variational.json`, Qiskit 2.6.2, Aer
+  0.17.2): gradients from exact parameter-shift on Aer's statevector (adjoint within
+  1e-10, parameter-shift within 5σ), Trotter states of `PauliEvolutionGate` with
+  `LieTrotter` / `SuzukiTrotter(order=2)` within 1e-10, and QPE probabilities within
+  1e-10 and counts within 5σ
+  ([#181](https://github.com/itopall/Q-Core/issues/181),
+  [#182](https://github.com/itopall/Q-Core/pull/182)).
+
 ## [0.9.0] — 2026-12-12
 
 Milestone M12, classical control flow, designed in
