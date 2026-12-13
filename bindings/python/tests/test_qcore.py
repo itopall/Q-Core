@@ -1078,6 +1078,8 @@ def stub_signature(node):
               for a, d in zip(args, defaults)]
     if params and params[0][0] in ("self", "cls"):
         params = params[1:]
+    if node.args.kwarg:
+        params.append((node.args.kwarg.arg, inspect.Parameter.empty))
     return params
 
 
@@ -1561,7 +1563,11 @@ class StubTests(unittest.TestCase):
             self.assertEqual({k for k in defs if not k.startswith("__")}, runtime, node.name)
             dunders = {k for k in defs if k.startswith("__")}
             self.assertLessEqual(dunders, set(vars(cls)) | {"__new__"}, node.name)
-            self.assertEqual(stub_signature(defs["__new__"]), runtime_signature(cls), node.name)
+            if "__new__" in defs:
+                self.assertEqual(stub_signature(defs["__new__"]), runtime_signature(cls), node.name)
+            else:  # a result type the module returns and nobody builds
+                with self.assertRaises(TypeError, msg=node.name):
+                    cls()
             for name, fn in defs.items():
                 is_property = any(isinstance(d, ast.Name) and d.id == "property" for d in fn.decorator_list)
                 self.assertEqual(is_property, isinstance(vars(cls).get(name), property)

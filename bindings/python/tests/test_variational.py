@@ -221,5 +221,149 @@ class ControlledAndQpeTests(unittest.TestCase):
         self.assertEqual(qcore.phase_from_bits(int("110", 2), 3), 0.375)
 
 
+def quadratic(c):
+    """f(x) = 1/2 sum c_i x_i^2 with its gradient."""
+    return lambda x: (0.5 * sum(ci * v * v for ci, v in zip(c, x)), [ci * v for ci, v in zip(c, x)])
+
+
+def rosenbrock(x):
+    a, b = x
+    return (
+        (1 - a) ** 2 + 100 * (b - a * a) ** 2,
+        [-2 * (1 - a) - 400 * a * (b - a * a), 200 * (b - a * a)],
+    )
+
+
+def vqe_problem():
+    ansatz = qcore.Circuit(2)
+    ansatz.ry(qcore.Param(0), 0)
+    ansatz.ry(qcore.Param(1), 1)
+    ansatz.cx(0, 1)
+    ansatz.ry(qcore.Param(2), 0)
+    ansatz.ry(qcore.Param(3), 1)
+    return ansatz, [("ZZ", 1.0), ("XI", 0.5), ("IX", 0.5)]
+
+
+class MinimizeTests(unittest.TestCase):
+    """`qcore.minimize` mirrors the Rust tests of `qcore_rt::optimize`."""
+
+    def test_gradient_descent_two_steps_by_hand(self):
+        r = qcore.minimize(quadratic([1.0, 4.0]), [1.0, 2.0], method="gradient_descent",
+                           learning_rate=0.1, max_iterations=2, gradient_tolerance=0.0)
+        np.testing.assert_allclose(r.x, [0.81, 0.72], atol=1e-15)
+        self.assertEqual((r.iterations, r.evaluations), (2, 3))
+        self.assertEqual(r.reason, "max_iterations")
+        self.assertFalse(r.converged)
+        self.assertEqual(len(r.history), 3)
+        self.assertEqual(r.history[0][:2], (0, 0.5 * (1.0 + 16.0)))
+
+    def test_momentum_three_steps_by_hand(self):
+        r = qcore.minimize(quadratic([1.0, 4.0]), [1.0, 2.0], method="gradient_descent",
+                           learning_rate=0.1, momentum=0.5, max_iterations=3,
+                           gradient_tolerance=0.0)
+        np.testing.assert_allclose(r.x, [0.614, -0.248], atol=1e-15)
+
+    def test_every_gradient_method_reaches_a_quadratic_minimum(self):
+        c = [1.0, 2.0, 3.0]
+        for method, options in [
+            ("gradient_descent", {"learning_rate": 0.2, "max_iterations": 2000}),
+            ("adam", {"learning_rate": 0.05, "max_iterations": 20000, "gradient_tolerance": 1e-9}),
+            ("lbfgs", {}),
+        ]:
+            with self.subTest(method=method):
+                r = qcore.minimize(quadratic(c), [1.0, 1.0, 1.0], method=method, **options)
+                np.testing.assert_allclose(r.x, [0.0] * 3, atol=1e-6)
+
+    def test_lbfgs_solves_rosenbrock(self):
+        r = qcore.minimize(rosenbrock, [-1.2, 1.0], method="lbfgs")
+        self.assertTrue(r.converged)
+        self.assertEqual(r.reason, "gradient_tolerance")
+        np.testing.assert_allclose(r.x, [1.0, 1.0], atol=1e-6)
+
+    def test_result_types(self):
+        r = qcore.minimize(quadratic([1.0]), [1.0])
+        self.assertIsInstance(r.x, np.ndarray)
+        self.assertEqual(r.x.dtype, np.float64)
+        self.assertEqual(r.history[0][0], 0)
+        self.assertIsNotNone(r.history[0][2])
+        self.assertIn("OptimizeResult(", repr(r))
+        with self.assertRaises(AttributeError):
+            r.value = 0.0
+
+    def test_spsa_is_seeded_and_needs_no_gradient(self):
+        def noisy(rng):
+            return lambda x: sum(v * v for v in x) + 0.01 * (rng.random() - 0.5)
+
+        runs = []
+        for seed in (3, 3, 4):
+            rng = np.random.default_rng(7)
+            runs.append(qcore.minimize(noisy(rng), [1.0, -1.0, 1.0], method="spsa",
+                                       a=0.5, max_iterations=500, seed=seed))
+        self.assertEqual(list(runs[0].x), list(runs[1].x))
+        self.assertNotEqual(list(runs[0].x), list(runs[2].x))
+        self.assertLess(runs[0].value, 0.05)
+        self.assertEqual(runs[0].evaluations, 2 * 500 + 1)
+        self.assertFalse(runs[0].converged)
+        self.assertTrue(all(h[2] is None for h in runs[0].history))
+
+    def test_jac_defaults(self):
+        # A value-only function works with SPSA without `jac`, and needs jac=False elsewhere.
+        r = qcore.minimize(lambda x: x[0] ** 2, [1.0], method="spsa", max_iterations=5)
+        self.assertEqual(r.iterations, 5)
+        with self.assertRaises(ValueError):
+            qcore.minimize(lambda x: x[0] ** 2, [1.0], method="adam")
+        with self.assertRaises(ValueError):
+            qcore.minimize(quadratic([1.0]), [1.0], method="spsa", max_iterations=2)
+
+    def test_vqe_with_lbfgs_on_exact_gradients(self):
+        ansatz, hamiltonian = vqe_problem()
+        r = qcore.minimize(lambda x: qcore.gradient(ansatz, hamiltonian, x),
+                           [0.5, -0.5, 0.5, -0.5], method="lbfgs")
+        self.assertAlmostEqual(r.value, -math.sqrt(2), delta=1e-6)
+
+    def test_vqe_with_spsa_on_shots(self):
+        ansatz, hamiltonian = vqe_problem()
+        calls = [0]
+        last = {}
+
+        def energy(x):
+            calls[0] += 1
+            e = qcore.estimate(ansatz.bind(x), hamiltonian, shots=4000, seed=1000 + calls[0])
+            last["std_error"] = e["std_error"]
+            return e["value"]
+
+        r = qcore.minimize(energy, [0.5, -0.5, 0.5, -0.5], method="spsa", a=0.6,
+                           max_iterations=300, seed=5)
+        exact, _ = qcore.gradient(ansatz, hamiltonian, list(r.x))
+        self.assertLessEqual(abs(r.value - exact), 5 * last["std_error"])
+        self.assertLess(exact, -1.3)
+
+    def test_errors(self):
+        with self.assertRaisesRegex(ValueError, "unknown method"):
+            qcore.minimize(quadratic([1.0]), [1.0], method="bfgs")
+        with self.assertRaisesRegex(ValueError, "unknown option `lr`"):
+            qcore.minimize(quadratic([1.0]), [1.0], method="adam", lr=0.1)
+        with self.assertRaisesRegex(ValueError, "must be a number"):
+            qcore.minimize(quadratic([1.0]), [1.0], method="adam", learning_rate="fast")
+        with self.assertRaisesRegex(ValueError, "learning_rate"):
+            qcore.minimize(quadratic([1.0]), [1.0], method="adam", learning_rate=0.0)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            qcore.minimize(quadratic([1.0]), [])
+        with self.assertRaisesRegex(ValueError, "gradient has 1 entries for 2 parameters"):
+            qcore.minimize(lambda x: (0.0, [0.0]), [1.0, 2.0])
+        with self.assertRaisesRegex(ValueError, "not finite"):
+            qcore.minimize(lambda x: (float("nan"), [0.0]), [1.0])
+
+    def test_exceptions_in_fun_propagate_unchanged(self):
+        class Boom(Exception):
+            pass
+
+        def fun(x):
+            raise Boom("from fun")
+
+        with self.assertRaises(Boom):
+            qcore.minimize(fun, [1.0])
+
+
 if __name__ == "__main__":
     unittest.main()
