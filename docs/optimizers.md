@@ -1,7 +1,7 @@
 # Optimizers for variational algorithms (M14): design record
 
-**Status:** proposed (#195), waiting for the owner's decisions on the open points at
-the end. Nothing is implemented yet.
+**Status:** approved by the owner (#195, PR #196) with the proposed answer to each
+open point (recorded at the end). Nothing is implemented yet.
 
 **Goal.** Q-Core gains a small optimizer library on top of the M13 gradients: gradient
 descent with momentum, Adam, L-BFGS and SPSA, behind one interface over a cost
@@ -194,9 +194,10 @@ fixture is needed, so there is no fixture PR:
 3. Python (`qcore.minimize`), the VQE example on the library, and the guide page.
 4. The close-out, then v0.11.0.
 
-## Open points for the owner
+## Owner decisions (2026-12-13)
 
-Each has a proposed answer; the first alternative not taken is named.
+The owner took the proposed answer to each point; the first alternative not taken is
+named.
 
 1. **Module location.** `qcore_rt::optimize`. (Not taken: `qcore-algo`, which would
    gain a `qcore-sim` dependency; or a new `qcore-opt` crate with a manifest, a
