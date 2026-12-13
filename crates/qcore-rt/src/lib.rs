@@ -1,13 +1,15 @@
-//! Runtime: batch execution with seeded shots, shot-based expectation estimates, and
-//! interactive [`Session`]s.
+//! Runtime: batch execution with seeded shots, shot-based expectation estimates,
+//! gradients of expectation values, and interactive [`Session`]s.
 
 mod estimate;
+mod gradient;
 mod session;
 
 pub use estimate::{
     estimate, estimate_on, estimate_with_noise, estimate_with_options, Allocation, Estimate,
     EstimateError, EstimateOptions, Grouping,
 };
+pub use gradient::{gradient, parameter_shift, Gradient, ShiftGradient};
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};
