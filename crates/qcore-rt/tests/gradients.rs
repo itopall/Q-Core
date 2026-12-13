@@ -456,3 +456,45 @@ fn parameter_shift_accepts_noisy_backend() {
         );
     }
 }
+
+#[test]
+fn gradient_with_respect_to_trotter_time_matches_finite_difference() {
+    let h =
+        Observable::from_labels(&[("XX", 0.5), ("ZI", 0.3), ("IY", -0.2), ("II", 0.7)]).unwrap();
+    let obs = Observable::from_labels(&[("ZZ", 0.8), ("XI", -0.6), ("IY", 0.4)]).unwrap();
+
+    let mut c = Circuit::new(2, 0);
+    c.ry(0.7, 0)
+        .unwrap()
+        .rz(0.4, 0)
+        .unwrap()
+        .h(1)
+        .unwrap()
+        .cx(0, 1)
+        .unwrap()
+        .ry(-0.5, 1)
+        .unwrap();
+
+    let evol =
+        qcore_algo::trotter(&h, Angle::param(0), 3, qcore_algo::TrotterOrder::Second).unwrap();
+    for op in evol.ops() {
+        c.push(op.clone()).unwrap();
+    }
+
+    let t = [0.6];
+    let g = gradient(&c, &obs, &t).unwrap();
+    let fd = finite_difference(&c, &obs, &t);
+
+    assert_eq!(g.gradient.len(), 1);
+    assert!(
+        g.gradient[0].abs() > 1e-3,
+        "expected non-trivial Trotter time gradient, got {}",
+        g.gradient[0]
+    );
+    assert!(
+        (g.gradient[0] - fd[0]).abs() < FD_TOL,
+        "Trotter time gradient {} vs fd {}",
+        g.gradient[0],
+        fd[0]
+    );
+}

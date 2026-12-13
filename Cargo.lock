@@ -280,6 +280,7 @@ version = "0.9.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
+ "qcore-qasm",
  "qcore-sim",
  "serde_json",
 ]

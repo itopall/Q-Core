@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner (#179, PR #180) with the proposed answer to each
 open point (recorded at the end). Implemented so far: the Aer fixture (#181) and the
-gradients (#183).
+gradients (#183), and Trotter, controlled circuits and phase estimation (#185).
 
 **Goal.** Q-Core gains gradients of an expectation value with respect to circuit
 parameters, Trotter circuits for `e^{-iHt}` from an `Observable`, quantum phase
@@ -119,8 +119,10 @@ Determinism:
 
 ## D5. Phase estimation and controlled circuits
 
-- `controlled(circuit, …)` in `qcore-algo` returns the circuit with one extra
-  control qubit. Every op becomes its exactly controlled form:
+- `controlled(circuit)` in `qcore-algo` returns the circuit with one extra
+  control qubit: qubit 0, as in Qiskit's `QuantumCircuit.control()`, with circuit
+  qubit `q` moved to `q + 1`. `append_controlled(c, unitary, control, targets)` places
+  it in a larger circuit. Every op becomes its exactly controlled form:
   - `X` → `Cx`; `Y` → `sdg`, `Cx`, `s` on the target; `Z` → `Cz`;
   - `S`, `Sdg`, `T`, `Tdg`, `Phase(λ)` → `Mcp([c, t], ±π/2, ±π/4, λ)`;
   - `Rz(θ)` → `Rz(θ/2)`, `Cx`, `Rz(−θ/2)`, `Cx`;
@@ -136,10 +138,13 @@ Determinism:
   Parametric angles stay parametric (`Angle::scaled`).
 - `phase_estimation(num_evaluation, unitary)` builds Qiskit's layout: evaluation
   qubits `0..m`, the target register after them, Hadamards, then controlled-`U^{2^j}`
-  on evaluation qubit `j` (the controlled circuit repeated `2^j` times). The
-  inverse QFT follows as Qiskit writes it: `append_inverse_qft` without its swaps,
-  which equals Qiskit's inverse QFT plus its reversal. The circuit has `m` clbits
-  that measure the evaluation qubits.
+  on evaluation qubit `j` (the controlled circuit repeated `2^j` times). Qiskit's
+  inverse QFT plus its reversal of the evaluation qubits equals the gates of
+  `append_inverse_qft` without its swaps, applied to the evaluation qubits in reverse
+  order (`append_inverse_qft` without swaps on the original order is `QFT†·R`, not
+  `R·QFT†`, for the reversal `R`). The circuit has `m` clbits for measuring the
+  evaluation qubits (clbit `j` for qubit `j`); like the other `qcore-algo` circuits, it
+  holds no measurement.
 - With Qiskit's layout (owner decision 2), counts have the same keys as Qiskit's: the
   estimate is `k / 2^m`, where `k` reads the evaluation bits with qubit 0 as the most
   significant. `phase_from_bits(bits, m)` decodes it.

@@ -31,6 +31,19 @@ pub enum AlgoError {
     NonFiniteWeight,
     /// QAOA needs at least one layer.
     ZeroReps,
+    /// A Trotter circuit needs at least one step.
+    ZeroSteps,
+    /// A register or list has the wrong length: the qubits given for an observable, or
+    /// the circuits given for the powers of a phase estimation.
+    RegisterMismatch {
+        expected: usize,
+        got: usize,
+    },
+    /// Op `index` of a circuit to control has no controlled form: a measurement, a reset
+    /// or control flow.
+    NotControllable {
+        index: usize,
+    },
     Ir(IrError),
 }
 
@@ -56,6 +69,14 @@ impl fmt::Display for AlgoError {
             }
             AlgoError::NonFiniteWeight => write!(f, "edge weight must be finite"),
             AlgoError::ZeroReps => write!(f, "QAOA needs at least one layer"),
+            AlgoError::ZeroSteps => write!(f, "a Trotter circuit needs at least one step"),
+            AlgoError::RegisterMismatch { expected, got } => {
+                write!(f, "expected {expected} entries, got {got}")
+            }
+            AlgoError::NotControllable { index } => write!(
+                f,
+                "op {index} is a measurement, a reset or control flow and has no controlled form"
+            ),
             AlgoError::Ir(e) => write!(f, "{e}"),
         }
     }
