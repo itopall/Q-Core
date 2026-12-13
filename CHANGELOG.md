@@ -7,12 +7,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-13
+
 Milestone M14, optimizers for variational algorithms, designed in
 [docs/optimizers.md](docs/optimizers.md)
 ([#195](https://github.com/itopall/Q-Core/issues/195),
 [#196](https://github.com/itopall/Q-Core/pull/196)): gradient descent with momentum,
 Adam, L-BFGS and SPSA behind one `Optimizer` interface, the Python `qcore.minimize`,
-and the VQE examples moved onto them.
+and the VQE examples moved onto them. Like 0.10.0, it ships as prebuilt wheels and
+the sdist attached to the GitHub release; nothing is published to crates.io or PyPI.
 
 **Reproducibility.** No existing kernel, sampler or RNG use changed, so counts per seed
 of every existing circuit equal 0.10.0's on every backend. Every optimizer is
@@ -40,6 +43,16 @@ seed. No existing enum gained a variant; `OptimizeError` is a new type.
   1e-6) and SPSA on 4000-shot estimates (within 5σ), and the guide has an Optimizers
   section ([#199](https://github.com/itopall/Q-Core/issues/199),
   [#200](https://github.com/itopall/Q-Core/pull/200)).
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). New with M14: the
+optimizers have no bounds or constraints and no global search (COBYLA, Nelder–Mead,
+CMA-ES); L-BFGS uses an Armijo backtracking line search, not strong Wolfe, and stops
+with `MaxIterations` when no step is accepted; SPSA has no tolerance stop and no gain
+calibration or resampling; shot counts are the cost function's business, with no
+adaptive schedule; and `OptimizeResult.history` is always kept. The limitations listed
+for 0.10.0 still apply, except that an optimizer library now exists.
 
 ## [0.10.0] — 2026-12-13
 
@@ -904,7 +917,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/itopall/Q-Core/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/itopall/Q-Core/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/itopall/Q-Core/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/itopall/Q-Core/releases/tag/v0.8.0

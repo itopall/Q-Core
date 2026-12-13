@@ -15,14 +15,14 @@ Python from the [releases page](https://github.com/itopall/Q-Core/releases), or 
 the GitHub CLI:
 
 ```bash
-gh release download v0.10.0 --repo itopall/Q-Core --pattern 'qcore_sim-0.10.0-cp312-*' --pattern SHA256SUMS
+gh release download v0.11.0 --repo itopall/Q-Core --pattern 'qcore_sim-0.11.0-cp312-*' --pattern SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-pip install qcore_sim-0.10.0-cp312-cp312-manylinux_2_28_x86_64.whl
+pip install qcore_sim-0.11.0-cp312-cp312-manylinux_2_28_x86_64.whl
 ```
 
 Replace `cp312` with your Python's tag, which
 `python -c "import sys; print('cp%d%d' % sys.version_info[:2])"` prints. On other platforms, install the source distribution
-`qcore_sim-0.10.0.tar.gz` the same way; pip then builds it, which needs a Rust
+`qcore_sim-0.11.0.tar.gz` the same way; pip then builds it, which needs a Rust
 toolchain.
 
 Check the install:
@@ -53,10 +53,10 @@ The crates are not on crates.io; depend on them by path or git:
 
 ```toml
 [dependencies]
-qcore-ir = { git = "https://github.com/itopall/Q-Core", tag = "v0.10.0" }
-qcore-sim = { git = "https://github.com/itopall/Q-Core", tag = "v0.10.0" }
-qcore-rt = { git = "https://github.com/itopall/Q-Core", tag = "v0.10.0" }
-qcore-qasm = { git = "https://github.com/itopall/Q-Core", tag = "v0.10.0" }  # OpenQASM 3
+qcore-ir = { git = "https://github.com/itopall/Q-Core", tag = "v0.11.0" }
+qcore-sim = { git = "https://github.com/itopall/Q-Core", tag = "v0.11.0" }
+qcore-rt = { git = "https://github.com/itopall/Q-Core", tag = "v0.11.0" }
+qcore-qasm = { git = "https://github.com/itopall/Q-Core", tag = "v0.11.0" }  # OpenQASM 3
 ```
 
 See [Rust](rust.md) for what each crate holds.

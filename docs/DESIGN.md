@@ -508,7 +508,7 @@ additions after v0.1.0 as v0.2.0 (#88); M9 and the additions after v0.2.0 as
 v0.3.0 (#95); the additions after v0.3.0 as v0.4.0 (#103); the additions after
 v0.4.0 as v0.5.0 (#111); the additions after v0.5.0 as v0.6.0 (#123); M10 and the
 additions after v0.6.0 as v0.7.0 (#143); M11 as v0.8.0 (#157); M12 as v0.9.0 (#175);
-M13 as v0.10.0 (#191).
+M13 as v0.10.0 (#191); M14 as v0.11.0 (#203).
 `CHANGELOG.md` lists them.
 
 M8 design (#74, `docs/benchmarks/density-matrix-model.md`), implemented in #78:
