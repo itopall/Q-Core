@@ -862,6 +862,10 @@ impl branch::Walker for Walker<'_> {
     }
 }
 
+mod gradient;
+
+pub use gradient::Gradient;
+
 #[cfg(test)]
 mod dm_layout_bench;
 

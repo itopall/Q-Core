@@ -23,7 +23,7 @@ pub use noise::{
 };
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
-pub use statevector::{SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
+pub use statevector::{Gradient, SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
 
 use qcore_ir::{Circuit, Op, Qubit};
 use std::fmt;
@@ -99,6 +99,9 @@ pub enum SimError {
     InvalidDelayTime,
     /// Observable terms given as labels do not form a valid observable.
     InvalidObservable(qcore_ir::IrError),
+    /// Parameter values for a gradient do not fit the circuit: a count other than
+    /// `num_params` (`IrError::ParamCountMismatch`) or a value that is not finite.
+    InvalidParameters(qcore_ir::IrError),
     /// [`DensityMatrix::outcome_average`] would walk more than `max` outcome paths.
     TooManyBranches {
         max: usize,
@@ -172,6 +175,7 @@ impl fmt::Display for SimError {
                 write!(f, "a delay's duration in seconds is not finite")
             }
             SimError::InvalidObservable(e) => write!(f, "invalid observable: {e}"),
+            SimError::InvalidParameters(e) => write!(f, "invalid parameter values: {e}"),
             SimError::TooManyBranches { max } => write!(
                 f,
                 "the circuit has more than {max} outcome paths to average over"

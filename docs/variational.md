@@ -1,7 +1,8 @@
 # Variational and time-evolution algorithms (M13): design record
 
 **Status:** approved by the owner (#179, PR #180) with the proposed answer to each
-open point (recorded at the end); implementation not started.
+open point (recorded at the end). Implemented so far: the Aer fixture (#181) and the
+gradients (#183).
 
 **Goal.** Q-Core gains gradients of an expectation value with respect to circuit
 parameters, Trotter circuits for `e^{-iHt}` from an `Observable`, quantum phase
@@ -51,18 +52,19 @@ A probe (outside the repository, not committed) on a 2-qubit
 The algorithm is Jones and Gacon (2020, arXiv:2009.02823). For `|ψ⟩ = U_N…U_1|0⟩`:
 
 1. Run the circuit forward to get `ψ`; set `λ = O ψ`. Then `value = Re⟨ψ|λ⟩`.
-2. For `k = N … 1`: set `ψ ← U_k† ψ`. If `U_k` is parametric, add
-   `coeff · 2 Re⟨λ| (−i G_k) U_k ψ⟩` to `grad[index]`. Then set `λ ← U_k† λ`.
+2. For `k = N … 1` (now `ψ = ψ_k = U_k…U_1|0⟩`): if `U_k` is parametric, add
+   `coeff · 2 Re⟨λ| (−i G_k) ψ⟩` to `grad[index]`. Then set `ψ ← U_k† ψ` and
+   `λ ← U_k† λ`.
 
 Implementation notes:
 
 - `U_k†` is the same op with the angle negated, or the op's own inverse (`S ↔ Sdg`,
   `T ↔ Tdg`; the others are self-inverse).
-- `−i G_k U_k ψ` uses a third vector: a copy of `ψ`, `U_k` applied to it, then the
-  generator (a Pauli kernel or a projector mask).
+- `−i G_k ψ` uses a third vector: a copy of `ψ`, then the generator (a 2×2 kernel or a
+  projector mask). `G_k` commutes with `U_k`, so this equals `−i G_k U_k ψ_{k−1}`.
 - `O ψ` is a new state-vector kernel, `Σ c_k P_k ψ`.
-- Memory is three state vectors. Time is about one forward pass plus three gate
-  applications per op.
+- Memory is three state vectors. Time is about one forward pass plus two gate
+  applications and one generator per op.
 
 Determinism:
 

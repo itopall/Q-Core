@@ -470,3 +470,53 @@ fn remapping_restores_the_qubit_order_before_measurements_and_resets() {
         }
     }
 }
+
+#[test]
+fn adjoint_gradients_do_not_depend_on_threads_or_simd() {
+    // Every parametric op kind, shared parameters and coefficients other than 1.
+    let n = 14;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.h(q).unwrap();
+        c.ry(Angle::param(q % 5), q).unwrap();
+    }
+    for q in 0..n - 1 {
+        c.cx(q, q + 1).unwrap();
+        c.rz(
+            Angle::Param {
+                index: (q + 1) % 5,
+                coeff: -0.5,
+            },
+            q + 1,
+        )
+        .unwrap();
+        c.rx(Angle::param(q % 3), q).unwrap();
+        c.p(Angle::param(4), q).unwrap();
+    }
+    c.mcp(Angle::param(2), &[0, 5, 13]).unwrap();
+    c.cp(Angle::param(1), 3, 9).unwrap();
+    let values = [0.31, -1.2, 0.77, 2.05, -0.4];
+    let observable = qcore_ir::Observable::from_labels(&[
+        ("ZIIIIIIIIIIIIZ", 0.7),
+        ("IIIIXXIIIIIIII", -0.3),
+        ("IIYIIIIIIZIIII", 0.25),
+        ("IIIIIIIIIIIIII", 1.5),
+    ])
+    .unwrap();
+    let grad = |options: SimOptions| {
+        StateVector::adjoint_gradient(&c, &observable, &values, options).unwrap()
+    };
+    let in_pool = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| grad(FORCED_PARALLEL))
+    };
+    let reference = grad(SimOptions::PLAIN);
+    assert!(reference.gradient.iter().all(|g| g.abs() > 1e-6));
+    // Bitwise equality, not a tolerance.
+    assert_eq!(in_pool(1), reference);
+    assert_eq!(in_pool(4), reference);
+    assert_eq!(grad(SEQUENTIAL_FULL_FUSION), reference);
+}
