@@ -230,13 +230,15 @@ Where this record left room, or where reading the code corrected it:
   already taken; with fusion, a gate still waiting in the fuser is dropped. An MPS
   session does the same, unless `fail_on_truncation` is set, when `Session` restores
   its snapshot of the state and the generator. In every case the shared register and
-  variables are unchanged. One finding is a defect from before M16, left as a
-  follow-up: with cache blocking or remapping in use (a state vector wider than
-  `block_qubits`, a density matrix wider than half of it), kernels waiting in the
-  state's blocked run are not discarded on the error and are applied by the next
-  run, so what a failed call leaves depends on the block size. `Session`'s
-  documentation said "on error nothing is applied or queued", which was already
-  untrue for these errors in v0.12.0; it now says this.
+  variables are unchanged. One finding was a defect from before M16, fixed after
+  this slice in #231: with cache blocking or remapping in use (a state vector wider
+  than `block_qubits`, a density matrix wider than half of it), kernels waiting in the
+  state's blocked run were neither applied nor discarded on the error, so the next run
+  applied them late (a state vector's reads and `measure` skipped them meanwhile) and
+  what a failed call left depended on the block size. The run now applies them before
+  it returns the error, so the state holds every op already run, bitwise as without
+  blocking or remapping. `Session`'s documentation said "on error nothing is applied
+  or queued", which was already untrue for these errors in v0.12.0; it now says this.
 
 ## Out of scope
 

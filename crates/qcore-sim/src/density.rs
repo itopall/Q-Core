@@ -777,7 +777,25 @@ impl<'c> Cursor<'c> {
         }
     }
 
+    /// Runs ops on `dm` up to the next measurement, or to the end (flushing all pending
+    /// work). As on the state vector, an error found part-way first applies the passes
+    /// waiting in ρ's blocked run, so `dm` holds every pass emitted before the error,
+    /// bitwise as without blocking or remapping; work still pending in the fuser, and
+    /// the waiting one-qubit superoperators, are dropped.
     fn advance(
+        &mut self,
+        dm: &mut DensityMatrix,
+        register: &mut [bool],
+    ) -> Result<Point, SimError> {
+        let point = self.advance_ops(dm, register);
+        if point.is_err() {
+            dm.rho.flush_run();
+        }
+        point
+    }
+
+    /// [`Self::advance`] without the flush on error.
+    fn advance_ops(
         &mut self,
         dm: &mut DensityMatrix,
         register: &mut [bool],

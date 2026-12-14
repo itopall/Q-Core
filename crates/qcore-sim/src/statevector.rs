@@ -788,7 +788,26 @@ impl<'c> Cursor<'c> {
     /// Runs ops on `sv` up to the next measurement or reset, whose outcome
     /// probabilities it returns, or to the end (flushing all pending work). Conditions
     /// read `register` when their block is reached.
+    ///
+    /// An error found part-way (a `while` loop past its limit, a division by zero)
+    /// first applies the kernels waiting in `sv`'s blocked run, so `sv` holds every
+    /// kernel emitted before the error, bitwise as without blocking or remapping,
+    /// instead of leaving them for the next run; work still pending in the fuser is
+    /// dropped.
     pub(crate) fn advance(
+        &mut self,
+        sv: &mut StateVector,
+        register: &mut [bool],
+    ) -> Result<Point, SimError> {
+        let point = self.advance_ops(sv, register);
+        if point.is_err() {
+            sv.flush_run();
+        }
+        point
+    }
+
+    /// [`Self::advance`] without the flush on error.
+    fn advance_ops(
         &mut self,
         sv: &mut StateVector,
         register: &mut [bool],

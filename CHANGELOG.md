@@ -24,6 +24,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `ValueOutOfRange`, so exhaustive matches need new arms. Python comes in the next
   change.
 
+### Fixed
+
+- A run that fails part-way (`SimError::LoopLimit`, `SimError::DivisionByZero`) on a
+  `StateVector` or `DensityMatrix` with cache blocking or remapping in use (a register
+  wider than `block_qubits`, by default 16 qubits) now applies the kernels still
+  waiting in its blocked run before it returns the error. Before, they stayed queued
+  and the next run applied them, so the state a failed run left depended on the block
+  size, and a state vector's reads and `measure` skipped them until then.
+  ([#231](https://github.com/itopall/Q-Core/issues/231))
+
 ## [0.12.0] — 2026-12-14
 
 Milestone M15, classical variables and expressions, designed in
