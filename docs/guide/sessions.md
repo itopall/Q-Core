@@ -81,6 +81,91 @@ and `expectation_values` take dense or sparse terms at any width, `probabilities
 the truncation so far), `"density_matrix"` (at most 14
 qubits; exact noise, `statevector()` raises `ValueError`) or `"stabilizer"`.
 
+## Keeping a score: classical state across calls
+
+By default every `apply` gets its own classical register, which starts all `False`,
+and its [variables](circuits.md#classical-variables-and-expressions) start at their `init`. `share` gives the session a
+register and variables that **persist across calls**, so a turn can branch on the
+outcome the previous turn measured, or on a counter the session keeps:
+
+- `share(template)` takes the template circuit's clbits and `vars` (its qubits and ops
+  are ignored); `share(clbits=n)` takes `n` clbits and no variables. Calling it again
+  replaces the shared state.
+- `circuit()` returns an empty circuit of the session's width with the shared clbits
+  and variables; the template's `Var` objects work in it and in its `body()`.
+- A call whose clbits are at most the shared register's (its clbit `i` is shared clbit
+  `i`) and whose variables are the first shared ones starts from their current values
+  and writes them back when it succeeds; it still returns its own clbits. A circuit
+  with no clbits and no variables always fits; any other raises `ValueError` before
+  anything runs. A call that fails part-way (a division by zero, a `while` over the
+  iteration limit) leaves the shared state as it was.
+- Between calls, `register` (a list of bools), `set_register(bits)`, `value(var)` and
+  `set_value(var, v)` read and write it; `measure(q)` and `reset(q)` never touch it.
+- It works on every method, with and without noise. Noiseless, a circuit split across
+  calls gives the same register, variables and state as the whole circuit in one call
+  (within rounding with fusion); under noise its outcomes have the same distribution,
+  but not the same draws per seed: the draws come in a different order
+  (`docs/session-state.md`, D5).
+
+<!-- example: bindings/python/examples/session_score.py -->
+```python
+"""A game loop on shared classical state: each turn's `apply` branches on the coin the
+previous turn measured, and the session keeps the score between turns."""
+
+import qcore
+from qcore import expr
+
+template = qcore.Circuit(1, 1)  # clbit 0: the last coin
+score = template.var("score", "uint[4]")  # starts at 0; kept across calls
+
+s = qcore.Session(1, seed=11)
+s.share(template)  # the session now owns clbit 0 and `score`
+
+turn = s.circuit()  # the session's width, clbits and variables
+hot = turn.body()  # after heads: a coin biased toward heads
+hot.reset(0)
+hot.ry(2.2, 0)
+fair = turn.body()  # after tails: a fair coin
+fair.reset(0)
+fair.h(0)
+turn.if_else(expr.clbit(0), hot, fair)  # reads the previous turn's coin
+turn.measure(0, 0)
+heads = turn.body()
+heads.store(score, score + 1)
+turn.if_else(expr.clbit(0), heads)
+
+for t in range(8):
+    coin = s.apply(turn)[0]  # the same circuit every turn; the session carries the state
+    print(f"turn {t}: {'heads' if coin else 'tails'}, score {s.value(score)}")
+
+# Between calls the program reads and writes the shared state.
+print("register:", s.register)
+s.set_value(score, 0)  # a new game: clear the score
+s.set_register([False])  # and start on a fair coin
+print("after reset:", s.value(score), s.register)
+
+# A circuit whose clbits do not fit the shared register is refused before it runs.
+try:
+    s.apply(qcore.Circuit(1, 2))
+except ValueError as err:
+    print("ValueError:", err)
+```
+
+<!-- output: bindings/python/examples/session_score.py -->
+```text
+turn 0: heads, score 1
+turn 1: heads, score 2
+turn 2: heads, score 3
+turn 3: tails, score 3
+turn 4: heads, score 4
+turn 5: heads, score 5
+turn 6: heads, score 6
+turn 7: tails, score 6
+register: [False]
+after reset: 0 [False]
+ValueError: the circuit's clbits or variables do not match the classical state it was given
+```
+
 ## Thousands of qubits: stabilizer sessions
 
 `method="stabilizer"` keeps a stabilizer tableau, so a session holds up to 10 000

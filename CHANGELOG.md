@@ -21,8 +21,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `run_circuit_with_noise` are those entries with a zero register and the initial
   values, so counts and outcomes per seed of existing circuits and of sessions without
   shared state are unchanged. `SimError` gains `ClassicalStateMismatch` and
-  `ValueOutOfRange`, so exhaustive matches need new arms. Python comes in the next
-  change.
+  `ValueOutOfRange`, so exhaustive matches need new arms.
+- **Shared classical state in Python** ([#233](https://github.com/itopall/Q-Core/issues/233)):
+  `Session.share(template)` (or `share(clbits=n)`) gives a session a register and
+  variables kept across `apply` calls; `Session.circuit()` builds the next call with
+  the shared clbits and variables, and `register`, `set_register`, `value` and
+  `set_value` read and write them between calls (`ValueError` on a mismatch or a
+  value that does not fit). New guide section "Keeping a score" in
+  [Interactive sessions](docs/guide/sessions.md) and the example
+  `bindings/python/examples/session_score.py`.
 
 ### Fixed
 
@@ -33,6 +40,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   and the next run applied them, so the state a failed run left depended on the block
   size, and a state vector's reads and `measure` skipped them until then.
   ([#231](https://github.com/itopall/Q-Core/issues/231))
+
+### Known limitations
+
+- On a state-vector session or run whose noise is sampled during the run (Kraus
+  channels, or gate errors and a loop), a `while` check reached straight from the end
+  of a block nested in the loop's body reads the register before the ops held back
+  since the last Kraus channel run, so it can read a measurement too late, and an
+  error there drops those ops. `Session`'s "Errors in the middle of a run" says so;
+  the fix is a follow-up in [docs/DESIGN.md](docs/DESIGN.md).
+  ([#233](https://github.com/itopall/Q-Core/issues/233))
 
 ## [0.12.0] — 2026-12-14
 

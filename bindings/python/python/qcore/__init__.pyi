@@ -242,8 +242,8 @@ class Circuit:
         variables. With `loop_body=True` it is also a `Circuit.loop_body`."""
     def var(self, name: str, ty: str, init: int = 0) -> Var:
         """Declares a classical variable of type `ty` (`"bool"` or `"uint[n]"`, n from 1 to
-        64) that holds `init` when every run (and every `Session.apply`) starts, and
-        returns it. Names are distinct, and a variable belongs to the whole circuit.
+        64) that holds `init` when every run (and every `Session.apply`, unless the session
+        shares it: `Session.share`) starts, and returns it. Names are distinct, and a variable belongs to the whole circuit.
         Declare it before building the ops that use it; bodies take it from
         `Circuit.body()`."""
     @property
@@ -479,6 +479,11 @@ class Session:
     `probabilities`, `statevector`, `probability`, `expectation`, `expectation_values`
     and `sample` peek without collapsing. The same `seed` and the same calls give the same outcomes.
 
+    Each `apply` gets its own register, which starts all `False`, and its variables
+    start at their `init`, unless `share` gave the session a register and variables kept
+    across calls: then a later call can branch on an earlier call's outcome or on a
+    counter it keeps (`circuit`, `register`, `set_register`, `value`, `set_value`).
+
     With `noise`, the session is one noisy trajectory: every gate it runs gets the
     model's error, and readout errors flip the bits `measure` and `apply` report (not
     the state). Peeks show the trajectory's current state.
@@ -523,7 +528,40 @@ class Session:
 
         With `qubits`, the circuit may be narrower than the session: its qubit `i` acts
         on session qubit `qubits[i]` (distinct, one per circuit qubit), and noise rules
-        name session qubits."""
+        name session qubits.
+
+        After `share`, the circuit starts from the shared register and variables and
+        writes them back when the call succeeds (see `share`); the bits it returns are
+        its own clbits, read after the call."""
+    def share(self, template: Optional[Circuit] = None, *, clbits: Optional[int] = None) -> None:
+        """Gives the session a classical register and variables kept across `apply` calls:
+        the clbits and `Circuit.vars` of `template` (its qubits and ops are ignored), or
+        `clbits` bits and no variables. The register starts all `False` and each variable
+        at its `init`; calling `share` again replaces them.
+
+        From then on, a circuit given to `apply` whose clbits are at most the shared
+        register's (its clbit `i` is shared clbit `i`) and whose variables are the first
+        shared ones (build it with `circuit()`) starts from their current values, and its
+        measurements and stores are written back when the call succeeds; a failed call
+        leaves them as they were. A circuit with no clbits and no variables always fits;
+        any other raises `ValueError` before anything runs. `measure` and `reset` never
+        touch the shared state."""
+    def circuit(self) -> Circuit:
+        """An empty circuit of the session's width with the shared clbits and variables
+        (the template's `Var` objects work in it), to build the next `apply` call;
+        without shared state, an empty circuit without clbits."""
+    @property
+    def register(self) -> list[bool]:
+        """The shared register, clbit 0 first; empty without shared state."""
+    def set_register(self, bits: Sequence[bool]) -> None:
+        """Overwrites the shared register: one bool per shared clbit (`ValueError`
+        otherwise)."""
+    def value(self, var: Var) -> int:
+        """The current value of the shared variable `var` (from the template, `circuit()`
+        or a body of either); `ValueError` when the session shares no such variable."""
+    def set_value(self, var: Var, value: int) -> None:
+        """Sets the shared variable `var` to `value`, which must fit its type (`ValueError`
+        otherwise, and when the session shares no such variable)."""
     def measure(self, qubit: int) -> bool:
         """Measures `qubit` (collapses the state); returns the outcome."""
     def reset(self, qubit: int) -> None:

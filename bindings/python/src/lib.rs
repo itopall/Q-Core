@@ -701,8 +701,8 @@ impl PyCircuit {
     }
 
     /// Declares a classical variable of type `ty` (`"bool"` or `"uint[n]"`, n from 1 to
-    /// 64) that holds `init` when every run (and every `Session.apply`) starts, and
-    /// returns it. Names are distinct, and a variable belongs to the whole circuit.
+    /// 64) that holds `init` when every run (and every `Session.apply`, unless the session
+    /// shares it: `Session.share`) starts, and returns it. Names are distinct, and a variable belongs to the whole circuit.
     /// Declare it before building the ops that use it; bodies take it from
     /// `Circuit.body()`.
     #[pyo3(signature = (name, ty, init = 0))]
@@ -2162,6 +2162,11 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 /// `probabilities`, `statevector`, `probability`, `expectation`, `expectation_values`
 /// and `sample` peek without collapsing. The same `seed` and the same calls give the same outcomes.
 ///
+/// Each `apply` gets its own register, which starts all `False`, and its variables
+/// start at their `init`, unless `share` gave the session a register and variables kept
+/// across calls: then a later call can branch on an earlier call's outcome or on a
+/// counter it keeps (`circuit`, `register`, `set_register`, `value`, `set_value`).
+///
 /// With `noise`, the session is one noisy trajectory: every gate it runs gets the
 /// model's error, and readout errors flip the bits `measure` and `apply` report (not
 /// the state). Peeks show the trajectory's current state.
@@ -2190,6 +2195,25 @@ fn maxcut_observable(n: usize, edges: Vec<(usize, usize, f64)>) -> PyResult<Vec<
 #[pyclass(name = "Session", module = "qcore")]
 struct PySession {
     inner: qcore_rt::Session,
+}
+
+impl PySession {
+    /// The id of `var` when it is one of the shared variables: the same id, name, type
+    /// and initial value as the session's declaration, as `apply` requires of a
+    /// circuit's variables.
+    fn shared_var(&self, var: &PyVar) -> PyResult<Var> {
+        let shared = self.inner.circuit();
+        match shared.vars().get(var.id as usize) {
+            Some(d) if d.name == var.name && d.ty == var.ty && d.init == var.init => {
+                Ok(Var(var.id))
+            }
+            _ => Err(value_error(format!(
+                "variable {:?} is not one of the session's shared variables: call share first, \
+                 and take it from the template or Session.circuit()",
+                var.name
+            ))),
+        }
+    }
 }
 
 #[pymethods]
@@ -2255,6 +2279,10 @@ impl PySession {
     /// With `qubits`, the circuit may be narrower than the session: its qubit `i` acts
     /// on session qubit `qubits[i]` (distinct, one per circuit qubit), and noise rules
     /// name session qubits.
+    ///
+    /// After `share`, the circuit starts from the shared register and variables and
+    /// writes them back when the call succeeds (see `share`); the bits it returns are
+    /// its own clbits, read after the call.
     #[pyo3(signature = (circuit, qubits = None))]
     fn apply(&mut self, circuit: &PyCircuit, qubits: Option<Vec<usize>>) -> PyResult<Vec<bool>> {
         match qubits {
@@ -2262,6 +2290,77 @@ impl PySession {
             Some(qubits) => self.inner.apply_on(&circuit.inner, &qubits),
         }
         .map_err(value_error)
+    }
+
+    /// Gives the session a classical register and variables kept across `apply` calls:
+    /// the clbits and `Circuit.vars` of `template` (its qubits and ops are ignored), or
+    /// `clbits` bits and no variables. The register starts all `False` and each variable
+    /// at its `init`; calling `share` again replaces them.
+    ///
+    /// From then on, a circuit given to `apply` whose clbits are at most the shared
+    /// register's (its clbit `i` is shared clbit `i`) and whose variables are the first
+    /// shared ones (build it with `circuit()`) starts from their current values, and its
+    /// measurements and stores are written back when the call succeeds; a failed call
+    /// leaves them as they were. A circuit with no clbits and no variables always fits;
+    /// any other raises `ValueError` before anything runs. `measure` and `reset` never
+    /// touch the shared state.
+    #[pyo3(signature = (template = None, *, clbits = None))]
+    fn share(&mut self, template: Option<&PyCircuit>, clbits: Option<usize>) -> PyResult<()> {
+        match (template, clbits) {
+            (Some(t), None) => self.inner.share_classical_of(&t.inner),
+            (None, Some(n)) => self.inner.share_classical(n, &[]),
+            (Some(_), Some(_)) => {
+                return Err(value_error(
+                    "share takes a template circuit or clbits=, not both",
+                ))
+            }
+            (None, None) => {
+                return Err(value_error("share needs a template circuit or clbits="));
+            }
+        }
+        .map_err(value_error)
+    }
+
+    /// An empty circuit of the session's width with the shared clbits and variables
+    /// (the template's `Var` objects work in it), to build the next `apply` call;
+    /// without shared state, an empty circuit without clbits.
+    fn circuit(&self) -> PyCircuit {
+        PyCircuit {
+            inner: self.inner.circuit(),
+        }
+    }
+
+    /// The shared register, clbit 0 first; empty without shared state.
+    #[getter]
+    fn register(&self) -> Vec<bool> {
+        self.inner.register().to_vec()
+    }
+
+    /// Overwrites the shared register: one bool per shared clbit (`ValueError`
+    /// otherwise).
+    fn set_register(&mut self, bits: Vec<bool>) -> PyResult<()> {
+        let n = self.inner.register().len();
+        if bits.len() != n {
+            return Err(value_error(format!(
+                "set_register needs {n} bits, one per shared clbit, got {}",
+                bits.len()
+            )));
+        }
+        self.inner.set_register(&bits).map_err(value_error)
+    }
+
+    /// The current value of the shared variable `var` (from the template, `circuit()`
+    /// or a body of either); `ValueError` when the session shares no such variable.
+    fn value(&self, var: PyRef<'_, PyVar>) -> PyResult<u64> {
+        let var = self.shared_var(&var)?;
+        self.inner.value(var).map_err(value_error)
+    }
+
+    /// Sets the shared variable `var` to `value`, which must fit its type (`ValueError`
+    /// otherwise, and when the session shares no such variable).
+    fn set_value(&mut self, var: PyRef<'_, PyVar>, value: u64) -> PyResult<()> {
+        let var = self.shared_var(&var)?;
+        self.inner.set_value(var, value).map_err(value_error)
     }
 
     /// Measures `qubit` (collapses the state); returns the outcome.

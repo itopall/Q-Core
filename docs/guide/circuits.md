@@ -188,7 +188,8 @@ print([line for line in c.to_qasm3().splitlines() if line.startswith("if")])  # 
 
 `c.var(name, ty, init=0)` declares a variable of type `"bool"` or `"uint[n]"` (n from 1
 to 64) and returns a `Var`. It holds `init` when every run, and every `Session.apply`,
-starts, and it is not part of the counts or the memory: it exists to steer the circuit.
+starts (unless the session [shares](sessions.md#keeping-a-score-classical-state-across-calls) it), and it is not
+part of the counts or the memory: it exists to steer the circuit.
 `c.store(target, value)` writes an expression to a `Var`, to one clbit (a `bool`) or to a
 list of clbits (a `uint`'s low bits), and `if_else`, `while_loop` and `switch` take an
 expression where they took a condition or clbits.
