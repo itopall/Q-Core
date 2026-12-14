@@ -116,7 +116,7 @@ fn switch_reads_the_register_assigned_before_it() {
     assert_eq!(
         parsed[1],
         Op::Switch {
-            clbits: vec![0, 1],
+            value: qcore_ir::Value::Register(vec![0, 1]),
             cases: vec![
                 Case::new(vec![0], vec![x(0)]),
                 Case::new(vec![1, 2], vec![])
@@ -130,7 +130,7 @@ fn switch_reads_the_register_assigned_before_it() {
         [Op::For {
             range: LoopRange::new(0, 2),
             body: vec![Op::Switch {
-                clbits: vec![1],
+                value: qcore_ir::Value::Register(vec![1]),
                 cases: vec![Case::new(vec![1], vec![Op::Break])],
                 default: vec![],
             }],

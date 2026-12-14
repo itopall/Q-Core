@@ -715,6 +715,7 @@ fn gate_name(op: &Op) -> Option<&'static str> {
         | Op::While { .. }
         | Op::For { .. }
         | Op::Switch { .. }
+        | Op::Store { .. }
         | Op::Break
         | Op::Continue => return None,
     })
@@ -1378,7 +1379,7 @@ impl NoiseModel {
                     continue;
                 }
                 Op::Switch {
-                    clbits,
+                    value,
                     cases,
                     default,
                 } => {
@@ -1391,7 +1392,7 @@ impl NoiseModel {
                     }
                     let default = self.sample_ops(default, rng)?;
                     out.push(Op::Switch {
-                        clbits: clbits.clone(),
+                        value: value.clone(),
                         cases: sampled,
                         default,
                     });

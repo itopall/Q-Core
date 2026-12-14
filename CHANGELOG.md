@@ -7,6 +7,23 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M15, classical variables and expressions, designed in
+[docs/classical-variables.md](docs/classical-variables.md)
+([#207](https://github.com/itopall/Q-Core/issues/207)); in progress.
+
+- **IR** ([#213](https://github.com/itopall/Q-Core/issues/213)): `ClassicalType`
+  (`Bool`, `Uint(1..=64)`), `Var`, `Expr` with Qiskit's typing rules, `Target`,
+  `Op::Store`, `Circuit::declare_var` / `vars` / `store`, and one evaluator with
+  wrapping `Uint` arithmetic, logical shifts, division rounding toward zero and a
+  zero-divisor error. Execution on the backends, the OpenQASM 3 forms and Python come in
+  the next changes; until then a run that meets a `Store` or an expression returns
+  `SimError::UnsupportedClassical`.
+- **Breaking** (the release notes of 0.12.0 repeat this): `Condition` is an enum
+  (`Register { clbits, value }` and `Expr`), so code that read its fields matches the
+  variant; `Condition::holds` is `Condition::eval`; `Op::Switch` holds `value: Value`
+  instead of `clbits`; `Op`, `IrError` and `SimError` gained variants, so exhaustive
+  matches need new arms.
+
 ## [0.11.0] — 2026-12-13
 
 Milestone M14, optimizers for variational algorithms, designed in

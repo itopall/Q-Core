@@ -1,7 +1,7 @@
 //! Writes a Q-Core circuit as OpenQASM 3 using `stdgates.inc` names.
 
 use crate::ExportError;
-use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit};
+use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit, Value};
 use std::fmt::Write;
 
 /// An angle as an expression: a number, or a multiple of the `input` parameter `p<index>`.
@@ -171,7 +171,7 @@ fn write_ops(
                 let _ = writeln!(
                     out,
                     "{indent}if ({}) {{",
-                    condition_text(condition, circuit.num_clbits())
+                    condition_text(condition, circuit.num_clbits())?
                 );
                 write_ops(out, circuit, then_ops, depth + 1, next_switch)?;
                 if !else_ops.is_empty() {
@@ -187,7 +187,7 @@ fn write_ops(
                 let _ = writeln!(
                     out,
                     "{indent}while ({}) {{",
-                    condition_text(condition, circuit.num_clbits())
+                    condition_text(condition, circuit.num_clbits())?
                 );
                 write_ops(out, circuit, body, depth + 1, next_switch)?;
                 "}".into()
@@ -197,11 +197,21 @@ fn write_ops(
                 write_ops(out, circuit, body, depth + 1, next_switch)?;
                 "}".into()
             }
+            Op::Store { .. } => {
+                return Err(ExportError {
+                    message: "classical variables and expressions are not exported yet".into(),
+                })
+            }
             Op::Switch {
-                ref clbits,
+                ref value,
                 ref cases,
                 ref default,
             } => {
+                let Value::Register(clbits) = value else {
+                    return Err(ExportError {
+                        message: "classical variables and expressions are not exported yet".into(),
+                    });
+                };
                 let target = switch_target(clbits, circuit.num_clbits())?;
                 let name = switch_name(*next_switch);
                 *next_switch += 1;
@@ -237,8 +247,13 @@ fn write_ops(
 
 /// A condition on register `c` of `num_clbits` bits, in the form `parse` reads back as
 /// the same [`Condition`].
-fn condition_text(condition: &Condition, num_clbits: usize) -> String {
-    let bit = |k: usize| condition.value >> k & 1 == 1;
+fn condition_text(condition: &Condition, num_clbits: usize) -> Result<String, ExportError> {
+    let Condition::Register { clbits, value } = condition else {
+        return Err(ExportError {
+            message: "classical variables and expressions are not exported yet".into(),
+        });
+    };
+    let bit = |k: usize| value >> k & 1 == 1;
     let term = |k: usize, clbit: usize| {
         if bit(k) {
             format!("c[{clbit}]")
@@ -246,10 +261,10 @@ fn condition_text(condition: &Condition, num_clbits: usize) -> String {
             format!("!c[{clbit}]")
         }
     };
-    match condition.clbits[..] {
+    Ok(match clbits[..] {
         [clbit] => term(0, clbit),
         ref clbits if num_clbits > 1 && clbits.iter().copied().eq(0..num_clbits) => {
-            format!("c == {}", condition.value)
+            format!("c == {value}")
         }
         ref clbits => clbits
             .iter()
@@ -257,5 +272,5 @@ fn condition_text(condition: &Condition, num_clbits: usize) -> String {
             .map(|(k, &clbit)| term(k, clbit))
             .collect::<Vec<_>>()
             .join(" && "),
-    }
+    })
 }

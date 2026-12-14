@@ -205,7 +205,7 @@ fn two_switches_and_single_clbit_switch_golden() {
         vec![Case::new(
             vec![1],
             vec![Op::Switch {
-                clbits: vec![1],
+                value: qcore_ir::Value::Register(vec![1]),
                 cases: vec![Case::new(vec![1], vec![x(1)])],
                 default: vec![h(0)],
             }],

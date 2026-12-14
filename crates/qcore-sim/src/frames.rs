@@ -3,7 +3,17 @@
 //! `docs/control-flow.md`).
 
 use crate::SimError;
-use qcore_ir::{register_value, Condition, Op};
+use qcore_ir::{Condition, Env, EvalError, Op, Value};
+
+/// Evaluates `condition` on the register; an expression condition is not executed yet.
+pub(crate) fn holds(condition: &Condition, register: &[bool]) -> Result<bool, SimError> {
+    match condition {
+        Condition::Register { .. } => condition
+            .eval(&Env::register_only(register))
+            .map_err(|EvalError::DivisionByZero| SimError::DivisionByZero),
+        Condition::Expr(_) => Err(SimError::UnsupportedClassical),
+    }
+}
 
 /// What an open body is, and what happens at its end.
 #[derive(Clone, Debug)]
@@ -95,7 +105,7 @@ impl<'c> Frames<'c> {
                     then_ops,
                     else_ops,
                 } => {
-                    let body = if condition.holds(register) {
+                    let body = if holds(condition, register)? {
                         then_ops
                     } else {
                         else_ops
@@ -103,7 +113,7 @@ impl<'c> Frames<'c> {
                     self.open(body, Kind::Body);
                 }
                 Op::While { condition, body } => {
-                    if condition.holds(register) {
+                    if holds(condition, register)? {
                         self.check_iterations(1)?;
                         self.open(
                             body,
@@ -121,17 +131,21 @@ impl<'c> Frames<'c> {
                     }
                 }
                 Op::Switch {
-                    clbits,
+                    value,
                     cases,
                     default,
                 } => {
-                    let value = register_value(clbits, register);
+                    let Value::Register(clbits) = value else {
+                        return Err(SimError::UnsupportedClassical);
+                    };
+                    let value = qcore_ir::register_value(clbits, register);
                     let body = cases
                         .iter()
                         .find(|c| c.values.contains(&value))
                         .map_or(default.as_slice(), |c| c.body.as_slice());
                     self.open(body, Kind::Body);
                 }
+                Op::Store { .. } => return Err(SimError::UnsupportedClassical),
                 Op::Break => {
                     self.unwind_to_loop()?;
                     self.stack.pop();
@@ -172,7 +186,7 @@ impl<'c> Frames<'c> {
             Kind::While {
                 condition,
                 iterations,
-            } if condition.holds(register) => {
+            } if holds(condition, register)? => {
                 self.check_iterations(iterations + 1)?;
                 let top = self.stack.last_mut().expect("still open");
                 top.kind = Kind::While {

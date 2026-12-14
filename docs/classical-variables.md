@@ -1,7 +1,8 @@
 # Classical variables and expressions (M15): design record
 
 **Status:** approved by the owner (#207, PR #208) with the proposed answer to each
-open point (recorded at the end). Nothing is implemented yet. Builds on M11 (`docs/dynamic-circuits.md`) and M12
+open point (recorded at the end). The fixture (#211) and the IR (#213) are in;
+execution on the backends, the parser and Python follow (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
 (`docs/control-flow.md`): the register rules, the readout rule, the `Frames` cursor, the
 outcome tree and `outcome_average` carry over.
 
@@ -205,6 +206,29 @@ Aer cannot run variables or arithmetic (table), so the fixture splits the work:
   `Shr` arithmetic instead of logical; `Div` by zero returning 0; a register store
   that fills the high bits instead of the low; a `While` that reads the condition once;
   `Switch` on an expression read before the preceding `Store`.
+
+## Implementation notes
+
+Decisions the IR slice (#213) made where this record left room:
+
+- `Condition` became an enum, `Register { clbits, value }` (the M11/M12 data and
+  evaluation) and `Expr(Expr)`; the constructors `Condition::bit` / `register` are
+  unchanged. `Condition::holds` is replaced by `Condition::eval(&Env)`, since an
+  expression can read variables and divide by zero.
+- `Op::Switch` holds `value: Value` (`Register(clbits)` or `Expr(expr)`); the
+  `Circuit::switch(clbits, …)` builder stays and `switch_on(value, …)` takes either.
+- `LogicAnd` and `LogicOr` stop at the left operand when it decides the result, so
+  `d != 0 && n / d > 1` does not divide by zero; every other operator evaluates both
+  operands, and an error in either propagates.
+- A `Literal` carries its own type; `Expr::uint(v)` picks the narrowest `Uint` as
+  Qiskit does. A literal wider than the other operand is refused, and `Store` needs
+  the value's type to be no wider than the target's.
+- A `Store` counts as control flow for the fast paths (`Op::is_control_flow`,
+  `Circuit::has_conditions`): terminal sampling is off and readout errors apply to the
+  clbits it reads, as for a condition.
+- `SimError::UnsupportedClassical` is the interim answer of every backend to a `Store`,
+  an expression condition or an expression `switch` until execution lands; the
+  exporter refuses them the same way. Both go away with their slices.
 
 ## Out of scope
 

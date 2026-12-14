@@ -15,7 +15,7 @@ use crate::noise::{self, NoiseModel};
 use crate::rng::RandomSource;
 use crate::{statevector, Backend, Capabilities, SimError, StateVector};
 use num_complex::Complex64;
-use qcore_ir::{Circuit, Condition, Gate, Observable, Op, Qubit};
+use qcore_ir::{Circuit, Condition, Gate, Observable, Op, Qubit, Value};
 use std::f64::consts::FRAC_PI_2;
 
 /// One primitive Clifford step.
@@ -223,10 +223,13 @@ fn compile_op(
             return compile_loop(body, index, program, loops, enter, test);
         }
         Op::Switch {
-            clbits,
+            value,
             cases,
             default,
         } => {
+            let Value::Register(clbits) = value else {
+                return Err(SimError::UnsupportedClassical);
+            };
             let id = program.switches.len();
             program.switches.push(JumpTable {
                 clbits: clbits.clone(),
@@ -333,6 +336,7 @@ fn compile_simple(op: &Op, index: usize, out: &mut Vec<Step>) -> Result<(), SimE
         Op::Reset { qubit } => out.push(Step::Reset(qubit)),
         // A delay is the identity; its errors come from the noise model.
         Op::Delay { .. } | Op::Barrier => {}
+        Op::Store { .. } => return Err(SimError::UnsupportedClassical),
         Op::IfElse { .. }
         | Op::While { .. }
         | Op::For { .. }
@@ -1002,7 +1006,7 @@ impl<'s> Cursor<'s> {
             let q = match step {
                 Step::Measure(q, _) | Step::Reset(q) => q,
                 Step::If { cond, else_at } => {
-                    if !self.program.conditions[cond].holds(register) {
+                    if !crate::frames::holds(&self.program.conditions[cond], register)? {
                         self.next = else_at;
                     }
                     continue;
@@ -1024,7 +1028,7 @@ impl<'s> Cursor<'s> {
                     continue;
                 }
                 Step::WhileTest { id, cond, exit } => {
-                    if !self.program.conditions[cond].holds(register) {
+                    if !crate::frames::holds(&self.program.conditions[cond], register)? {
                         self.next = exit;
                     } else if self.counters[id] >= crate::DEFAULT_MAX_WHILE_ITERATIONS {
                         return Err(SimError::LoopLimit {
