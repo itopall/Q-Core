@@ -695,7 +695,7 @@ impl<'c> Cursor<'c> {
     fn new(circuit: &'c Circuit, noise: Option<&'c NoiseModel>, dm: &DensityMatrix) -> Self {
         let options = dm.rho.options();
         Cursor {
-            frames: Frames::new(circuit.ops(), options.max_while_iterations),
+            frames: Frames::new(circuit.ops(), options.max_while_iterations, circuit.vars()),
             noise,
             readout: noise.filter(|_| circuit.has_conditions()),
             flip: None,
@@ -708,7 +708,11 @@ impl<'c> Cursor<'c> {
         }
     }
 
-    fn advance(&mut self, dm: &mut DensityMatrix, register: &[bool]) -> Result<Point, SimError> {
+    fn advance(
+        &mut self,
+        dm: &mut DensityMatrix,
+        register: &mut [bool],
+    ) -> Result<Point, SimError> {
         debug_assert!(self.pending.is_none(), "resolve the last point first");
         self.worked = false;
         if let Some((clbit, p)) = self.flip.take() {
@@ -834,7 +838,7 @@ struct Walker<'c> {
 
 impl branch::Walker for Walker<'_> {
     fn advance(&mut self) -> Result<Point, SimError> {
-        self.cursor.advance(&mut self.dm, &self.clbits)
+        self.cursor.advance(&mut self.dm, &mut self.clbits)
     }
 
     fn resolve(&mut self, outcome: bool) {

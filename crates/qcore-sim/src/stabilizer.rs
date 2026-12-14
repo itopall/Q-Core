@@ -15,7 +15,9 @@ use crate::noise::{self, NoiseModel};
 use crate::rng::RandomSource;
 use crate::{statevector, Backend, Capabilities, SimError, StateVector};
 use num_complex::Complex64;
-use qcore_ir::{Circuit, Condition, Gate, Observable, Op, Qubit, Value};
+use qcore_ir::{
+    Circuit, Condition, Env, Expr, Gate, Observable, Op, Qubit, Target, Value, VarDecl,
+};
 use std::f64::consts::FRAC_PI_2;
 
 /// One primitive Clifford step.
@@ -58,18 +60,20 @@ enum Step {
         cond: usize,
         exit: usize,
     },
-    /// Read the register of switch `id` and continue at its matching body.
+    /// Read the value of switch `id` and continue at its matching body.
     Switch(usize),
+    /// Carry out `Program::stores[id]`: evaluate its expression, write its target.
+    Store(usize),
     /// Sample and apply the gate errors of `Program::noisy[id]` now (programs compiled
     /// for a noisy circuit with loops, `docs/control-flow.md` D4).
     Noise(usize),
 }
 
-/// A switch's jump table: the clbits read, each case's values and first step, and the
+/// A switch's jump table: the value read, each case's values and first step, and the
 /// first step of `default`.
 #[derive(Clone, Debug)]
 struct JumpTable {
-    clbits: Vec<usize>,
+    value: Value,
     cases: Vec<(Vec<u64>, usize)>,
     default: usize,
 }
@@ -81,6 +85,9 @@ struct Program {
     steps: Vec<Step>,
     conditions: Vec<Condition>,
     switches: Vec<JumpTable>,
+    stores: Vec<(Target, Expr)>,
+    /// The circuit's variables (M15): the cursor holds their values.
+    decls: Vec<VarDecl>,
     loops: usize,
     /// With `mark_noise`, every simple op gets a [`Step::Noise`] (before a measurement,
     /// after any other op) whose op is kept in `noisy`.
@@ -125,6 +132,7 @@ fn compile(circuit: &Circuit) -> Result<Program, SimError> {
 fn compile_marked(circuit: &Circuit, mark_noise: bool) -> Result<Program, SimError> {
     let mut program = Program {
         steps: Vec::with_capacity(circuit.ops().len()),
+        decls: circuit.vars().to_vec(),
         mark_noise,
         ..Program::default()
     };
@@ -227,12 +235,9 @@ fn compile_op(
             cases,
             default,
         } => {
-            let Value::Register(clbits) = value else {
-                return Err(SimError::UnsupportedClassical);
-            };
             let id = program.switches.len();
             program.switches.push(JumpTable {
-                clbits: clbits.clone(),
+                value: value.clone(),
                 cases: Vec::new(),
                 default: 0,
             });
@@ -253,6 +258,12 @@ fn compile_op(
             }
             program.switches[id].cases = starts;
             program.switches[id].default = default_at;
+            return Ok(());
+        }
+        Op::Store { target, value } => {
+            let id = program.stores.len();
+            program.stores.push((target.clone(), value.clone()));
+            program.steps.push(Step::Store(id));
             return Ok(());
         }
         // A jump with no loop around it only occurs at the top level of a
@@ -336,7 +347,7 @@ fn compile_simple(op: &Op, index: usize, out: &mut Vec<Step>) -> Result<(), SimE
         Op::Reset { qubit } => out.push(Step::Reset(qubit)),
         // A delay is the identity; its errors come from the noise model.
         Op::Delay { .. } | Op::Barrier => {}
-        Op::Store { .. } => return Err(SimError::UnsupportedClassical),
+        Op::Store { .. } => unreachable!("handled by compile_op"),
         Op::IfElse { .. }
         | Op::While { .. }
         | Op::For { .. }
@@ -945,6 +956,7 @@ impl StabilizerState {
             | Step::ForTest { .. }
             | Step::WhileTest { .. }
             | Step::Switch(_)
+            | Step::Store(_)
             | Step::Noise(_) => unreachable!("handled by the cursor"),
         }
     }
@@ -968,6 +980,8 @@ struct Cursor<'s> {
     counters: Vec<u64>,
     /// The model whose errors [`Step::Noise`] samples (runs given an RNG only).
     gate_noise: Option<&'s NoiseModel>,
+    /// The variables' values (`Program::decls`), a function of the path taken.
+    values: Vec<u64>,
 }
 
 impl<'s> Cursor<'s> {
@@ -982,6 +996,15 @@ impl<'s> Cursor<'s> {
             worked: false,
             counters: vec![0; program.loops],
             gate_noise: None,
+            values: program.decls.iter().map(|d| d.init).collect(),
+        }
+    }
+
+    fn env<'a>(&'a self, register: &'a [bool]) -> Env<'a> {
+        Env {
+            register,
+            decls: &self.program.decls,
+            values: &self.values,
         }
     }
 
@@ -991,7 +1014,7 @@ impl<'s> Cursor<'s> {
     fn advance(
         &mut self,
         state: &mut StabilizerState,
-        register: &[bool],
+        register: &mut [bool],
         mut rng: Option<&mut dyn RandomSource>,
     ) -> Result<Point, SimError> {
         debug_assert!(self.pending.is_none(), "resolve the last point first");
@@ -1006,7 +1029,7 @@ impl<'s> Cursor<'s> {
             let q = match step {
                 Step::Measure(q, _) | Step::Reset(q) => q,
                 Step::If { cond, else_at } => {
-                    if !crate::frames::holds(&self.program.conditions[cond], register)? {
+                    if !self.program.conditions[cond].eval(&self.env(register))? {
                         self.next = else_at;
                     }
                     continue;
@@ -1028,7 +1051,7 @@ impl<'s> Cursor<'s> {
                     continue;
                 }
                 Step::WhileTest { id, cond, exit } => {
-                    if !crate::frames::holds(&self.program.conditions[cond], register)? {
+                    if !self.program.conditions[cond].eval(&self.env(register))? {
                         self.next = exit;
                     } else if self.counters[id] >= crate::DEFAULT_MAX_WHILE_ITERATIONS {
                         return Err(SimError::LoopLimit {
@@ -1057,9 +1080,23 @@ impl<'s> Cursor<'s> {
                     }
                     continue;
                 }
+                Step::Store(id) => {
+                    let (target, expr) = &self.program.stores[id];
+                    let v = expr.eval(&self.env(register))?;
+                    match target {
+                        Target::Var(var) => self.values[var.0 as usize] = v,
+                        Target::Clbit(c) => register[*c] = v != 0,
+                        Target::Register(clbits) => {
+                            for (i, &c) in clbits.iter().enumerate() {
+                                register[c] = v >> i & 1 == 1;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Step::Switch(id) => {
                     let table = &self.program.switches[id];
-                    let value = qcore_ir::register_value(&table.clbits, register);
+                    let value = table.value.eval(&self.env(register))?;
                     self.next = table
                         .cases
                         .iter()
@@ -1127,7 +1164,7 @@ struct Walker<'s> {
 impl branch::Walker for Walker<'_> {
     fn advance(&mut self) -> Result<Point, SimError> {
         // Outcome trees run only circuits without gate errors: no noise marks.
-        self.cursor.advance(&mut self.state, &self.clbits, None)
+        self.cursor.advance(&mut self.state, &mut self.clbits, None)
     }
 
     fn resolve(&mut self, outcome: bool) {

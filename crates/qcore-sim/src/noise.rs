@@ -1335,7 +1335,12 @@ impl NoiseModel {
             queued: Circuit::new(circuit.num_qubits(), circuit.num_clbits()),
         };
         let max = state.options().max_while_iterations;
-        t.run(state, Frames::new(circuit.ops(), max), rng, clbits)?;
+        t.run(
+            state,
+            Frames::new(circuit.ops(), max, circuit.vars()),
+            rng,
+            clbits,
+        )?;
         t.flush(state, rng, clbits)
     }
 

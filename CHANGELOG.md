@@ -15,14 +15,19 @@ Milestone M15, classical variables and expressions, designed in
   (`Bool`, `Uint(1..=64)`), `Var`, `Expr` with Qiskit's typing rules, `Target`,
   `Op::Store`, `Circuit::declare_var` / `vars` / `store`, and one evaluator with
   wrapping `Uint` arithmetic, logical shifts, division rounding toward zero and a
-  zero-divisor error. Execution on the backends, the OpenQASM 3 forms and Python come in
-  the next changes; until then a run that meets a `Store` or an expression returns
-  `SimError::UnsupportedClassical`.
+  zero-divisor error.
+- **Execution** ([#215](https://github.com/itopall/Q-Core/issues/215)): every backend
+  (state vector, density matrix, MPS, stabilizer) runs `Store`, expression conditions
+  and expression `switch` values; the variables are part of the cursor, so a run with
+  variables is bitwise the straight-line circuit of its path and independent of the
+  thread count, fusion, blocking and remapping. `SimError::DivisionByZero` reports a
+  zero divisor. Variables are reset on every `Session::apply`. The OpenQASM 3 forms and
+  Python come in the next changes.
 - **Breaking** (the release notes of 0.12.0 repeat this): `Condition` is an enum
   (`Register { clbits, value }` and `Expr`), so code that read its fields matches the
   variant; `Condition::holds` is `Condition::eval`; `Op::Switch` holds `value: Value`
   instead of `clbits`; `Op`, `IrError` and `SimError` gained variants, so exhaustive
-  matches need new arms.
+  matches need new arms; `Frames::next` and the cursors' `advance` are crate-private.
 
 ## [0.11.0] — 2026-12-13
 

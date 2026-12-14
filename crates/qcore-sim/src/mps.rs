@@ -1064,7 +1064,11 @@ impl MpsState {
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
         // MPS runs take no `SimOptions`: loops use the default iteration limit.
-        let mut frames = Frames::new(circuit.ops(), crate::DEFAULT_MAX_WHILE_ITERATIONS);
+        let mut frames = Frames::new(
+            circuit.ops(),
+            crate::DEFAULT_MAX_WHILE_ITERATIONS,
+            circuit.vars(),
+        );
         if noise.is_none() && self.options.fuse {
             let mut fuser = Fuser::new(self.num_qubits());
             while let Some(op) = frames.next(clbits)? {
