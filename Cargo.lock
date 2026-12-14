@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-algo"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -287,11 +287,11 @@ dependencies = [
 
 [[package]]
 name = "qcore-ir"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "qcore-qasm"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "num-complex",
  "proptest",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-rt"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "num-complex",
  "qcore-algo",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-sim"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "num-complex",
  "proptest",

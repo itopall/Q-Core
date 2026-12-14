@@ -7,13 +7,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-14
+
 Milestone M15, classical variables and expressions, designed in
 [docs/classical-variables.md](docs/classical-variables.md)
 ([#207](https://github.com/itopall/Q-Core/issues/207),
 [#208](https://github.com/itopall/Q-Core/pull/208)): typed `bool` and `uint[n]`
 variables, a `Store` op, and expressions over clbits, registers, variables and
 literals as `if`, `while` and `switch` conditions, in the IR, on every backend, in the
-OpenQASM 3 subset and in Python.
+OpenQASM 3 subset and in Python. Like 0.11.0, it ships as prebuilt wheels and
+the sdist attached to the GitHub release; nothing is published to crates.io or PyPI.
 
 **Reproducibility.** Counts per seed of circuits without variables equal 0.11.0's on
 every backend: no kernel, sampler or RNG use changed. A run with variables is bitwise the
@@ -974,7 +977,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/itopall/Q-Core/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/itopall/Q-Core/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/itopall/Q-Core/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/itopall/Q-Core/compare/v0.8.0...v0.9.0

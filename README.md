@@ -19,7 +19,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
 | `tools/` | Aer fixture generator, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
-The current release is **v0.11.0** (milestones M0–M14); see
+The current release is **v0.12.0** (milestones M0–M15); see
 [CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
 from source as below, or install a prebuilt Python wheel (see
 [Python bindings](#python-bindings)).
