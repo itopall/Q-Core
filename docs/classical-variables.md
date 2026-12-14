@@ -1,8 +1,8 @@
 # Classical variables and expressions (M15): design record
 
 **Status:** approved by the owner (#207, PR #208) with the proposed answer to each
-open point (recorded at the end). The fixture (#211), the IR (#213) and the execution on
-every backend (#215) are in; the parser, `to_qasm3` and Python follow (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
+open point (recorded at the end). The fixture (#211), the IR (#213), the execution on
+every backend (#215) and the OpenQASM 3 forms (#217) are in; Python follows (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
 (`docs/control-flow.md`): the register rules, the readout rule, the `Frames` cursor, the
 outcome tree and `outcome_average` carry over.
 
@@ -135,9 +135,12 @@ pub enum Op {
 
 - `parse` accepts, in addition to M12's forms:
   - `bool b;` and `uint[n] u;` declarations with or without `= expr`, and the
-    two-line form Qiskit writes (`uint[n] u;` then `u = lit;`), which is read as the
-    declaration's initial value only when the assignment is the next statement, at the
-    top level, before any other use of `u`; otherwise it stays a `Store`;
+    form Qiskit writes (every `uint[n] u;` declaration, then one `u = lit;` per
+    variable), which is read as the declaration's initial value when the assignment is
+    a literal that fits, at the top level, before the program's first op and the
+    variable's first initial value; every other assignment stays a `Store` (a
+    declaration `= expr` with a literal that fits is an initial value, any other
+    initialiser a `Store` at the declaration);
   - assignments `x = expr;` to a variable, `c[i] = expr;` and `c = expr;`;
   - expressions with the spec's precedence over: `true` / `false`, decimal, hex and
     binary integer literals, clbit and register names, variable names, the unary
@@ -146,9 +149,11 @@ pub enum Op {
   - conditions and `switch` values as such expressions; the `int switch_dummy`
     pattern of M12 D6 is read as the `switch` on the expression it was assigned;
   - `input` stays for angle parameters only: `input uint[n] x;` is an error.
-- `to_qasm3` writes as Qiskit's `dumps` does (declaration, then `u = init;` when the
-  initial value is not 0, one statement per line, casts as `uint[n](e)`), so the
-  fixture's QASM cases are the parser's Qiskit-export tests.
+- `to_qasm3` writes as Qiskit's `dumps` does (every declaration after `qubit[..] q;`,
+  then `u = init;` for every variable, one statement per line, casts as `uint[n](e)`),
+  so the fixture's QASM cases are the parser's Qiskit-export tests. (The first draft
+  of this record wrote `u = init;` only for a non-zero value; Qiskit writes it always
+  and an uninitialised OpenQASM variable has no defined value, so Q-Core does too.)
 - **Python.** `Circuit.var(name, ty, init=0)` with `ty` `"bool"` or `"uint[n]"` returns
   a `Var`; `Var`, `qcore.expr` constructors (`expr.bit_and(a, b)`, `expr.add(a, 1)`, …,
   names as Qiskit's) and Python operators on expressions (`a & b`, `n + 1`, `n < 3`,
@@ -226,8 +231,29 @@ Decisions the IR slice (#213) made where this record left room:
 - A `Store` counts as control flow for the fast paths (`Op::is_control_flow`,
   `Circuit::has_conditions`): terminal sampling is off and readout errors apply to the
   clbits it reads, as for a condition.
-- The exporter refuses a `Store`, an expression condition and an expression `switch`
-  with an `ExportError` until the parser and `to_qasm3` slice.
+Decisions the OpenQASM slice (#217) made:
+
+- **Conditions.** A condition made only of M11's forms (`c[i]`, `!c[i]`, `c == k`,
+  `&&`) is still read as a register `Condition`, so existing programs parse as before
+  and keep their error messages; a condition that fails that reading for its shape
+  (`!(c == 3)`) or is not of those forms (`n < 3`, `c[0] == c[1]`) is an expression. A
+  condition the register reader rejects for its meaning (`c[0] && !c[0]`, a value too
+  wide for the register) stays an error.
+- **Literals** are decimal, `0x` or `0b` integers that fit 64 bits and read as
+  `Expr::uint` (the narrowest type, as Qiskit lifts an integer); floating-point
+  literals and unary minus are refused. `uint` needs its width (`uint[n]`, 1 to 64).
+- **Names.** A variable cannot take the name of a register, gate, constant, keyword or
+  `input` parameter; an expression reads a bit register as a whole (`c`) or one bit
+  (`c[i]`), never a slice.
+- **`switch`.** `x = c;` and `x = c[i];` keep reading a register; any other value is an
+  expression (`x = d;`, `x = a + 1;`).
+- **Export.** An expression or store may use the whole register `c` or single clbits
+  (`ExportError` otherwise, as for `switch`); a condition requiring one clbit to be
+  both 0 and 1 is refused because it would read back as an error; a variable name that
+  is not a plain identifier or that the program already uses (`c`, `q`, `p<k>`,
+  `switch_dummy*`, a gate or keyword) is refused. Operators are written with the
+  fewest parentheses (left-associative levels), a literal wider than its narrowest
+  type as `uint[w](v)`.
 
 Decisions the execution slice (#215) made:
 

@@ -1,7 +1,10 @@
 //! Writes a Q-Core circuit as OpenQASM 3 using `stdgates.inc` names.
 
 use crate::ExportError;
-use qcore_ir::{Angle, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit, Value};
+use qcore_ir::{
+    Angle, BinaryOp, Circuit, ClassicalType, Condition, Duration, Expr, Gate, LoopRange, Op,
+    Target, TimeUnit, UnaryOp, Value,
+};
 use std::fmt::Write;
 
 /// An angle as an expression: a number, or a multiple of the `input` parameter `p<index>`.
@@ -64,8 +67,20 @@ fn gate_text(gate: Gate) -> String {
 ///   before `qubit[..] q;`, then assigns `<name> = c;` (whole register `0..num_clbits`)
 ///   or `<name> = c[i];` (single clbit) right before `switch (<name>) { case … { … } default { … } }`.
 ///
-/// Returns an [`ExportError`] if a `for` range end overflows `i64` or if a `switch`
-/// reads clbits other than the whole register in order or a single clbit.
+/// Classical variables and expressions (M15, `docs/classical-variables.md` D4):
+/// `bool name;` / `uint[n] name;` for every variable, then `name = init;` for every
+/// initial value (as Qiskit writes them, after `qubit[..] q;`); a `Store` is
+/// `target = expr;` with the target a variable, `c[i]` or the whole register `c`;
+/// expressions are written with OpenQASM 3's precedence and the fewest parentheses,
+/// literals as decimal integers, casts as `bool(e)` and `uint[n](e)`; a `switch` on an
+/// expression assigns it to its `int switch_dummy` as it assigns a register.
+///
+/// Returns an [`ExportError`] if a `for` range end overflows `i64`, if a `switch`
+/// reads clbits other than the whole register in order or a single clbit, if an
+/// expression or store reads or writes a register other than the whole register `c`
+/// (OpenQASM here has no name for it), if a condition requires one clbit to be both 0
+/// and 1 (it would read back as an error), or if a variable's name is not a plain
+/// identifier or is one the program already uses (`c`, `q`, `p<k>`, a gate or keyword).
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     let mut switch_count = 0usize;
     circuit.visit_ops(&mut |op| {
@@ -86,6 +101,35 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     }
     if circuit.num_qubits() > 0 {
         let _ = writeln!(out, "qubit[{}] q;", circuit.num_qubits());
+    }
+    // Variables as Qiskit writes them: every declaration, then every initial value.
+    for decl in circuit.vars() {
+        let name = &decl.name;
+        let valid = name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            && !name.starts_with(|ch: char| ch.is_ascii_digit())
+            && !name.is_empty();
+        if !valid || crate::parser::is_reserved(name) {
+            return Err(ExportError {
+                message: format!("the variable name `{name}` cannot be written as an OpenQASM 3 identifier of this program"),
+            });
+        }
+        match decl.ty {
+            ClassicalType::Bool => {
+                let _ = writeln!(out, "bool {name};");
+            }
+            ClassicalType::Uint(n) => {
+                let _ = writeln!(out, "uint[{n}] {name};");
+            }
+        }
+    }
+    for decl in circuit.vars() {
+        let init = match decl.ty {
+            ClassicalType::Bool => (decl.init != 0).to_string(),
+            ClassicalType::Uint(_) => decl.init.to_string(),
+        };
+        let _ = writeln!(out, "{} = {init};", decl.name);
     }
     let mut next_switch = 0usize;
     write_ops(&mut out, circuit, circuit.ops(), 0, &mut next_switch)?;
@@ -171,7 +215,7 @@ fn write_ops(
                 let _ = writeln!(
                     out,
                     "{indent}if ({}) {{",
-                    condition_text(condition, circuit.num_clbits())?
+                    condition_text(condition, circuit)?
                 );
                 write_ops(out, circuit, then_ops, depth + 1, next_switch)?;
                 if !else_ops.is_empty() {
@@ -187,7 +231,7 @@ fn write_ops(
                 let _ = writeln!(
                     out,
                     "{indent}while ({}) {{",
-                    condition_text(condition, circuit.num_clbits())?
+                    condition_text(condition, circuit)?
                 );
                 write_ops(out, circuit, body, depth + 1, next_switch)?;
                 "}".into()
@@ -197,22 +241,26 @@ fn write_ops(
                 write_ops(out, circuit, body, depth + 1, next_switch)?;
                 "}".into()
             }
-            Op::Store { .. } => {
-                return Err(ExportError {
-                    message: "classical variables and expressions are not exported yet".into(),
-                })
+            Op::Store {
+                ref target,
+                ref value,
+            } => {
+                let target = match target {
+                    Target::Var(v) => circuit.vars()[v.0 as usize].name.clone(),
+                    Target::Clbit(c) => format!("c[{c}]"),
+                    Target::Register(clbits) => whole_register(clbits, circuit.num_clbits())?,
+                };
+                format!("{target} = {};", expr_text(value, circuit, 0)?)
             }
             Op::Switch {
                 ref value,
                 ref cases,
                 ref default,
             } => {
-                let Value::Register(clbits) = value else {
-                    return Err(ExportError {
-                        message: "classical variables and expressions are not exported yet".into(),
-                    });
+                let target = match value {
+                    Value::Register(clbits) => switch_target(clbits, circuit.num_clbits())?,
+                    Value::Expr(e) => expr_text(e, circuit, 0)?,
                 };
-                let target = switch_target(clbits, circuit.num_clbits())?;
                 let name = switch_name(*next_switch);
                 *next_switch += 1;
                 let _ = writeln!(out, "{indent}{name} = {target};");
@@ -245,13 +293,173 @@ fn write_ops(
     Ok(())
 }
 
-/// A condition on register `c` of `num_clbits` bits, in the form `parse` reads back as
-/// the same [`Condition`].
-fn condition_text(condition: &Condition, num_clbits: usize) -> Result<String, ExportError> {
-    let Condition::Register { clbits, value } = condition else {
-        return Err(ExportError {
-            message: "classical variables and expressions are not exported yet".into(),
-        });
+/// The name of the whole register `c`, for `clbits` that are exactly its bits in order.
+fn whole_register(clbits: &[usize], num_clbits: usize) -> Result<String, ExportError> {
+    if !clbits.is_empty() && clbits.iter().copied().eq(0..num_clbits) {
+        Ok("c".into())
+    } else {
+        Err(ExportError {
+            message:
+                "an expression or store may use only the whole register or one clbit to be exported"
+                    .into(),
+        })
+    }
+}
+
+/// Binding strength of an operator, loosest first (the parser's `LEVELS`).
+fn precedence(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::LogicOr => 1,
+        BinaryOp::LogicAnd => 2,
+        BinaryOp::BitOr => 3,
+        BinaryOp::BitXor => 4,
+        BinaryOp::BitAnd => 5,
+        BinaryOp::Eq | BinaryOp::Ne => 6,
+        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => 7,
+        BinaryOp::Shl | BinaryOp::Shr => 8,
+        BinaryOp::Add | BinaryOp::Sub => 9,
+        BinaryOp::Mul | BinaryOp::Div => 10,
+    }
+}
+
+fn operator(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::LogicOr => "||",
+        BinaryOp::LogicAnd => "&&",
+        BinaryOp::BitOr => "|",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::Eq => "==",
+        BinaryOp::Ne => "!=",
+        BinaryOp::Lt => "<",
+        BinaryOp::Le => "<=",
+        BinaryOp::Gt => ">",
+        BinaryOp::Ge => ">=",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
+        BinaryOp::Add => "+",
+        BinaryOp::Sub => "-",
+        BinaryOp::Mul => "*",
+        BinaryOp::Div => "/",
+    }
+}
+
+/// Strength of a unary operator, above every binary one.
+const UNARY: u8 = 11;
+
+/// `expr` in OpenQASM 3, parenthesised only where a parent binding at least `min`
+/// requires it (every binary level is left-associative, so a right operand of the
+/// same level is parenthesised).
+fn expr_text(expr: &Expr, circuit: &Circuit, min: u8) -> Result<String, ExportError> {
+    Ok(match expr {
+        Expr::Literal {
+            ty: ClassicalType::Bool,
+            value,
+        } => (*value != 0).to_string(),
+        Expr::Literal {
+            ty: ClassicalType::Uint(width),
+            value,
+        } => {
+            // The parser reads a bare integer as the narrowest `uint`; a wider literal
+            // keeps its type through a cast.
+            let narrowest = (64 - value.leading_zeros()).max(1);
+            if u32::from(*width) == narrowest {
+                value.to_string()
+            } else {
+                format!("uint[{width}]({value})")
+            }
+        }
+        Expr::Clbit(c) => format!("c[{c}]"),
+        Expr::Register(clbits) => whole_register(clbits, circuit.num_clbits())?,
+        Expr::Var(v) => circuit.vars()[v.0 as usize].name.clone(),
+        Expr::Unary(op, operand) => {
+            let sign = match op {
+                UnaryOp::BitNot => "~",
+                UnaryOp::LogicNot => "!",
+            };
+            format!("{sign}{}", expr_text(operand, circuit, UNARY)?)
+        }
+        Expr::Binary(op, lhs, rhs) => {
+            let level = precedence(*op);
+            let text = format!(
+                "{} {} {}",
+                expr_text(lhs, circuit, level)?,
+                operator(*op),
+                expr_text(rhs, circuit, level + 1)?
+            );
+            if level < min {
+                format!("({text})")
+            } else {
+                text
+            }
+        }
+        Expr::Cast(ClassicalType::Bool, operand) => {
+            format!("bool({})", expr_text(operand, circuit, 0)?)
+        }
+        Expr::Cast(ClassicalType::Uint(n), operand) => {
+            format!("uint[{n}]({})", expr_text(operand, circuit, 0)?)
+        }
+    })
+}
+
+/// The `(clbit, required value)` pairs of an expression made only of the M11 condition
+/// forms (`c[i]`, `!c[i]`, `c == k`, joined by `&&`), which `parse` reads back as a
+/// register condition; `None` for any other expression.
+fn register_terms(expr: &Expr, num_clbits: usize) -> Option<Vec<(usize, bool)>> {
+    match expr {
+        Expr::Clbit(c) => Some(vec![(*c, true)]),
+        Expr::Unary(UnaryOp::LogicNot, inner) => match **inner {
+            Expr::Clbit(c) => Some(vec![(c, false)]),
+            _ => None,
+        },
+        Expr::Binary(BinaryOp::Eq, lhs, rhs) => match (&**lhs, &**rhs) {
+            (Expr::Register(clbits), Expr::Literal { value, .. })
+                if clbits.iter().copied().eq(0..num_clbits) =>
+            {
+                Some(
+                    clbits
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &c)| (c, value >> k & 1 == 1))
+                        .collect(),
+                )
+            }
+            _ => None,
+        },
+        Expr::Binary(BinaryOp::LogicAnd, lhs, rhs) => {
+            let mut terms = register_terms(lhs, num_clbits)?;
+            terms.extend(register_terms(rhs, num_clbits)?);
+            Some(terms)
+        }
+        _ => None,
+    }
+}
+
+/// A condition on register `c` of the circuit's clbits, in the form `parse` reads back
+/// as the same [`Condition`] (an expression condition as the same expression, or, when
+/// it is made of M11 forms only, as the equivalent register condition).
+fn condition_text(condition: &Condition, circuit: &Circuit) -> Result<String, ExportError> {
+    let num_clbits = circuit.num_clbits();
+    let (clbits, value) = match condition {
+        Condition::Register { clbits, value } => (clbits, value),
+        Condition::Expr(expr) => {
+            if let Some(terms) = register_terms(expr, num_clbits) {
+                let mut seen: Vec<(usize, bool)> = Vec::new();
+                for (clbit, bit) in terms {
+                    match seen.iter().find(|(c, _)| *c == clbit) {
+                        Some(&(_, other)) if other != bit => {
+                            return Err(ExportError {
+                                message: format!(
+                                    "the condition requires clbit {clbit} to be both 0 and 1, which OpenQASM here reads as an error"
+                                ),
+                            })
+                        }
+                        _ => seen.push((clbit, bit)),
+                    }
+                }
+            }
+            return expr_text(expr, circuit, 0);
+        }
     };
     let bit = |k: usize| value >> k & 1 == 1;
     let term = |k: usize, clbit: usize| {
