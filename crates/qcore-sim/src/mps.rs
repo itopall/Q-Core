@@ -628,6 +628,7 @@ impl MpsState {
             | Op::While { .. }
             | Op::For { .. }
             | Op::Switch { .. }
+            | Op::Store { .. }
             | Op::Break
             | Op::Continue => return Err(SimError::NonUnitaryCircuit),
         }
@@ -1202,6 +1203,7 @@ impl Fuser {
             | Op::While { .. }
             | Op::For { .. }
             | Op::Switch { .. }
+            | Op::Store { .. }
             | Op::Break
             | Op::Continue => return Err(SimError::NonUnitaryCircuit),
         };

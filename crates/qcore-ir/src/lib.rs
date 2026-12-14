@@ -2,8 +2,12 @@
 //!
 //! Qubit `q` is bit `q` of a basis-state index (little-endian, Qiskit ordering).
 
+mod classical;
 mod pauli;
 
+pub use classical::{
+    BinaryOp, ClassicalType, Env, EvalError, Expr, Target, UnaryOp, Value, Var, VarDecl,
+};
 pub use pauli::{sparse_label, Observable, PauliString};
 
 use std::fmt;
@@ -194,19 +198,23 @@ impl Duration {
 /// Deepest nesting of [`Op::IfElse`] blocks [`Circuit::push`] accepts.
 pub const MAX_NESTING: usize = 16;
 
-/// A classical condition: true when `clbits[i]` equals bit `i` of `value` for every
-/// `i` (little-endian, as Qiskit compares a register with an integer). A single clbit
-/// is a register of length one. [`Circuit::push`] checks it.
+/// A classical condition of an [`Op::IfElse`] or [`Op::While`].
+///
+/// [`Circuit::push`] checks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Condition {
-    pub clbits: Vec<Clbit>,
-    pub value: u64,
+pub enum Condition {
+    /// True when `clbits[i]` equals bit `i` of `value` for every `i` (little-endian, as
+    /// Qiskit compares a register with an integer). A single clbit is a register of
+    /// length one.
+    Register { clbits: Vec<Clbit>, value: u64 },
+    /// True when the expression, of type `Bool`, is true (M15).
+    Expr(Expr),
 }
 
 impl Condition {
     /// True when `clbit` holds `value`.
     pub fn bit(clbit: Clbit, value: bool) -> Self {
-        Self {
+        Condition::Register {
             clbits: vec![clbit],
             value: u64::from(value),
         }
@@ -214,15 +222,24 @@ impl Condition {
 
     /// True when the register `clbits` (bit `i` of `value` is `clbits[i]`) equals `value`.
     pub fn register(clbits: Vec<Clbit>, value: u64) -> Self {
-        Self { clbits, value }
+        Condition::Register { clbits, value }
     }
 
-    /// Evaluates the condition on `register` (every clbit in range, as `push` checked).
-    pub fn holds(&self, register: &[bool]) -> bool {
-        self.clbits
-            .iter()
-            .enumerate()
-            .all(|(i, &c)| register[c] == (self.value >> i & 1 == 1))
+    /// True when `expr` (of type `Bool`) is true.
+    pub fn expr(expr: Expr) -> Self {
+        Condition::Expr(expr)
+    }
+
+    /// Evaluates the condition on `env` (every clbit and variable in range, as `push`
+    /// checked).
+    pub fn eval(&self, env: &Env<'_>) -> Result<bool, EvalError> {
+        match self {
+            Condition::Register { clbits, value } => Ok(clbits
+                .iter()
+                .enumerate()
+                .all(|(i, &c)| env.register[c] == (value >> i & 1 == 1))),
+            Condition::Expr(e) => e.eval(env).map(|v| v != 0),
+        }
     }
 }
 
@@ -355,12 +372,19 @@ pub enum Op {
         range: LoopRange,
         body: Vec<Op>,
     },
-    /// Reads the register `clbits` (bit `i` of the value is `clbits[i]`) and runs the
-    /// first case that lists its value, else `default` (either may be empty).
+    /// Reads `value` (a register, bit `i` being `clbits[i]`, or an expression) and runs
+    /// the first case that lists it, else `default` (either may be empty).
     Switch {
-        clbits: Vec<Clbit>,
+        value: Value,
         cases: Vec<Case>,
         default: Vec<Op>,
+    },
+    /// Evaluates `value` and writes it to `target` (M15). A classical step: it draws no
+    /// random number and applies no gate error. `push` checks that the value needs no
+    /// cast to fit the target.
+    Store {
+        target: Target,
+        value: Expr,
     },
     /// Leaves the innermost [`Op::While`] or [`Op::For`]; valid only inside one.
     Break,
@@ -395,10 +419,12 @@ impl Op {
         )
     }
 
-    /// True for every control-flow op: a block ([`Op::is_block`]) or a loop jump
-    /// (`Break`, `Continue`, which a [`Circuit::loop_body`] may hold at its top level).
+    /// True for every op that makes a run follow the classical state: a block
+    /// ([`Op::is_block`]), a loop jump (`Break`, `Continue`, which a
+    /// [`Circuit::loop_body`] may hold at its top level) or a [`Op::Store`]. Fast paths
+    /// that sample terminal measurements are off for a circuit with one.
     pub fn is_control_flow(&self) -> bool {
-        self.is_block() || matches!(self, Op::Break | Op::Continue)
+        self.is_block() || matches!(self, Op::Break | Op::Continue | Op::Store { .. })
     }
 
     /// Qubits this operation acts on.
@@ -416,7 +442,7 @@ impl Op {
                 qubits.dedup();
                 qubits
             }
-            Op::Break | Op::Continue => Vec::new(),
+            Op::Break | Op::Continue | Op::Store { .. } => Vec::new(),
             Op::Mcp { ref qubits, .. } => qubits.clone(),
             Op::Gate { target, .. } => vec![target],
             Op::Cx { control, target } => vec![control, target],
@@ -428,12 +454,12 @@ impl Op {
         }
     }
 
-    /// True for operations that are not unitary (measure, reset) and for control flow
-    /// (block ops and loop jumps), which reads the classical register.
+    /// True for operations that are not unitary (measure, reset, store) and for control
+    /// flow (block ops and loop jumps), which reads the classical register.
     pub fn is_non_unitary(&self) -> bool {
         matches!(
             self,
-            Op::Measure { .. } | Op::Reset { .. } | Op::Break | Op::Continue
+            Op::Measure { .. } | Op::Reset { .. } | Op::Store { .. } | Op::Break | Op::Continue
         ) || self.is_block()
     }
 
@@ -539,6 +565,24 @@ pub enum IrError {
     },
     /// A `Break` or `Continue` outside every loop body.
     JumpOutsideLoop,
+    /// An expression names a variable the circuit has not declared.
+    UnknownVar {
+        var: u32,
+    },
+    /// A variable name is declared twice.
+    DuplicateVar {
+        name: String,
+    },
+    /// A variable's initial value does not fit its type, or its type is not valid.
+    InitOutOfRange {
+        name: String,
+        init: u64,
+    },
+    /// An expression is refused by the typing rules (the message says why).
+    ExprType(String),
+    /// A `Store` value does not fit the target's type without a cast, or an `if` /
+    /// `while` condition is not a `Bool`.
+    StoreType(String),
 }
 
 impl fmt::Display for IrError {
@@ -610,6 +654,16 @@ impl fmt::Display for IrError {
             IrError::JumpOutsideLoop => {
                 write!(f, "break and continue are only valid inside a loop body")
             }
+            IrError::UnknownVar { var } => write!(f, "variable {var} is not declared"),
+            IrError::DuplicateVar { name } => write!(f, "variable {name:?} is declared twice"),
+            IrError::InitOutOfRange { name, init } => {
+                write!(
+                    f,
+                    "initial value {init} of variable {name:?} does not fit its type"
+                )
+            }
+            IrError::ExprType(message) => write!(f, "expression type error: {message}"),
+            IrError::StoreType(message) => write!(f, "type error: {message}"),
         }
     }
 }
@@ -625,6 +679,7 @@ pub struct Circuit {
     num_clbits: usize,
     num_params: usize,
     ops: Vec<Op>,
+    vars: Vec<VarDecl>,
     /// A loop body built on its own: `Break` / `Continue` are accepted at the top level.
     loop_body: bool,
 }
@@ -636,6 +691,7 @@ impl Circuit {
             num_clbits,
             num_params: 0,
             ops: Vec::new(),
+            vars: Vec::new(),
             loop_body: false,
         }
     }
@@ -651,10 +707,11 @@ impl Circuit {
         }
     }
 
-    /// An empty circuit with this one's qubit and clbit counts that accepts the same ops
-    /// (a loop body stays a loop body).
+    /// An empty circuit with this one's qubit and clbit counts and variables that accepts
+    /// the same ops (a loop body stays a loop body).
     pub fn empty_like(&self) -> Self {
         Self {
+            vars: self.vars.clone(),
             loop_body: self.loop_body,
             ..Self::new(self.num_qubits, self.num_clbits)
         }
@@ -682,15 +739,44 @@ impl Circuit {
         &self.ops
     }
 
+    /// The declared variables, [`Var`] `i` being `vars()[i]`.
+    pub fn vars(&self) -> &[VarDecl] {
+        &self.vars
+    }
+
+    /// Declares a variable of type `ty` that holds `init` when a run starts. Names are
+    /// distinct; a variable belongs to the whole circuit, not to a block. Declare it
+    /// before building the ops that use it.
+    pub fn declare_var(
+        &mut self,
+        name: impl Into<String>,
+        ty: ClassicalType,
+        init: u64,
+    ) -> Result<Var, IrError> {
+        let name = name.into();
+        if !ty.is_valid() || !ty.fits(init) {
+            return Err(IrError::InitOutOfRange { name, init });
+        }
+        if self.vars.iter().any(|d| d.name == name) {
+            return Err(IrError::DuplicateVar { name });
+        }
+        let var = Var(self.vars.len() as u32);
+        self.vars.push(VarDecl { name, ty, init });
+        Ok(var)
+    }
+
     /// True when the circuit contains a measurement, reset or conditional block.
     pub fn has_non_unitary(&self) -> bool {
         self.ops.iter().any(Op::is_non_unitary)
     }
 
     /// True when the circuit contains control flow: an [`Op::IfElse`], [`Op::While`],
-    /// [`Op::For`] or [`Op::Switch`] (loop jumps only occur inside them).
+    /// [`Op::For`] or [`Op::Switch`] (loop jumps only occur inside them), or an
+    /// [`Op::Store`], which reads the classical register as a condition does.
     pub fn has_conditions(&self) -> bool {
-        self.ops.iter().any(Op::is_block)
+        self.ops
+            .iter()
+            .any(|op| op.is_block() || matches!(op, Op::Store { .. }))
     }
 
     /// True when the circuit contains an [`Op::While`] or [`Op::For`] at any depth: the
@@ -724,6 +810,10 @@ impl Circuit {
         match op {
             Op::Break | Op::Continue if !in_loop => return Err(IrError::JumpOutsideLoop),
             Op::Break | Op::Continue => return Ok(0),
+            Op::Store { target, value } => {
+                self.check_store(target, value)?;
+                return Ok(0);
+            }
             _ if !op.is_block() => return self.check_simple(op),
             _ => {}
         }
@@ -747,7 +837,7 @@ impl Circuit {
                 }
                 body_in_loop = true;
             }
-            Op::Switch { clbits, cases, .. } => self.check_switch(clbits, cases)?,
+            Op::Switch { value, cases, .. } => self.check_switch(value, cases)?,
             _ => unreachable!("is_block covers exactly the four block ops"),
         }
         let mut num_params = 0;
@@ -759,18 +849,27 @@ impl Circuit {
         Ok(num_params)
     }
 
-    fn check_switch(&self, clbits: &[Clbit], cases: &[Case]) -> Result<(), IrError> {
-        // The clbits obey a condition's rules; the value 0 always fits.
-        self.check_condition(&Condition::register(clbits.to_vec(), 0))?;
-        let len = clbits.len();
+    fn check_switch(&self, value: &Value, cases: &[Case]) -> Result<(), IrError> {
+        let len = value.width(self.num_clbits, &self.vars)? as usize;
         let mut seen = std::collections::BTreeSet::new();
-        for &value in cases.iter().flat_map(|c| &c.values) {
-            if len < 64 && value >> len != 0 {
-                return Err(IrError::CaseValueOutOfRange { value, len });
+        for &v in cases.iter().flat_map(|c| &c.values) {
+            if len < 64 && v >> len != 0 {
+                return Err(IrError::CaseValueOutOfRange { value: v, len });
             }
-            if !seen.insert(value) {
-                return Err(IrError::DuplicateCaseValue { value });
+            if !seen.insert(v) {
+                return Err(IrError::DuplicateCaseValue { value: v });
             }
+        }
+        Ok(())
+    }
+
+    fn check_store(&self, target: &Target, value: &Expr) -> Result<(), IrError> {
+        let to = target.ty(self.num_clbits, &self.vars)?;
+        let from = value.ty(self.num_clbits, &self.vars)?;
+        if !classical::store_accepts(to, from) {
+            return Err(IrError::StoreType(format!(
+                "a {from} value does not fit a {to} target without a cast"
+            )));
         }
         Ok(())
     }
@@ -815,31 +914,22 @@ impl Circuit {
     }
 
     fn check_condition(&self, condition: &Condition) -> Result<(), IrError> {
-        let len = condition.clbits.len();
-        if len == 0 {
-            return Err(IrError::EmptyCondition);
-        }
-        if len > 64 {
-            return Err(IrError::ConditionTooWide { len });
-        }
-        for (i, &clbit) in condition.clbits.iter().enumerate() {
-            if clbit >= self.num_clbits {
-                return Err(IrError::ClbitOutOfRange {
-                    clbit,
-                    num_clbits: self.num_clbits,
-                });
+        match condition {
+            Condition::Register { clbits, value } => {
+                classical::check_clbits(clbits, self.num_clbits)?;
+                let len = clbits.len();
+                if len < 64 && value >> len != 0 {
+                    return Err(IrError::ConditionValueOutOfRange { value: *value, len });
+                }
+                Ok(())
             }
-            if condition.clbits[..i].contains(&clbit) {
-                return Err(IrError::DuplicateClbit { clbit });
-            }
+            Condition::Expr(e) => match e.ty(self.num_clbits, &self.vars)? {
+                ClassicalType::Bool => Ok(()),
+                ty => Err(IrError::StoreType(format!(
+                    "a condition must be a bool, got {ty} (cast it explicitly)"
+                ))),
+            },
         }
-        if len < 64 && condition.value >> len != 0 {
-            return Err(IrError::ConditionValueOutOfRange {
-                value: condition.value,
-                len,
-            });
-        }
-        Ok(())
     }
 
     /// A copy with every parameter replaced by `values[index]`; the result has no parameters.
@@ -858,6 +948,7 @@ impl Circuit {
             num_clbits: self.num_clbits,
             num_params: 0,
             ops: self.ops.iter().map(|op| bind_op(op, values)).collect(),
+            vars: self.vars.clone(),
             loop_body: self.loop_body,
         })
     }
@@ -1021,11 +1112,27 @@ impl Circuit {
         cases: Vec<Case>,
         default: Vec<Op>,
     ) -> Result<&mut Self, IrError> {
+        self.switch_on(Value::Register(clbits), cases, default)
+    }
+
+    /// Runs the case that lists `value`, a register or an expression, else `default`
+    /// (see [`Op::Switch`]).
+    pub fn switch_on(
+        &mut self,
+        value: Value,
+        cases: Vec<Case>,
+        default: Vec<Op>,
+    ) -> Result<&mut Self, IrError> {
         self.push(Op::Switch {
-            clbits,
+            value,
             cases,
             default,
         })
+    }
+
+    /// Evaluates `value` and writes it to `target` (see [`Op::Store`]).
+    pub fn store(&mut self, target: Target, value: Expr) -> Result<&mut Self, IrError> {
+        self.push(Op::Store { target, value })
     }
 
     /// Measures qubit `i` into clbit `i` for every qubit.
@@ -1076,11 +1183,11 @@ fn bind_op(op: &Op, values: &[f64]) -> Op {
             body: bind_body(body, values),
         },
         Op::Switch {
-            ref clbits,
+            ref value,
             ref cases,
             ref default,
         } => Op::Switch {
-            clbits: clbits.clone(),
+            value: value.clone(),
             cases: cases
                 .iter()
                 .map(|c| Case::new(c.values.clone(), bind_body(&c.body, values)))
@@ -1093,6 +1200,10 @@ fn bind_op(op: &Op, values: &[f64]) -> Op {
 
 #[cfg(test)]
 mod tests {
+    fn holds(condition: &Condition, register: &[bool]) -> bool {
+        condition.eval(&Env::register_only(register)).unwrap()
+    }
+
     use super::*;
 
     #[test]
@@ -1268,13 +1379,13 @@ mod tests {
     #[test]
     fn conditions_compare_clbits_with_the_value_bits() {
         let reg = [true, false, true];
-        assert!(Condition::bit(0, true).holds(&reg));
-        assert!(Condition::bit(1, false).holds(&reg));
-        assert!(!Condition::bit(2, false).holds(&reg));
+        assert!(holds(&Condition::bit(0, true), &reg));
+        assert!(holds(&Condition::bit(1, false), &reg));
+        assert!(!holds(&Condition::bit(2, false), &reg));
         // Bit i of the value is clbits[i]: c2 c0 = 1 1, c1 c2 = 0 1.
-        assert!(Condition::register(vec![0, 2], 0b11).holds(&reg));
-        assert!(Condition::register(vec![1, 2], 0b10).holds(&reg));
-        assert!(!Condition::register(vec![1, 2], 0b01).holds(&reg));
+        assert!(holds(&Condition::register(vec![0, 2], 0b11), &reg));
+        assert!(holds(&Condition::register(vec![1, 2], 0b10), &reg));
+        assert!(!holds(&Condition::register(vec![1, 2], 0b01), &reg));
     }
 
     #[test]
@@ -1608,7 +1719,7 @@ mod tests {
             .for_loop(
                 LoopRange::new(0, 3),
                 vec![Op::Switch {
-                    clbits: vec![0],
+                    value: Value::Register(vec![0]),
                     cases: vec![Case::new(vec![1], vec![Op::Break])],
                     default: vec![Op::Continue],
                 }],
@@ -1628,7 +1739,7 @@ mod tests {
                 body: vec![inner],
             },
             _ => Op::Switch {
-                clbits: vec![0],
+                value: Value::Register(vec![0]),
                 cases: vec![Case::new(vec![0], vec![inner])],
                 default: Vec::new(),
             },
@@ -1674,7 +1785,7 @@ mod tests {
             body: vec![x_op(1), Op::Break],
         };
         let switch_op = Op::Switch {
-            clbits: vec![0, 1],
+            value: Value::Register(vec![0, 1]),
             cases: vec![
                 Case::new(vec![0], vec![x_op(2)]),
                 Case::new(vec![1], vec![x_op(0), x_op(2)]),

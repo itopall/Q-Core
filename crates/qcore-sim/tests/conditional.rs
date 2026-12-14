@@ -417,7 +417,7 @@ fn path(c: &Circuit, bits: &[bool]) -> Circuit {
                     then_ops,
                     else_ops,
                 } => {
-                    let body = if condition.holds(reg) {
+                    let body = if condition.eval(&qcore_ir::Env::register_only(reg)).unwrap() {
                         then_ops
                     } else {
                         else_ops
@@ -810,7 +810,7 @@ fn break_and_continue_leave_the_innermost_loop_through_nested_blocks() {
         vec![
             x(2),
             Op::Switch {
-                clbits: vec![1],
+                value: qcore_ir::Value::Register(vec![1]),
                 cases: vec![Case::new(vec![0], vec![Op::Break])],
                 default: vec![],
             },
@@ -961,7 +961,7 @@ fn loop_runs_do_not_depend_on_threads_blocking_or_remapping() {
             gate(Gate::Ry(Angle::from(0.7)), 4),
             Op::Measure { qubit: 5, clbit: 1 },
             Op::Switch {
-                clbits: vec![1],
+                value: qcore_ir::Value::Register(vec![1]),
                 cases: vec![Case::new(vec![1], vec![gate(Gate::T, 6)])],
                 default: vec![gate(Gate::Rx(Angle::from(1.1)), 5)],
             },

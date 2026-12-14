@@ -114,6 +114,11 @@ pub enum SimError {
     /// A [`qcore_ir::Circuit::loop_body`] run on its own reached a top-level `Break` or
     /// `Continue`.
     JumpOutsideLoop,
+    /// A `Div` met a zero divisor (`docs/classical-variables.md` D2).
+    DivisionByZero,
+    /// The run met a `Store` or an expression condition; execution of classical
+    /// variables is not implemented yet.
+    UnsupportedClassical,
 }
 
 impl fmt::Display for SimError {
@@ -183,6 +188,11 @@ impl fmt::Display for SimError {
             SimError::JumpOutsideLoop => write!(
                 f,
                 "a loop body circuit ran on its own reached `break` or `continue` outside any loop"
+            ),
+            SimError::DivisionByZero => write!(f, "an expression divided by zero"),
+            SimError::UnsupportedClassical => write!(
+                f,
+                "classical variables and expressions are not supported by this run yet"
             ),
             SimError::LoopLimit { max } => {
                 write!(f, "a while loop ran more than {max} iterations in one entry")

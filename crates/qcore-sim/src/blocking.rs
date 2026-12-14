@@ -90,6 +90,7 @@ impl Kernel {
             | Op::While { .. }
             | Op::For { .. }
             | Op::Switch { .. }
+            | Op::Store { .. }
             | Op::Break
             | Op::Continue => return Err(SimError::NonUnitaryCircuit),
         }))

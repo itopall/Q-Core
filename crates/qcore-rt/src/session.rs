@@ -624,17 +624,18 @@ fn map_op(op: &Op, qubits: &[usize]) -> Op {
             body: map_body(body, qubits),
         },
         Op::Switch {
-            ref clbits,
+            ref value,
             ref cases,
             ref default,
         } => Op::Switch {
-            clbits: clbits.clone(),
+            value: value.clone(),
             cases: cases
                 .iter()
                 .map(|c| Case::new(c.values.clone(), map_body(&c.body, qubits)))
                 .collect(),
             default: map_body(default, qubits),
         },
+        Op::Store { .. } => op.clone(),
         Op::Break => Op::Break,
         Op::Continue => Op::Continue,
     }

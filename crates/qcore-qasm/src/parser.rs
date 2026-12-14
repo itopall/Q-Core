@@ -2,7 +2,7 @@
 
 use crate::lexer::{lex, Tok, Token};
 use crate::ParseError;
-use qcore_ir::{Angle, Case, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit};
+use qcore_ir::{Angle, Case, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit, Value};
 use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// `(parameters, qubits)` of every supported gate from `stdgates.inc`, plus the
@@ -323,6 +323,7 @@ fn controlled(op: Op, c: &[usize]) -> Option<Vec<Op>> {
         | Op::Reset { .. }
         | Op::Delay { .. }
         | Op::Barrier
+        | Op::Store { .. }
         | Op::IfElse { .. }
         | Op::While { .. }
         | Op::For { .. }
@@ -1213,7 +1214,7 @@ impl Parser {
         }
         self.ops.push((
             Op::Switch {
-                clbits,
+                value: Value::Register(clbits),
                 cases,
                 default: default.unwrap_or_default(),
             },
@@ -1304,11 +1305,13 @@ impl Parser {
             self.next();
             let inner = self.condition()?;
             self.expect_sym(")")?;
-            return Ok(inner
-                .clbits
+            let Condition::Register { clbits, value } = inner else {
+                unreachable!("`condition` builds register conditions");
+            };
+            return Ok(clbits
                 .iter()
                 .enumerate()
-                .map(|(k, &c)| (c, inner.value >> k & 1 == 1))
+                .map(|(k, &c)| (c, value >> k & 1 == 1))
                 .collect());
         }
         let negated = self.is_sym("!");
