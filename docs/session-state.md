@@ -233,13 +233,13 @@ Where this record left room, or where reading the code corrected it:
   its snapshot of the state and the generator. A state-vector session whose noise is
   sampled during the run (Kraus channels, or gate errors and a loop) holds back the
   ops since the last Kraus channel, with their sampled Pauli errors, and runs them
-  before the next channel or the next op that reads the register; a `while` check
-  reached straight from the end of a block nested in the loop's body is evaluated
-  without running them, so an error there drops them, fusion on or off (found in the
-  review of #231, documented in #233 and checked by
-  `mid_run_errors_drop_the_trajectory_queue`; the missing flush is a defect listed
-  in `docs/DESIGN.md`). In every case the shared register and variables are
-  unchanged. One finding was a defect from before M16, fixed after
+  before the next channel and before every read of the register, so an error, found
+  at such a read, comes after them and the state keeps them, fusion on or off (found
+  in the review of #231, documented in #233, fixed in #235: before the fix a
+  read reached straight from the end of a nested block, such as the enclosing
+  `while` check, ran without that flush, read measurements too late and dropped the
+  held-back ops on an error; checked by `mid_run_errors_keep_the_trajectory_queue`).
+  In every case the shared register and variables are unchanged. One finding was a defect from before M16, fixed after
   this slice in #231: with cache blocking or remapping in use (a state vector wider
   than `block_qubits`, a density matrix wider than half of it), kernels waiting in the
   state's blocked run were neither applied nor discarded on the error, so the next run

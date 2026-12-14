@@ -844,6 +844,107 @@ fn break_and_continue_leave_the_innermost_loop_through_nested_blocks() {
     assert_eq!(deterministic(&c, true, None), [true]);
 }
 
+/// Control flow that reads the register right after a body closes — the enclosing
+/// `while` check, the block, switch or store after a block, the first op of a `for`
+/// body's next iteration, the op after a `break`, the check after a `continue` — reads
+/// the measurements before it. A Kraus model that never fires (amplitude damping on
+/// `h`, which these circuits do not use) runs them through the state vector's
+/// trajectory path, which holds measurements back until the register is read.
+#[test]
+fn reads_right_after_a_body_closes_see_the_measurements_before_them() {
+    use qcore_ir::{BinaryOp, ClassicalType, Expr, Target};
+    let idle = NoiseModel::new()
+        .with_gate_error(KrausChannel::amplitude_damping(0.05).unwrap(), &["h"], None)
+        .unwrap();
+    let measure = |qubit, clbit| Op::Measure { qubit, clbit };
+    let if_c0_x_q1 = || Op::IfElse {
+        condition: Condition::bit(0, true),
+        then_ops: vec![x(1)],
+        else_ops: vec![],
+    };
+    // `x q0; if (c1) {} else { measure q0 -> c0 }`: c0 is written inside a block.
+    let measured_in_a_block = || {
+        let mut c = Circuit::new(2, 2);
+        c.x(0).unwrap();
+        c.if_else(Condition::bit(1, true), vec![], vec![measure(0, 0)])
+            .unwrap();
+        c
+    };
+    let mut cases = Vec::new();
+
+    // x q0; while (c0 == 0) { if (c1) {} else { n = n + 1; measure q0 -> c0 } }
+    let mut c = Circuit::new(2, 2);
+    let n = c.declare_var("n", ClassicalType::Uint(4), 0).unwrap();
+    c.x(0).unwrap();
+    c.while_loop(
+        Condition::bit(0, false),
+        vec![Op::IfElse {
+            condition: Condition::bit(1, true),
+            then_ops: vec![],
+            else_ops: vec![
+                Op::Store {
+                    target: Target::Var(n),
+                    value: Expr::binary(BinaryOp::Add, Expr::var(n), Expr::uint(1)),
+                },
+                measure(0, 0),
+            ],
+        }],
+    )
+    .unwrap();
+    cases.push(("while check after a nested block", c, [true, false]));
+
+    // ...; if (c0) { x q1 }; measure q1 -> c1
+    let mut c = measured_in_a_block();
+    c.push(if_c0_x_q1()).unwrap();
+    c.measure(1, 1).unwrap();
+    cases.push(("block after a block", c, [true, true]));
+
+    // ...; switch (c0) { case 1 { x q1 } }; measure q1 -> c1
+    let mut c = measured_in_a_block();
+    c.switch(vec![0], vec![Case::new(vec![1], vec![x(1)])], vec![])
+        .unwrap();
+    c.measure(1, 1).unwrap();
+    cases.push(("switch after a block", c, [true, true]));
+
+    // ...; c1 = c0
+    let mut c = measured_in_a_block();
+    c.store(Target::Clbit(1), Expr::clbit(0)).unwrap();
+    cases.push(("store after a block", c, [true, true]));
+
+    // x q0; for 0..2 { if (c0) { x q1 }; measure q0 -> c0 }; measure q1 -> c1
+    let mut c = Circuit::new(2, 2);
+    c.x(0).unwrap();
+    c.for_loop(LoopRange::new(0, 2), vec![if_c0_x_q1(), measure(0, 0)])
+        .unwrap();
+    c.measure(1, 1).unwrap();
+    cases.push(("next for iteration", c, [true, true]));
+
+    // x q0; while (c1 == 0) { measure q0 -> c0; break }; if (c0) { x q1 }; measure q1 -> c1
+    let mut c = Circuit::new(2, 2);
+    c.x(0).unwrap();
+    c.while_loop(Condition::bit(1, false), vec![measure(0, 0), Op::Break])
+        .unwrap();
+    c.push(if_c0_x_q1()).unwrap();
+    c.measure(1, 1).unwrap();
+    cases.push(("block after a break", c, [true, true]));
+
+    // x q0; while (c0 == 0) { measure q0 -> c0; continue }
+    let mut c = Circuit::new(2, 2);
+    c.x(0).unwrap();
+    c.while_loop(Condition::bit(0, false), vec![measure(0, 0), Op::Continue])
+        .unwrap();
+    cases.push(("while check after a continue", c, [true, false]));
+
+    for (name, c, want) in cases {
+        assert_eq!(deterministic(&c, true, None), want, "{name}, noiseless");
+        assert_eq!(
+            deterministic(&c, true, Some(&idle)),
+            want,
+            "{name}, trajectory"
+        );
+    }
+}
+
 #[test]
 fn a_while_that_never_ends_fails_at_its_limit() {
     let mut c = Circuit::new(1, 1);

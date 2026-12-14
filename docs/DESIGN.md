@@ -577,16 +577,6 @@ matrix within 1e-10 where the reference is Aer's own density matrix.
 
 Known follow-ups:
 
-- State-vector trajectory runs (`NoiseModel::run_trajectory`: a model with Kraus
-  channels, or gate errors and a circuit with a loop) run their held-back ops before
-  an op that reads the register only when that op is the next one in the same body.
-  A `while` check reached straight from the end of a block nested in the loop's body
-  (and the next iteration's first ops, which `Frames::next` takes in the same call)
-  reads the register before the held-back measurements run: with `x q0` and
-  `while (c0 == 0) { if (c1) {} else { n = n + 1; measure q0 -> c0 } }`, the
-  noiseless run stops after one iteration, the trajectory loops until `LoopLimit`.
-  An error at such a check also drops the held-back ops (found in #233, see
-  `Session`'s "Errors in the middle of a run").
 - Beyond M15 (`docs/classical-variables.md`, "Out of scope"): a register or variable
   shared across `Session::apply` calls, floating-point, angle and signed `int`
   variables, unary minus, the `for` loop variable, `Index` expressions and bit slicing,

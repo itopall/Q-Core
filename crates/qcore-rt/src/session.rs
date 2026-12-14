@@ -92,11 +92,10 @@ use qcore_sim::{
 /// With fusion, a gate still waiting in the fuser is dropped. A state-vector session
 /// whose noise is sampled during the run (a noise model with Kraus channels, or gate
 /// errors and a circuit with a loop) also holds back the ops since the last Kraus
-/// channel, with their sampled Pauli errors, and runs them before the next channel or
-/// the next op that reads the register; but a `while` check reached straight from the
-/// end of a block nested in the loop's body is evaluated without running them (a known
-/// defect, listed in `docs/DESIGN.md`), so an error there drops them, fusion on or
-/// off, while the draws of their errors stay taken. Cache blocking and remapping change
+/// channel, with their sampled Pauli errors, and runs them before the next channel and
+/// before every read of the register (a condition, a `while` check, a switch, a
+/// store); such a read is where a run fails, so the state keeps them, fusion on or
+/// off. Cache blocking and remapping change
 /// none of this: the kernels still waiting in the blocked run are applied before the
 /// error is returned, so the state is bitwise the one an unblocked run leaves. In every
 /// case the shared register and variables are left as they were before the call.

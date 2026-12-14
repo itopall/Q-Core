@@ -625,12 +625,12 @@ fn sessions_without_shared_state_and_qubit_calls_are_unchanged() {
 /// A state-vector session whose noise is sampled during the run (a Kraus channel in
 /// the model, or gate errors and a loop in the circuit) queues the ops between noisy
 /// points and register reads, and runs that queue before each Kraus channel and before
-/// the next op that reads the register; a mid-run error drops the ops still queued,
-/// with fusion on or off, and ops before the last flush stay applied. Only a `while`
-/// check reached from the end of a nested block runs without that flush (a known
-/// defect in `docs/DESIGN.md`; its fix makes the `tail` rows keep `x q1`).
+/// every read of the register. A mid-run error is found at such a read, so the queue
+/// has run and the state keeps it, with fusion on or off, also when the read is a
+/// `while` check reached straight from the end of a nested block (`tail`, which
+/// dropped `x q1` before #235).
 #[test]
-fn mid_run_errors_drop_the_trajectory_queue() {
+fn mid_run_errors_keep_the_trajectory_queue() {
     // An amplitude-damping channel on `h`, which neither circuit uses: the model
     // samples during the run, and no channel changes the state.
     let kraus = || {
@@ -651,8 +651,8 @@ fn mid_run_errors_drop_the_trajectory_queue() {
         )
         .unwrap();
     // `x q0; z = 1; while (1 / z == 1) { if (c0) {} else { z = 0; x q1 } }`: `x q1`
-    // is queued after the last read, and the `while` check that ends the body (no
-    // read flushes the queue before it) divides by zero.
+    // is queued after the last read in the body, and the `while` check that follows
+    // the nested block divides by zero after running it.
     let mut tail = Circuit::new(2, 1);
     let z = tail.declare_var("z", ClassicalType::Uint(2), 1).unwrap();
     let check = Condition::expr(Expr::binary(
@@ -681,8 +681,8 @@ fn mid_run_errors_drop_the_trajectory_queue() {
         (&divide, true, false, (1.0, 1.0)),
         (&divide, true, true, (1.0, 1.0)),
         (&tail, false, false, (1.0, 1.0)),
-        (&tail, true, false, (1.0, 0.0)),
-        (&tail, true, true, (1.0, 0.0)),
+        (&tail, true, false, (1.0, 1.0)),
+        (&tail, true, true, (1.0, 1.0)),
     ];
     for (c, noisy, fuse, want) in cases {
         for shared in [false, true] {
@@ -693,6 +693,53 @@ fn mid_run_errors_drop_the_trajectory_queue() {
             assert_eq!(s.apply(c), Err(qcore_sim::SimError::DivisionByZero));
             let got = (s.probability(0).unwrap(), s.probability(1).unwrap());
             assert_eq!(got, want, "noisy {noisy}, fuse {fuse}, shared {shared}");
+        }
+    }
+}
+
+/// A noisy state-vector session reads a measurement made in a nested block at the
+/// `while` check right after it, as a noiseless one does: `x q0; while (c0 == 0) {
+/// if (c1) {} else { n = n + 1; measure q0 -> c0 } }` runs once (it looped until
+/// `LoopLimit` before #235). The Kraus channel sits on `h`, which the circuit
+/// does not use, so only the trajectory path differs.
+#[test]
+fn noisy_sessions_read_measurements_made_in_a_nested_block() {
+    let idle = || {
+        NoiseModel::new()
+            .with_gate_error(KrausChannel::amplitude_damping(0.05).unwrap(), &["h"], None)
+            .unwrap()
+    };
+    let mut c = Circuit::new(1, 2);
+    let n = c.declare_var("n", ClassicalType::Uint(4), 0).unwrap();
+    c.x(0).unwrap();
+    c.while_loop(
+        Condition::bit(0, false),
+        vec![Op::IfElse {
+            condition: Condition::bit(1, true),
+            then_ops: vec![],
+            else_ops: vec![
+                Op::Store {
+                    target: Target::Var(n),
+                    value: Expr::binary(Add, Expr::var(n), Expr::uint(1)),
+                },
+                Op::Measure { qubit: 0, clbit: 0 },
+            ],
+        }],
+    )
+    .unwrap();
+    for fuse in [false, true] {
+        for noisy in [false, true] {
+            for shared in [false, true] {
+                let what = format!("fuse {fuse}, noisy {noisy}, shared {shared}");
+                let mut s = session(Kind::StateVector, 1, 5, fuse, noisy.then(idle));
+                if shared {
+                    s.share_classical_of(&c).unwrap();
+                }
+                assert_eq!(s.apply(&c), Ok(vec![true, false]), "{what}");
+                if shared {
+                    assert_eq!(s.value(n), Ok(1), "{what}");
+                }
+            }
         }
     }
 }

@@ -40,16 +40,18 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   and the next run applied them, so the state a failed run left depended on the block
   size, and a state vector's reads and `measure` skipped them until then.
   ([#231](https://github.com/itopall/Q-Core/issues/231))
-
-### Known limitations
-
-- On a state-vector session or run whose noise is sampled during the run (Kraus
-  channels, or gate errors and a loop), a `while` check reached straight from the end
-  of a block nested in the loop's body reads the register before the ops held back
-  since the last Kraus channel run, so it can read a measurement too late, and an
-  error there drops those ops. `Session`'s "Errors in the middle of a run" says so;
-  the fix is a follow-up in [docs/DESIGN.md](docs/DESIGN.md).
-  ([#233](https://github.com/itopall/Q-Core/issues/233))
+- A state-vector run or session whose noise is sampled during the run (Kraus channels,
+  or gate errors and a loop) now runs the ops it holds back (gates, measurements,
+  sampled Pauli errors) before every read of the register. Before, a read reached
+  straight from the end of a nested block (the enclosing `while` check, the block,
+  switch or store after a block, the first block of a `for` body's next iteration,
+  the op after a `break`, the check after a `continue`) ran without them, so it could
+  read a measurement too late: `x q0; while (c0 == 0) { if (c1) {} else { measure q0
+  -> c0 } }` looped until `LoopLimit` instead of stopping after one iteration, and an
+  error at such a read dropped the held-back ops. Counts per seed change only for
+  circuits that reach such a read while ops are held back.
+  ([#233](https://github.com/itopall/Q-Core/issues/233) found it,
+  [#235](https://github.com/itopall/Q-Core/issues/235))
 
 ## [0.12.0] — 2026-12-14
 
