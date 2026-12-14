@@ -9,7 +9,20 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 Milestone M15, classical variables and expressions, designed in
 [docs/classical-variables.md](docs/classical-variables.md)
-([#207](https://github.com/itopall/Q-Core/issues/207)); in progress.
+([#207](https://github.com/itopall/Q-Core/issues/207),
+[#208](https://github.com/itopall/Q-Core/pull/208)): typed `bool` and `uint[n]`
+variables, a `Store` op, and expressions over clbits, registers, variables and
+literals as `if`, `while` and `switch` conditions, in the IR, on every backend, in the
+OpenQASM 3 subset and in Python.
+
+**Reproducibility.** Counts per seed of circuits without variables equal 0.11.0's on
+every backend: no kernel, sampler or RNG use changed. A run with variables is bitwise the
+straight-line circuit of its path and independent of the thread count, fusion, blocking
+and remapping; variables are not in the counts and reset on every run and every
+`Session::apply`. Matches Aer's `density_matrix` method within 1e-10 and the trajectory
+backends within 5σ on the M15 fixture cases.
+
+### Added
 
 - **IR** ([#213](https://github.com/itopall/Q-Core/issues/213)): `ClassicalType`
   (`Bool`, `Uint(1..=64)`), `Var`, `Expr` with Qiskit's typing rules, `Target`,
@@ -41,6 +54,15 @@ Milestone M15, classical variables and expressions, designed in
   variant; `Condition::holds` is `Condition::eval`; `Op::Switch` holds `value: Value`
   instead of `clbits`; `Op`, `IrError` and `SimError` gained variants, so exhaustive
   matches need new arms; `Frames::next` and the cursors' `advance` are crate-private.
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). New with M15: variables are
+`bool` or `uint[n]` (n ≤ 64) only, with no floating-point, angle or signed types; they are
+circuit-wide, not scoped to a block, and are not shared across `Session::apply` calls;
+there is no measurement directly into a variable, no bit indexing or slicing, and
+`input uint[n]` is an error. In Python, every comparison builds an expression, so an
+`Expr` has no truth value and no hash. The limitations listed for 0.11.0 still apply.
 
 ## [0.11.0] — 2026-12-13
 
