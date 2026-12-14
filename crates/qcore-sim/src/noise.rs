@@ -1324,7 +1324,8 @@ impl NoiseModel {
     /// noisy points run fused; at each Kraus channel the queued ops run and a Kraus
     /// operator is sampled (one draw); Pauli errors are sampled when their op is reached
     /// (one draw per channel) and queued as gates. Before control flow reads the
-    /// register (a condition, a `while` check, a switch) the queued ops run; only the ops
+    /// register (a condition, a `while` check, a switch, a store) the queued ops run,
+    /// wherever the read happens, right after a body closes included; only the ops
     /// a path reaches run, each with its errors (`docs/control-flow.md`, D4).
     /// Measurements write into `clbits`; the variables start as `values` and hold
     /// their final values at the end.
@@ -1506,11 +1507,11 @@ impl Trajectory<'_> {
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
         loop {
-            if frames.reads_register() {
-                // Queued measurements write the register control flow is about to read.
-                self.flush(state, rng, clbits)?;
-            }
-            let Some(op) = frames.next(clbits)? else {
+            // Queued measurements write the register control flow is about to read: run
+            // them before every read, including the reads `next` makes after a body
+            // closes (the enclosing `while` check, the block after a block).
+            let Some(op) = frames.next_with(clbits, |register| self.flush(state, rng, register))?
+            else {
                 return Ok(());
             };
             let before = is_before(op);

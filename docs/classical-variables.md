@@ -290,7 +290,8 @@ Decisions the execution slice (#215) made:
   copy, so the tree, `outcome_average` and the trajectory paths need no new state, and
   the path key stays the register. `Frames::next` takes the register mutably, because a
   `Store` into a clbit or register writes it; `reads_register` is true before a
-  `Store`, so queued measurements run first.
+  `Store`, so queued measurements run first (since #235 the trajectory runs them
+  from `Frames::next_with`, right before every read).
 - The stabilizer program has `Step::Store(id)` with `Program::stores`, and its cursor
   holds the values the same way.
 - A `Store` never reaches a cursor's op loop: `Frames` (and the stabilizer cursor)

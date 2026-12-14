@@ -94,33 +94,34 @@ impl<'c> Frames<'c> {
             .any(|f| matches!(f.kind, Kind::While { .. }))
     }
 
-    /// True when the next call of [`Frames::next`] reads the register first: the next
-    /// op is an `IfElse`, `While` or `Switch`, or a `While` body ends. A caller that
-    /// queues measurements runs them before such a call.
-    pub(crate) fn reads_register(&self) -> bool {
-        let Some(top) = self.stack.last() else {
-            return false;
-        };
-        match top.ops.get(top.next) {
-            Some(op) => matches!(
-                op,
-                Op::IfElse { .. } | Op::While { .. } | Op::Switch { .. } | Op::Store { .. }
-            ),
-            None => matches!(top.kind, Kind::While { .. }),
-        }
-    }
-
     /// The next op of the path, evaluating each condition and switch on `register` and
     /// the variables when its block is reached and carrying out each `Store` (which may
     /// write `register`); `None` at the end of the circuit. Fails when a
     /// `While` entry would start more than `max_while_iterations` iterations.
     pub(crate) fn next(&mut self, register: &mut [bool]) -> Result<Option<&'c Op>, SimError> {
+        self.next_with(register, |_| Ok(()))
+    }
+
+    /// [`Self::next`], calling `before_read` with `register` right before each
+    /// evaluation that reads it: an `IfElse` or `While` condition (a `while` check at
+    /// the end of its body included), a `Switch` value or a `Store` value. One call of
+    /// `next` may evaluate several (a body that closes, then the check or block after
+    /// it). A caller that holds measurements back runs them in `before_read`, so every
+    /// read sees them; an error from `before_read` is returned before the evaluation.
+    pub(crate) fn next_with(
+        &mut self,
+        register: &mut [bool],
+        mut before_read: impl FnMut(&mut [bool]) -> Result<(), SimError>,
+    ) -> Result<Option<&'c Op>, SimError> {
         loop {
             let Some(top) = self.stack.last_mut() else {
                 return Ok(None);
             };
             let ops: &'c [Op] = top.ops;
             let Some(op) = ops.get(top.next) else {
+                if matches!(top.kind, Kind::While { .. }) {
+                    before_read(register)?;
+                }
                 self.end_of_body(register)?;
                 continue;
             };
@@ -131,6 +132,7 @@ impl<'c> Frames<'c> {
                     then_ops,
                     else_ops,
                 } => {
+                    before_read(register)?;
                     let body = if self.holds(condition, register)? {
                         then_ops
                     } else {
@@ -139,6 +141,7 @@ impl<'c> Frames<'c> {
                     self.open(body, Kind::Body);
                 }
                 Op::While { condition, body } => {
+                    before_read(register)?;
                     if self.holds(condition, register)? {
                         self.check_iterations(1)?;
                         self.open(
@@ -161,6 +164,7 @@ impl<'c> Frames<'c> {
                     cases,
                     default,
                 } => {
+                    before_read(register)?;
                     let value = value.eval(&self.env(register))?;
                     let body = cases
                         .iter()
@@ -169,6 +173,7 @@ impl<'c> Frames<'c> {
                     self.open(body, Kind::Body);
                 }
                 Op::Store { target, value } => {
+                    before_read(register)?;
                     let v = value.eval(&self.env(register))?;
                     match target {
                         Target::Var(var) => self.values[var.0 as usize] = v,
