@@ -7,7 +7,10 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use qcore_ir::{Angle, BinaryOp, Circuit, ClassicalType, Condition, Expr, Gate, Op, Target};
 use qcore_sim::gates::matrix;
-use qcore_sim::{Backend, DensityMatrix, SeededRng, SimOptions, StateVector, StateVectorBackend};
+use qcore_sim::{
+    Backend, DensityMatrix, KrausChannel, NoiseModel, PauliChannel, SeededRng, SimError,
+    SimOptions, StateVector, StateVectorBackend,
+};
 
 /// Straightforward loops over every index: slow, obviously correct.
 fn reference(circuit: &Circuit) -> Vec<Complex64> {
@@ -693,4 +696,326 @@ fn carried_classical_state_density_matrix_runs_do_not_depend_on_the_execution_mo
             }
         }
     }
+}
+
+/// The engines whose kernels go through a blocked run: the state vector, and the
+/// density matrix's 2n-qubit vector.
+trait Blocked: Clone + PartialEq + std::fmt::Debug {
+    fn zero(n: usize, options: SimOptions) -> Self;
+    fn run(
+        &mut self,
+        c: &Circuit,
+        noise: Option<&NoiseModel>,
+        rng: &mut SeededRng,
+    ) -> Result<Vec<bool>, SimError>;
+}
+
+impl Blocked for StateVector {
+    fn zero(n: usize, options: SimOptions) -> Self {
+        StateVector::zero_with(n, options).unwrap()
+    }
+
+    fn run(
+        &mut self,
+        c: &Circuit,
+        noise: Option<&NoiseModel>,
+        rng: &mut SeededRng,
+    ) -> Result<Vec<bool>, SimError> {
+        match noise {
+            Some(m) => self.run_circuit_with_noise(c, m, rng),
+            None => self.run_circuit(c, rng),
+        }
+    }
+}
+
+impl Blocked for DensityMatrix {
+    fn zero(n: usize, options: SimOptions) -> Self {
+        DensityMatrix::zero_with(n, options).unwrap()
+    }
+
+    fn run(
+        &mut self,
+        c: &Circuit,
+        noise: Option<&NoiseModel>,
+        rng: &mut SeededRng,
+    ) -> Result<Vec<bool>, SimError> {
+        match noise {
+            Some(m) => self.run_circuit_with_noise(c, m, rng),
+            None => self.run_circuit(c, rng),
+        }
+    }
+}
+
+/// A circuit that fails part-way on `n` qubits, the error it fails with, and the ops
+/// it runs before the error as a straight-line circuit.
+struct Failing {
+    circuit: Circuit,
+    error: SimError,
+    ran: Circuit,
+}
+
+/// The loop limit [`failing_circuits`] runs under, so the loop fails after three passes.
+const FAILING_LOOP_LIMIT: u64 = 3;
+
+/// Two circuits on `n` qubits that fail part-way, after a layer on every qubit, a
+/// measurement of the top qubit and a stretch on qubits 0–2 whose `mcp` the fuser
+/// cannot absorb (so with blocking, kernels are waiting in the run when the error is
+/// found): a division by zero, and a `while` loop on that stretch that never ends.
+fn failing_circuits(n: usize) -> [Failing; 2] {
+    let mcp = |lambda: f64| Op::Mcp {
+        qubits: vec![0, 1, 2],
+        lambda: Angle::from(lambda),
+    };
+    let stretch = vec![
+        Op::Gate {
+            gate: Gate::H,
+            target: 0,
+        },
+        Op::Cx {
+            control: 0,
+            target: 1,
+        },
+        Op::Gate {
+            gate: Gate::Ry(Angle::from(0.5)),
+            target: 2,
+        },
+        mcp(0.9),
+        Op::Cx {
+            control: 1,
+            target: 0,
+        },
+    ];
+    let start = || {
+        let mut c = Circuit::new(n, 1);
+        for q in 0..n {
+            c.ry(0.3 + 0.1 * q as f64, q).unwrap();
+        }
+        c.measure(n - 1, 0).unwrap();
+        for op in &stretch {
+            c.push(op.clone()).unwrap();
+        }
+        c
+    };
+
+    let ran = start();
+    let mut divide = start();
+    let v = divide.declare_var("v", ClassicalType::Uint(2), 0).unwrap();
+    let z = divide.declare_var("z", ClassicalType::Uint(2), 0).unwrap();
+    divide
+        .store(
+            Target::Var(v),
+            Expr::binary(BinaryOp::Div, Expr::uint(1), Expr::var(z)),
+        )
+        .unwrap()
+        .x(n - 1)
+        .unwrap();
+
+    let body = stretch[..3]
+        .iter()
+        .cloned()
+        .chain([mcp(0.4)])
+        .collect::<Vec<_>>();
+    let mut looped = start();
+    for _ in 0..FAILING_LOOP_LIMIT {
+        for op in &body {
+            looped.push(op.clone()).unwrap();
+        }
+    }
+    let mut forever = start();
+    let i = forever.declare_var("i", ClassicalType::Uint(2), 0).unwrap();
+    forever
+        .while_loop(
+            Condition::expr(Expr::binary(BinaryOp::Lt, Expr::var(i), Expr::uint(3))),
+            body,
+        )
+        .unwrap()
+        .x(n - 1)
+        .unwrap();
+
+    [
+        Failing {
+            circuit: divide,
+            error: SimError::DivisionByZero,
+            ran,
+        },
+        Failing {
+            circuit: forever,
+            error: SimError::LoopLimit {
+                max: FAILING_LOOP_LIMIT,
+            },
+            ran: looped,
+        },
+    ]
+}
+
+/// Runs `fail.circuit` from |0…0⟩ (it must fail with `fail.error`), then `next` on the
+/// same state and generator; returns the state after the failure, and the state and
+/// register after `next`.
+fn after_failure<E: Blocked>(
+    n: usize,
+    options: SimOptions,
+    fail: &Failing,
+    next: &Circuit,
+    noise: Option<&NoiseModel>,
+    seed: u64,
+) -> (E, E, Vec<bool>) {
+    let mut state = E::zero(n, options);
+    let mut rng = SeededRng::new(seed);
+    assert_eq!(
+        state.run(&fail.circuit, noise, &mut rng),
+        Err(fail.error.clone()),
+        "{options:?}"
+    );
+    let failed = state.clone();
+    let bits = state.run(next, noise, &mut rng).unwrap();
+    (failed, state, bits)
+}
+
+/// For each `(reference, modes)`: every mode leaves, after each failing circuit, and
+/// after the next run, bitwise the state (and register) the reference leaves. Without
+/// fusion and noise, the state after the failure is the state after the ops it ran.
+fn check_failed_runs<E: Blocked>(
+    n: usize,
+    next: &Circuit,
+    families: &[(SimOptions, Vec<SimOptions>)],
+) {
+    let limit = |o: SimOptions| SimOptions {
+        max_while_iterations: FAILING_LOOP_LIMIT,
+        ..o
+    };
+    let kraus = NoiseModel::new()
+        .with_gate_error(
+            KrausChannel::amplitude_damping(0.2).unwrap(),
+            &["h", "ry"],
+            None,
+        )
+        .unwrap();
+    let pauli = NoiseModel::new()
+        .with_gate_error(
+            PauliChannel::depolarizing(1, 0.3).unwrap(),
+            &["h", "ry"],
+            None,
+        )
+        .unwrap();
+    for fail in &failing_circuits(n) {
+        for noise in [None, Some(&kraus), Some(&pauli)] {
+            for seed in 0..6 {
+                for (reference, modes) in families {
+                    let want = after_failure::<E>(n, limit(*reference), fail, next, noise, seed);
+                    if noise.is_none() && !reference.fuse {
+                        let mut ran = E::zero(n, limit(*reference));
+                        ran.run(&fail.ran, None, &mut SeededRng::new(seed)).unwrap();
+                        assert_eq!(want.0, ran, "{:?}, seed {seed}", fail.error);
+                    }
+                    for &options in modes {
+                        assert_eq!(
+                            after_failure::<E>(n, limit(options), fail, next, noise, seed),
+                            want,
+                            "{:?}, noise {}, seed {seed}, {options:?}",
+                            fail.error,
+                            noise.is_some()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `o` without fusion.
+const fn unfused(o: SimOptions) -> SimOptions {
+    SimOptions {
+        fuse: false,
+        fuse_two_qubit: false,
+        ..o
+    }
+}
+
+#[test]
+fn a_failed_run_leaves_the_same_state_for_every_block_size() {
+    // #231: a run that fails part-way (`DivisionByZero`, `LoopLimit`) applies the
+    // kernels waiting in its blocked run before it returns, so the state it leaves,
+    // and the state after the next run, do not depend on the block size or
+    // remapping; noiseless, noisy (pre-sampled Paulis) and on the Kraus trajectory.
+    let mut next = Circuit::new(8, 2);
+    next.x(7).unwrap().h(0).unwrap().cx(0, 5).unwrap();
+    next.measure(0, 0).unwrap().measure(5, 1).unwrap();
+    check_failed_runs::<StateVector>(
+        8,
+        &next,
+        &[
+            (
+                SimOptions::PLAIN,
+                vec![
+                    SimOptions {
+                        block_qubits: 4,
+                        ..SimOptions::PLAIN
+                    },
+                    SimOptions {
+                        block_qubits: 2,
+                        ..SimOptions::PLAIN
+                    },
+                    unfused(BLOCKED_PARALLEL),
+                    unfused(BLOCKED_PARALLEL_NO_REMAP),
+                ],
+            ),
+            (
+                FORCED_PARALLEL,
+                vec![
+                    BLOCKED_PARALLEL,
+                    BLOCKED_PARALLEL_NO_REMAP,
+                    SimOptions {
+                        block_qubits: 2,
+                        ..BLOCKED_PARALLEL
+                    },
+                    SimOptions {
+                        block_qubits: 4,
+                        ..SEQUENTIAL_FULL_FUSION
+                    },
+                ],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_failed_density_matrix_run_leaves_the_same_state_for_every_block_size() {
+    // The density matrix queues its passes in the blocked run of its 8-qubit vector:
+    // a pass on qubits (q, q + 4) waits there once the chunk holds both (block size 5
+    // or 6, sequential), and every pass waits with remapping. Its reads flush that run
+    // first, so before #231 the passes a failed run left queued showed in `==` and
+    // were carried into the next call rather than read in the wrong order.
+    let mut next = Circuit::new(4, 2);
+    next.x(3).unwrap().h(0).unwrap().cx(0, 2).unwrap();
+    next.measure(0, 0).unwrap().measure(2, 1).unwrap();
+    check_failed_runs::<DensityMatrix>(
+        4,
+        &next,
+        &[
+            (
+                SimOptions::PLAIN,
+                vec![
+                    SimOptions {
+                        block_qubits: 6,
+                        ..SimOptions::PLAIN
+                    },
+                    SimOptions {
+                        block_qubits: 5,
+                        ..SimOptions::PLAIN
+                    },
+                    unfused(BLOCKED_PARALLEL),
+                ],
+            ),
+            (
+                FORCED_PARALLEL,
+                vec![
+                    BLOCKED_PARALLEL,
+                    SimOptions {
+                        block_qubits: 6,
+                        ..SEQUENTIAL_FULL_FUSION
+                    },
+                ],
+            ),
+        ],
+    );
 }

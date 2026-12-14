@@ -549,6 +549,45 @@ fn mid_run_errors_keep_the_ops_already_run() {
     }
 }
 
+/// #231: with cache blocking, a mid-run error applies the kernels still waiting in the
+/// blocked run before the call returns, so a state-vector session holds what it holds
+/// without blocking and the next call does not apply them later. (A density matrix
+/// flushes that run before every read, so a session cannot see the difference there;
+/// `kernel_equivalence.rs` checks both engines.)
+#[test]
+fn mid_run_errors_do_not_depend_on_the_block_size() {
+    // `x q0; v = 1 / z` (z = 0) on 8 qubits: with blocks of 4 qubits, `x q0` waits in
+    // the blocked run when the division fails.
+    let mut divide = Circuit::new(8, 0);
+    let v = divide.declare_var("v", ClassicalType::Uint(2), 0).unwrap();
+    let z = divide.declare_var("z", ClassicalType::Uint(2), 0).unwrap();
+    divide.x(0).unwrap();
+    divide
+        .store(
+            Target::Var(v),
+            Expr::binary(Div, Expr::uint(1), Expr::var(z)),
+        )
+        .unwrap();
+    let mut flip = Circuit::new(8, 0);
+    flip.x(7).unwrap();
+    for block_qubits in [0, 4] {
+        let options = SimOptions {
+            block_qubits,
+            ..SimOptions::PLAIN
+        };
+        let mut s = Session::with_options(8, 3, options).unwrap();
+        assert_eq!(s.apply(&divide), Err(qcore_sim::SimError::DivisionByZero));
+        assert_eq!(
+            s.probability(0).unwrap(),
+            1.0,
+            "block_qubits {block_qubits}"
+        );
+        s.apply(&flip).unwrap();
+        let got = (s.probability(0).unwrap(), s.probability(7).unwrap());
+        assert_eq!(got, (1.0, 1.0), "block_qubits {block_qubits}");
+    }
+}
+
 /// D6 and open point 5: without shared state every call starts from a zero register
 /// and the initial values, as in v0.12.0; with shared state, `measure` and `reset`
 /// still touch no register, noiseless or noisy, and a queued unitary call returns

@@ -284,6 +284,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
    Q-Core version and `SimOptions`. `tests/kernel_equivalence.rs` checks all modes
    against a naive reference and checks SIMD vs scalar, 1 vs 4 threads and blocked
    (with and without remapping) vs unblocked execution bitwise.
+   A run that fails part-way (a `while` loop past its limit, a division by zero)
+   applies the kernels still waiting in the blocked run before it returns the error
+   (#231), so the state it leaves holds every kernel emitted before the error,
+   bitwise as an unblocked run leaves it, and the next run starts from that state.
+   Discarding them instead would drop a set that depends on the chunk size and the
+   qubit map. Work still pending in the fuser is dropped, which depends on neither.
 7. **Parameters are indices with a coefficient:** an angle is a number or
    `coeff × params[index]`. A circuit is a reusable template; `bind` returns a
    numeric copy, and simulating an unbound circuit is an error. Names are left to

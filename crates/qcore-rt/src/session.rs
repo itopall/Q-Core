@@ -89,11 +89,11 @@ use qcore_sim::{
 /// vector, density matrix and stabilizer then keep the ops already run and the
 /// generator keeps the draws already taken; an MPS session does the same unless
 /// `fail_on_truncation` is set, in which case its state and generator are restored.
-/// With fusion, a gate still waiting in the fuser is dropped. With cache blocking or
-/// remapping in use (a state vector wider than `block_qubits`, a density matrix wider
-/// than half of it), kernels waiting in the blocked run stay in the state and are
-/// applied by the next call. In every case the shared register and variables are left
-/// as they were before the call.
+/// With fusion, a gate still waiting in the fuser is dropped. Cache blocking and
+/// remapping change none of this: the kernels still waiting in the blocked run are
+/// applied before the error is returned, so the state is bitwise the one an unblocked
+/// run leaves. In every case the shared register and variables are left as they were
+/// before the call.
 #[derive(Clone, Debug)]
 pub struct Session {
     state: Engine,
