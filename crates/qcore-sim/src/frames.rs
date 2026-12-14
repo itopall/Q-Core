@@ -3,17 +3,7 @@
 //! `docs/control-flow.md`).
 
 use crate::SimError;
-use qcore_ir::{Condition, Env, EvalError, Op, Value};
-
-/// Evaluates `condition` on the register; an expression condition is not executed yet.
-pub(crate) fn holds(condition: &Condition, register: &[bool]) -> Result<bool, SimError> {
-    match condition {
-        Condition::Register { .. } => condition
-            .eval(&Env::register_only(register))
-            .map_err(|EvalError::DivisionByZero| SimError::DivisionByZero),
-        Condition::Expr(_) => Err(SimError::UnsupportedClassical),
-    }
-}
+use qcore_ir::{Condition, Env, Op, Target, VarDecl};
 
 /// What an open body is, and what happens at its end.
 #[derive(Clone, Debug)]
@@ -51,11 +41,19 @@ pub(crate) struct Frames<'c> {
     stack: Vec<Frame<'c>>,
     /// The most iterations one entry of a `While` may run.
     max_while_iterations: u64,
+    /// The circuit's variable declarations, and their current values: the classical
+    /// state beside the clbit register (M15). A value is a function of the path taken,
+    /// so a cursor cloned at a branch carries its own.
+    decls: &'c [VarDecl],
+    values: Vec<u64>,
 }
 
 impl<'c> Frames<'c> {
-    pub(crate) fn new(ops: &'c [Op], max_while_iterations: u64) -> Self {
+    /// A cursor at the start of `ops`; every variable of `decls` holds its initial value.
+    pub(crate) fn new(ops: &'c [Op], max_while_iterations: u64, decls: &'c [VarDecl]) -> Self {
         Frames {
+            decls,
+            values: decls.iter().map(|d| d.init).collect(),
             stack: vec![Frame {
                 ops,
                 next: 0,
@@ -80,15 +78,19 @@ impl<'c> Frames<'c> {
             return false;
         };
         match top.ops.get(top.next) {
-            Some(op) => matches!(op, Op::IfElse { .. } | Op::While { .. } | Op::Switch { .. }),
+            Some(op) => matches!(
+                op,
+                Op::IfElse { .. } | Op::While { .. } | Op::Switch { .. } | Op::Store { .. }
+            ),
             None => matches!(top.kind, Kind::While { .. }),
         }
     }
 
-    /// The next op of the path, evaluating each condition and switch on `register`
-    /// when its block is reached; `None` at the end of the circuit. Fails when a
+    /// The next op of the path, evaluating each condition and switch on `register` and
+    /// the variables when its block is reached and carrying out each `Store` (which may
+    /// write `register`); `None` at the end of the circuit. Fails when a
     /// `While` entry would start more than `max_while_iterations` iterations.
-    pub(crate) fn next(&mut self, register: &[bool]) -> Result<Option<&'c Op>, SimError> {
+    pub(crate) fn next(&mut self, register: &mut [bool]) -> Result<Option<&'c Op>, SimError> {
         loop {
             let Some(top) = self.stack.last_mut() else {
                 return Ok(None);
@@ -105,7 +107,7 @@ impl<'c> Frames<'c> {
                     then_ops,
                     else_ops,
                 } => {
-                    let body = if holds(condition, register)? {
+                    let body = if self.holds(condition, register)? {
                         then_ops
                     } else {
                         else_ops
@@ -113,7 +115,7 @@ impl<'c> Frames<'c> {
                     self.open(body, Kind::Body);
                 }
                 Op::While { condition, body } => {
-                    if holds(condition, register)? {
+                    if self.holds(condition, register)? {
                         self.check_iterations(1)?;
                         self.open(
                             body,
@@ -135,17 +137,25 @@ impl<'c> Frames<'c> {
                     cases,
                     default,
                 } => {
-                    let Value::Register(clbits) = value else {
-                        return Err(SimError::UnsupportedClassical);
-                    };
-                    let value = qcore_ir::register_value(clbits, register);
+                    let value = value.eval(&self.env(register))?;
                     let body = cases
                         .iter()
                         .find(|c| c.values.contains(&value))
                         .map_or(default.as_slice(), |c| c.body.as_slice());
                     self.open(body, Kind::Body);
                 }
-                Op::Store { .. } => return Err(SimError::UnsupportedClassical),
+                Op::Store { target, value } => {
+                    let v = value.eval(&self.env(register))?;
+                    match target {
+                        Target::Var(var) => self.values[var.0 as usize] = v,
+                        Target::Clbit(c) => register[*c] = v != 0,
+                        Target::Register(clbits) => {
+                            for (i, &c) in clbits.iter().enumerate() {
+                                register[c] = v >> i & 1 == 1;
+                            }
+                        }
+                    }
+                }
                 Op::Break => {
                     self.unwind_to_loop()?;
                     self.stack.pop();
@@ -159,6 +169,18 @@ impl<'c> Frames<'c> {
                 _ => return Ok(Some(op)),
             }
         }
+    }
+
+    fn env<'a>(&'a self, register: &'a [bool]) -> Env<'a> {
+        Env {
+            register,
+            decls: self.decls,
+            values: &self.values,
+        }
+    }
+
+    fn holds(&self, condition: &Condition, register: &[bool]) -> Result<bool, SimError> {
+        Ok(condition.eval(&self.env(register))?)
     }
 
     fn open(&mut self, ops: &'c [Op], kind: Kind<'c>) {
@@ -177,6 +199,11 @@ impl<'c> Frames<'c> {
     /// The top body has run its last op: a `For` with iterations left and a `While`
     /// whose condition holds start again, every other body closes.
     fn end_of_body(&mut self, register: &[bool]) -> Result<(), SimError> {
+        let top = self.stack.last().expect("called with an open body");
+        let again = match top.kind {
+            Kind::While { condition, .. } => Some(self.holds(condition, register)?),
+            _ => None,
+        };
         let top = self.stack.last_mut().expect("called with an open body");
         match top.kind {
             Kind::For(left) if left > 0 => {
@@ -186,7 +213,7 @@ impl<'c> Frames<'c> {
             Kind::While {
                 condition,
                 iterations,
-            } if holds(condition, register)? => {
+            } if again == Some(true) => {
                 self.check_iterations(iterations + 1)?;
                 let top = self.stack.last_mut().expect("still open");
                 top.kind = Kind::While {
@@ -249,9 +276,10 @@ mod tests {
         c.if_else(Condition::bit(1, true), vec![], vec![]).unwrap();
         c.h(2).unwrap();
         let path = |register: &[bool]| {
-            let mut f = Frames::new(c.ops(), u64::MAX);
+            let mut register = register.to_vec();
+            let mut f = Frames::new(c.ops(), u64::MAX, c.vars());
             let mut out = Vec::new();
-            while let Some(op) = f.next(register).unwrap() {
+            while let Some(op) = f.next(&mut register).unwrap() {
                 out.push(op.clone());
             }
             out
@@ -263,5 +291,106 @@ mod tests {
         assert_eq!(path(&[true, false]), vec![h(0), x(1), x(2), h(2)]);
         assert_eq!(path(&[true, true]), vec![h(0), x(1), h(2)]);
         assert_eq!(path(&[false, true]), vec![h(0), x(0), h(2)]);
+    }
+
+    use qcore_ir::{BinaryOp, Case, ClassicalType, Expr, Target, Value};
+
+    fn h(q: usize) -> Op {
+        Op::Gate {
+            gate: Gate::H,
+            target: q,
+        }
+    }
+
+    fn run(c: &Circuit, register: &mut [bool]) -> Result<Vec<Op>, SimError> {
+        let mut f = Frames::new(c.ops(), 100, c.vars());
+        let mut out = Vec::new();
+        while let Some(op) = f.next(register)? {
+            out.push(op.clone());
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn variables_steer_loops_stores_and_switches() {
+        let u3 = ClassicalType::Uint(3);
+        let mut c = Circuit::new(1, 2);
+        let n = c.declare_var("n", u3, 0).unwrap();
+        let add = |e: Expr| Expr::binary(BinaryOp::Add, e, Expr::uint(1));
+        let lt3 = Expr::binary(BinaryOp::Lt, Expr::var(n), Expr::uint(3));
+        c.while_loop(
+            Condition::expr(lt3),
+            vec![
+                x(0),
+                Op::Store {
+                    target: Target::Var(n),
+                    value: add(Expr::var(n)),
+                },
+            ],
+        )
+        .unwrap();
+        // 3 into a two-bit register through a cast: both clbits become 1.
+        c.store(
+            Target::Register(vec![0, 1]),
+            Expr::cast(ClassicalType::Uint(2), Expr::var(n)),
+        )
+        .unwrap();
+        c.switch_on(
+            Value::Register(vec![0, 1]),
+            vec![Case::new(vec![3], vec![h(0)])],
+            vec![x(0)],
+        )
+        .unwrap();
+        // A store into one clbit, read back by an expression condition.
+        c.store(Target::Clbit(0), Expr::bool(false)).unwrap();
+        c.if_else(
+            Condition::expr(Expr::binary(
+                BinaryOp::LogicAnd,
+                Expr::clbit(1),
+                Expr::unary(qcore_ir::UnaryOp::LogicNot, Expr::clbit(0)),
+            )),
+            vec![h(0)],
+            vec![x(0)],
+        )
+        .unwrap();
+        let mut register = [false, false];
+        let path = run(&c, &mut register).unwrap();
+        assert_eq!(path, vec![x(0), x(0), x(0), h(0), h(0)]);
+        assert_eq!(register, [false, true]);
+    }
+
+    #[test]
+    fn a_zero_divisor_fails_the_run() {
+        let mut c = Circuit::new(1, 1);
+        let u = ClassicalType::Uint(4);
+        let n = c.declare_var("n", u, 5).unwrap();
+        c.store(
+            Target::Var(n),
+            Expr::binary(
+                BinaryOp::Div,
+                Expr::var(n),
+                Expr::binary(BinaryOp::Sub, Expr::var(n), Expr::var(n)),
+            ),
+        )
+        .unwrap();
+        assert_eq!(run(&c, &mut [false]).err(), Some(SimError::DivisionByZero));
+    }
+
+    #[test]
+    fn variables_start_from_their_initial_values_in_every_cursor() {
+        let mut c = Circuit::new(1, 1);
+        let n = c.declare_var("n", ClassicalType::Uint(2), 2).unwrap();
+        c.if_else(
+            Condition::expr(Expr::binary(BinaryOp::Eq, Expr::var(n), Expr::uint(2))),
+            vec![h(0)],
+            vec![x(0)],
+        )
+        .unwrap();
+        // The state belongs to the cursor: a clone carries its own copy.
+        let mut a = Frames::new(c.ops(), 10, c.vars());
+        let b = a.clone();
+        assert_eq!(a.next(&mut [false]).unwrap(), Some(&h(0)));
+        let mut b = b;
+        assert_eq!(b.next(&mut [false]).unwrap(), Some(&h(0)));
     }
 }

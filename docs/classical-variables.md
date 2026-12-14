@@ -1,8 +1,8 @@
 # Classical variables and expressions (M15): design record
 
 **Status:** approved by the owner (#207, PR #208) with the proposed answer to each
-open point (recorded at the end). The fixture (#211) and the IR (#213) are in;
-execution on the backends, the parser and Python follow (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
+open point (recorded at the end). The fixture (#211), the IR (#213) and the execution on
+every backend (#215) are in; the parser, `to_qasm3` and Python follow (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
 (`docs/control-flow.md`): the register rules, the readout rule, the `Frames` cursor, the
 outcome tree and `outcome_average` carry over.
 
@@ -226,9 +226,23 @@ Decisions the IR slice (#213) made where this record left room:
 - A `Store` counts as control flow for the fast paths (`Op::is_control_flow`,
   `Circuit::has_conditions`): terminal sampling is off and readout errors apply to the
   clbits it reads, as for a condition.
-- `SimError::UnsupportedClassical` is the interim answer of every backend to a `Store`,
-  an expression condition or an expression `switch` until execution lands; the
-  exporter refuses them the same way. Both go away with their slices.
+- The exporter refuses a `Store`, an expression condition and an expression `switch`
+  with an `ExportError` until the parser and `to_qasm3` slice.
+
+Decisions the execution slice (#215) made:
+
+- The variables live in the `Frames` cursor (`values`, one `u64` per declaration),
+  not in the clbit register: a cursor cloned at an outcome-tree branch carries its own
+  copy, so the tree, `outcome_average` and the trajectory paths need no new state, and
+  the path key stays the register. `Frames::next` takes the register mutably, because a
+  `Store` into a clbit or register writes it; `reads_register` is true before a
+  `Store`, so queued measurements run first.
+- The stabilizer program has `Step::Store(id)` with `Program::stores`, and its cursor
+  holds the values the same way.
+- A `Store` never reaches a cursor's op loop: `Frames` (and the stabilizer cursor)
+  carry it out, so the state-vector, density-matrix and MPS kernels see exactly the
+  straight-line ops of the path.
+- `Session::apply_on` copies the variable declarations into the mapped circuit.
 
 ## Out of scope
 

@@ -276,6 +276,11 @@ impl Session {
         } else {
             Circuit::new(self.num_qubits(), circuit.num_clbits())
         };
+        for d in circuit.vars() {
+            mapped
+                .declare_var(d.name.clone(), d.ty, d.init)
+                .expect("the circuit's own variables are valid in a copy");
+        }
         for op in circuit.ops() {
             mapped.push(map_op(op, qubits)).expect(
                 "distinct in-range qubits and the circuit's own clbits keep every op valid",

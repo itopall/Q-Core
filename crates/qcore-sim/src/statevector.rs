@@ -700,7 +700,11 @@ impl<'c> Cursor<'c> {
         readout: Option<&'c NoiseModel>,
     ) -> Self {
         Cursor {
-            frames: Frames::new(circuit.ops(), sv.options.max_while_iterations),
+            frames: Frames::new(
+                circuit.ops(),
+                sv.options.max_while_iterations,
+                circuit.vars(),
+            ),
             fuser: sv
                 .options
                 .fuse
@@ -718,7 +722,7 @@ impl<'c> Cursor<'c> {
     pub(crate) fn advance(
         &mut self,
         sv: &mut StateVector,
-        register: &[bool],
+        register: &mut [bool],
     ) -> Result<Point, SimError> {
         debug_assert!(self.pending.is_none(), "resolve the last point first");
         self.worked = false;
@@ -841,7 +845,7 @@ impl<'c> Walker<'c> {
 
 impl branch::Walker for Walker<'_> {
     fn advance(&mut self) -> Result<Point, SimError> {
-        self.cursor.advance(&mut self.sv, &self.clbits)
+        self.cursor.advance(&mut self.sv, &mut self.clbits)
     }
 
     fn resolve(&mut self, outcome: bool) {
