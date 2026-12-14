@@ -1,7 +1,7 @@
 # Reference algorithm library (M17): design record
 
-**Status:** proposed, awaiting the owner's decision on each open point (listed at the
-end with the proposed answer). Design issue #243; proposal #241 (PR #242). Builds on
+**Status:** approved by the owner (#243) with the proposed answer to each open point
+(recorded at the end). Proposal #241 (PR #242). Builds on
 M1 (`qcore-algo`), M13 (`docs/variational.md`: `controlled`, `phase_estimation`,
 `phase_estimation_powers`) and M14 (nothing here needs the optimizers).
 
@@ -236,9 +236,10 @@ backends beyond what `run` already does.
 4. Python, the guide and the examples (D6).
 5. The close-out, then the release.
 
-## Open points
+## Owner decisions (2026-12-14)
 
-Proposed answer first; the first alternative not taken is named.
+The owner took the proposed answer to each point; the first alternative not taken is
+named.
 
 1. **Simon with `s = 0`.** An error (`ZeroSecret`): the promise is two-to-one.
    (Not taken: accepting 0 and building the identity copy, a one-to-one function whose
