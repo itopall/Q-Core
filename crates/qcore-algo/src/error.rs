@@ -45,6 +45,8 @@ pub enum AlgoError {
         index: usize,
     },
     Ir(IrError),
+    /// Simon's problem needs a non-zero secret (a one-to-one function is not its promise).
+    ZeroSecret,
 }
 
 impl fmt::Display for AlgoError {
@@ -78,6 +80,7 @@ impl fmt::Display for AlgoError {
                 "op {index} is a measurement, a reset or control flow and has no controlled form"
             ),
             AlgoError::Ir(e) => write!(f, "{e}"),
+            AlgoError::ZeroSecret => write!(f, "Simon's secret must be non-zero"),
         }
     }
 }
