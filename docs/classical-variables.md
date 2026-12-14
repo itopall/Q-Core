@@ -2,8 +2,8 @@
 
 **Status:** approved by the owner (#207, PR #208) with the proposed answer to each
 open point (recorded at the end). The fixture (#211), the IR (#213), the execution on
-every backend (#215), the OpenQASM 3 forms (#217) and Python (#219) are in; the close-out
-follows (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
+every backend (#215), the OpenQASM 3 forms (#217), Python (#219) and the close-out (#221)
+are in; v0.12.0 is the release (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
 (`docs/control-flow.md`): the register rules, the readout rule, the `Frames` cursor, the
 outcome tree and `outcome_average` carry over.
 

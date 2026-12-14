@@ -11,7 +11,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 
 | Path | Role |
 |---|---|
-| `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables |
+| `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables; classical variables and expressions |
 | `crates/qcore-sim` | Backends behind a `Backend` trait (state vector, stabilizer, matrix-product state, density matrix); expectation values; noise models |
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, gradients, optimizers, interactive `Session` |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
