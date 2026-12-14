@@ -2,7 +2,10 @@
 
 use crate::lexer::{lex, Tok, Token};
 use crate::ParseError;
-use qcore_ir::{Angle, Case, Circuit, Condition, Duration, Gate, LoopRange, Op, TimeUnit, Value};
+use qcore_ir::{
+    Angle, BinaryOp, Case, Circuit, ClassicalType, Condition, Duration, Expr, Gate, LoopRange, Op,
+    Target, TimeUnit, UnaryOp, Value, Var,
+};
 use std::f64::consts::{E, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// `(parameters, qubits)` of every supported gate from `stdgates.inc`, plus the
@@ -42,8 +45,8 @@ fn split_controls(name: &str) -> (&str, usize) {
 
 /// OpenQASM features outside the subset, named in the error message.
 const UNSUPPORTED: &[&str] = &[
-    "def", "defcal", "cal", "output", "const", "let", "float", "uint", "angle", "bool", "duration",
-    "stretch", "box", "gphase", "opaque", "return", "extern",
+    "def", "defcal", "cal", "output", "const", "let", "float", "angle", "duration", "stretch",
+    "box", "gphase", "opaque", "return", "extern",
 ];
 
 /// Gate modifiers.
@@ -413,6 +416,35 @@ struct Frame {
     visible: usize,
 }
 
+/// A declared `bool` or `uint[n]` variable; its index is its [`Var`] id.
+struct VarInfo {
+    name: String,
+    ty: ClassicalType,
+    init: u64,
+    /// True once a declaration or a preamble assignment gave `init` its value.
+    initialized: bool,
+}
+
+/// The binary operators by precedence, loosest first (OpenQASM 3's table; every level
+/// is left-associative).
+const LEVELS: &[&[(&str, BinaryOp)]] = &[
+    &[("||", BinaryOp::LogicOr)],
+    &[("&&", BinaryOp::LogicAnd)],
+    &[("|", BinaryOp::BitOr)],
+    &[("^", BinaryOp::BitXor)],
+    &[("&", BinaryOp::BitAnd)],
+    &[("==", BinaryOp::Eq), ("!=", BinaryOp::Ne)],
+    &[
+        ("<", BinaryOp::Lt),
+        ("<=", BinaryOp::Le),
+        (">", BinaryOp::Gt),
+        (">=", BinaryOp::Ge),
+    ],
+    &[("<<", BinaryOp::Shl), (">>", BinaryOp::Shr)],
+    &[("+", BinaryOp::Add), ("-", BinaryOp::Sub)],
+    &[("*", BinaryOp::Mul), ("/", BinaryOp::Div)],
+];
+
 struct Parser {
     toks: Vec<Token>,
     pos: usize,
@@ -438,6 +470,11 @@ struct Parser {
     loop_vars: Vec<String>,
     /// `int` names declared for `switch` (`int x;` … `x = c;` `switch (x)`).
     ints: Vec<String>,
+    /// The `bool` and `uint[n]` variables, in declaration order.
+    vars: Vec<VarInfo>,
+    /// Set when the register-condition reader rejects a condition for what it says
+    /// rather than for its shape (see [`Parser::guard`]).
+    semantic_error: bool,
 }
 
 /// Largest accepted physical qubit index; far above anything a state vector can hold.
@@ -834,6 +871,17 @@ impl Parser {
             || gate_arity(name).is_some()
             || CONSTANTS.contains(&name)
             || self.ints.iter().any(|n| n == name)
+            || self.var_index(name).is_some()
+    }
+
+    fn is_bit_register(&self, name: &str) -> bool {
+        self.registers
+            .iter()
+            .any(|r| r.name == name && r.kind == Kind::Bit)
+    }
+
+    fn var_index(&self, name: &str) -> Option<usize> {
+        self.vars.iter().position(|v| v.name == name)
     }
 
     fn declare(
@@ -879,7 +927,8 @@ impl Parser {
             }
         };
         const DECLARATIONS: &[&str] = &[
-            "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate", "int",
+            "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate", "int", "bool",
+            "uint",
         ];
         if self.block_depth > 0 && DECLARATIONS.contains(&word.as_str()) {
             return self.err(
@@ -962,7 +1011,7 @@ impl Parser {
             "for" => self.for_statement(&t),
             "switch" => self.err(
                 &t,
-                "a `switch` reads an `int` assigned from a register right before it (`int x;` … `x = c;` `switch (x) { … }`), as Qiskit writes it",
+                "a `switch` reads an `int` assigned from a register, a clbit or an expression right before it (`int x;` … `x = c;` `switch (x) { … }`), as Qiskit writes it",
             ),
             "break" | "continue" => {
                 self.next();
@@ -979,7 +1028,9 @@ impl Parser {
                 Ok(())
             }
             "int" => self.int_declaration(),
+            "bool" | "uint" => self.var_declaration(),
             _ if self.ints.contains(&word) => self.switch_statement(&t),
+            _ if self.var_index(&word).is_some() => self.assignment(&t),
             "barrier" => {
                 self.next();
                 if !self.is_sym(";") {
@@ -997,16 +1048,27 @@ impl Parser {
                 self.gate_call(&t, Mods::none())
             }
             _ if self.registers.iter().any(|r| r.name == word && r.kind == Kind::Bit) => {
-                // `c[i] = measure q[j];`
+                // `c[i] = measure q[j];`, or a classical store `c[i] = expr;` / `c = expr;`.
                 let c = self.operand(Kind::Bit)?;
                 self.expect_sym("=")?;
-                let (m, mt) = self.expect_ident()?;
-                if m != "measure" {
-                    return self.err(&mt, "only `measure` may be assigned to bits");
+                if matches!(&self.peek().tok, Tok::Ident(w) if w == "measure") {
+                    self.next();
+                    let q = self.operand(Kind::Qubit)?;
+                    self.expect_sym(";")?;
+                    return self.push_measures(&t, q, c);
                 }
-                let q = self.operand(Kind::Qubit)?;
+                let value = self.expression()?;
                 self.expect_sym(";")?;
-                self.push_measures(&t, q, c)
+                let target = if c.broadcast {
+                    if c.indices.len() > 64 {
+                        return self.err(&t, "a store may write at most 64 clbits");
+                    }
+                    Target::Register(c.indices)
+                } else {
+                    Target::Clbit(c.indices[0])
+                };
+                self.ops.push((Op::Store { target, value }, t.line, t.col));
+                Ok(())
             }
             _ => self.err(&t, format!("unknown gate or statement `{word}` (supported gates: the standard gates of stdgates.inc, `U`, and gates defined with `gate`)")),
         }
@@ -1017,7 +1079,7 @@ impl Parser {
     fn if_statement(&mut self, at: &Token) -> Result<(), ParseError> {
         self.next();
         self.expect_sym("(")?;
-        let condition = self.condition()?;
+        let condition = self.guard()?;
         self.expect_sym(")")?;
         let then_ops = self.block_body()?;
         let else_ops = if matches!(&self.peek().tok, Tok::Ident(w) if w == "else") {
@@ -1042,7 +1104,7 @@ impl Parser {
     fn while_statement(&mut self, at: &Token) -> Result<(), ParseError> {
         self.next();
         self.expect_sym("(")?;
-        let condition = self.condition()?;
+        let condition = self.guard()?;
         self.expect_sym(")")?;
         self.loop_depth += 1;
         let body = self.block_body();
@@ -1122,7 +1184,7 @@ impl Parser {
             let t = self.peek().clone();
             return self.err(
                 &t,
-                "an `int` takes its value only from a register right before a `switch`",
+                "an `int` takes its value only from the assignment right before a `switch`",
             );
         }
         self.expect_sym(";")?;
@@ -1138,11 +1200,8 @@ impl Parser {
     fn switch_statement(&mut self, at: &Token) -> Result<(), ParseError> {
         let (name, _) = self.expect_ident()?;
         self.expect_sym("=")?;
-        let clbits = self.operand(Kind::Bit)?.indices;
+        let value = self.switch_value(at)?;
         self.expect_sym(";")?;
-        if clbits.len() > 64 {
-            return self.err(at, "a `switch` may read at most 64 clbits");
-        }
         let st = self.next();
         if !matches!(&st.tok, Tok::Ident(w) if w == "switch") {
             return self.err(
@@ -1214,7 +1273,7 @@ impl Parser {
         }
         self.ops.push((
             Op::Switch {
-                value: Value::Register(clbits),
+                value,
                 cases,
                 default: default.unwrap_or_default(),
             },
@@ -1281,14 +1340,14 @@ impl Parser {
             match clbits.iter().position(|&c| c == clbit) {
                 Some(k) if (value >> k & 1 == 1) == bit => {}
                 Some(_) => {
-                    return self.err(
+                    return self.meaning_err(
                         &at,
                         format!("the condition requires clbit {clbit} to be both 0 and 1"),
                     )
                 }
                 None => {
                     if clbits.len() == 64 {
-                        return self.err(&at, "a condition may name at most 64 clbits");
+                        return self.meaning_err(&at, "a condition may name at most 64 clbits");
                     }
                     value |= u64::from(bit) << clbits.len();
                     clbits.push(clbit);
@@ -1339,7 +1398,7 @@ impl Parser {
                 }
             };
             if clbits.len() < 64 && value >> clbits.len() != 0 {
-                return self.err(
+                return self.meaning_err(
                     &vt,
                     format!("{value} does not fit in {} bits", clbits.len()),
                 );
@@ -1351,12 +1410,308 @@ impl Parser {
                 .collect());
         }
         if clbits.len() != 1 {
-            return self.err(
+            return self.meaning_err(
                 &at,
                 "compare a register with an integer (`reg == k`); only a single bit is a condition by itself",
             );
         }
         Ok(vec![(clbits[0], !negated)])
+    }
+
+    /// The condition of an `if` or `while`, after its `(`: the M11 forms (bits, a register
+    /// compared with an integer, joined by `&&`) stay a register [`Condition`]; anything
+    /// else is an expression.
+    ///
+    /// A condition that looks like an M11 form is read as one; when that reading fails on
+    /// its shape (such as `!(c == 3)`), the expression reader gets it, and when both
+    /// fail the M11 message is the one reported. A condition the M11 reader rejects for
+    /// its meaning (`c[0] && !c[0]`, a value too wide for the register) stays an error.
+    fn guard(&mut self) -> Result<Condition, ParseError> {
+        let mut register_error = None;
+        if self.register_condition_ahead() {
+            let start = self.pos;
+            self.semantic_error = false;
+            match self.condition() {
+                Ok(condition) if self.is_sym(")") => return Ok(condition),
+                Err(e) if self.semantic_error => return Err(e),
+                Err(e) => register_error = Some(e),
+                Ok(_) => {}
+            }
+            self.pos = start;
+        }
+        match self.expression() {
+            Ok(e) => Ok(Condition::expr(e)),
+            Err(e) => Err(register_error.unwrap_or(e)),
+        }
+    }
+
+    /// An error about what a register condition says, which the expression reader must
+    /// not second-guess.
+    fn meaning_err<T>(&mut self, at: &Token, msg: impl Into<String>) -> Result<T, ParseError> {
+        self.semantic_error = true;
+        self.err(at, msg)
+    }
+
+    /// True when every token up to the closing `)` belongs to the M11 condition forms.
+    fn register_condition_ahead(&self) -> bool {
+        let mut depth = 0usize;
+        let mut k = self.pos;
+        loop {
+            match &self.toks[k].tok {
+                Tok::Sym("(") => depth += 1,
+                Tok::Sym(")") => {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
+                }
+                Tok::Sym("!" | "&&" | "[" | "]") | Tok::Num(_) => {}
+                Tok::Sym("==") => {
+                    match &self.toks[k + 1].tok {
+                        Tok::Num(_) => {}
+                        Tok::Ident(w) if w == "true" || w == "false" => {}
+                        // A name the program declares is an expression operand; any
+                        // other name is the M11 form's mistake to report.
+                        Tok::Ident(w) if self.var_index(w).is_some() || self.is_bit_register(w) => {
+                            return false
+                        }
+                        Tok::Ident(_) => {}
+                        _ => return false,
+                    }
+                    // Skip the operand just checked.
+                    k += 1;
+                }
+                Tok::Ident(w) => {
+                    if !(w == "true" || w == "false" || self.is_bit_register(w)) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+            k += 1;
+        }
+    }
+
+    /// What a `switch` reads, after `x =`: a bit register or one clbit (as Qiskit writes
+    /// them), otherwise an expression.
+    fn switch_value(&mut self, at: &Token) -> Result<Value, ParseError> {
+        let start = self.pos;
+        let names_bits = matches!(&self.peek().tok, Tok::Ident(w)
+            if self.registers.iter().any(|r| r.name == *w && r.kind == Kind::Bit));
+        if names_bits {
+            if let Ok(operand) = self.operand(Kind::Bit) {
+                if self.is_sym(";") {
+                    if operand.indices.len() > 64 {
+                        return self.err(at, "a `switch` may read at most 64 clbits");
+                    }
+                    return Ok(Value::Register(operand.indices));
+                }
+            }
+            self.pos = start;
+        }
+        Ok(Value::Expr(self.expression()?))
+    }
+
+    /// `bool name [= expr];` or `uint[n] name [= expr];` (a variable lives for the whole
+    /// circuit, so it is declared at the top level).
+    fn var_declaration(&mut self) -> Result<(), ParseError> {
+        let kw = self.next();
+        let ty = if matches!(&kw.tok, Tok::Ident(w) if w == "bool") {
+            ClassicalType::Bool
+        } else {
+            if !self.is_sym("[") {
+                return self.err(&kw, "write the width of a `uint` as `uint[n]`");
+            }
+            self.next();
+            let wt = self.peek().clone();
+            let n = self.expect_index()?;
+            self.expect_sym("]")?;
+            if !(1..=64).contains(&n) {
+                return self.err(&wt, format!("`uint[{n}]`: the width must be 1 to 64"));
+            }
+            ClassicalType::Uint(n as u8)
+        };
+        let (name, nt) = self.expect_ident()?;
+        if self.name_taken(&name) {
+            return self.err(&nt, format!("`{name}` is already declared"));
+        }
+        let init = if self.is_sym("=") {
+            self.next();
+            // The name is not visible to its own initialiser.
+            Some(self.expression()?)
+        } else {
+            None
+        };
+        self.expect_sym(";")?;
+        let var = self.vars.len();
+        self.vars.push(VarInfo {
+            name,
+            ty,
+            init: 0,
+            initialized: false,
+        });
+        if let Some(value) = init {
+            self.assign_var(&kw, var, value, true);
+        }
+        Ok(())
+    }
+
+    /// `name = expr;` for a declared variable.
+    fn assignment(&mut self, at: &Token) -> Result<(), ParseError> {
+        let (name, nt) = self.expect_ident()?;
+        let Some(var) = self.var_index(&name) else {
+            return self.err(&nt, format!("`{name}` is not a variable"));
+        };
+        self.expect_sym("=")?;
+        let value = self.expression()?;
+        self.expect_sym(";")?;
+        self.assign_var(at, var, value, false);
+        Ok(())
+    }
+
+    /// A literal that `var` takes as its initial value (right at its declaration, or in
+    /// the leading declarations before the first op, as Qiskit writes `u = 3;`) sets
+    /// `init`; every other assignment is an [`Op::Store`].
+    fn assign_var(&mut self, at: &Token, var: usize, value: Expr, declaring: bool) {
+        let info = &mut self.vars[var];
+        if let Expr::Literal { ty, value: v } = &value {
+            let fits = match (info.ty, *ty) {
+                (ClassicalType::Bool, ClassicalType::Bool) => true,
+                (ClassicalType::Uint(n), ClassicalType::Uint(m)) => m <= n,
+                _ => false,
+            };
+            let leading = self.block_depth == 0 && self.ops.is_empty() && !info.initialized;
+            if fits && (declaring || leading) {
+                info.init = *v;
+                info.initialized = true;
+                return;
+            }
+        }
+        let target = Target::Var(Var(var as u32));
+        self.ops
+            .push((Op::Store { target, value }, at.line, at.col));
+    }
+
+    /// An expression with OpenQASM 3's precedence over clbits, registers, variables and
+    /// integer literals (no unary minus).
+    fn expression(&mut self) -> Result<Expr, ParseError> {
+        self.binary_expression(0)
+    }
+
+    fn binary_expression(&mut self, level: usize) -> Result<Expr, ParseError> {
+        if level == LEVELS.len() {
+            return self.unary_expression();
+        }
+        let mut lhs = self.binary_expression(level + 1)?;
+        loop {
+            let op = match self.peek().tok {
+                Tok::Sym(s) => LEVELS[level].iter().find(|(name, _)| *name == s),
+                _ => None,
+            };
+            let Some(&(_, op)) = op else {
+                return Ok(lhs);
+            };
+            self.next();
+            let rhs = self.binary_expression(level + 1)?;
+            lhs = Expr::binary(op, lhs, rhs);
+        }
+    }
+
+    fn unary_expression(&mut self) -> Result<Expr, ParseError> {
+        let t = self.peek().clone();
+        match t.tok {
+            Tok::Sym("!") => {
+                self.next();
+                Ok(Expr::unary(UnaryOp::LogicNot, self.unary_expression()?))
+            }
+            Tok::Sym("~") => {
+                self.next();
+                Ok(Expr::unary(UnaryOp::BitNot, self.unary_expression()?))
+            }
+            Tok::Sym("-") => self.err(&t, "unary minus is not supported in a classical expression"),
+            _ => self.primary_expression(),
+        }
+    }
+
+    fn primary_expression(&mut self) -> Result<Expr, ParseError> {
+        let t = self.next();
+        self.refuse_loop_var(&t)?;
+        match &t.tok {
+            Tok::Sym("(") => {
+                let inner = self.expression()?;
+                self.expect_sym(")")?;
+                Ok(inner)
+            }
+            Tok::Num(_) => match t.int {
+                Some(v) => Ok(Expr::uint(v)),
+                None => self.err(
+                    &t,
+                    "expected an integer that fits 64 bits; classical expressions have no floating-point values",
+                ),
+            },
+            Tok::Ident(w) if w == "true" || w == "false" => Ok(Expr::bool(w == "true")),
+            Tok::Ident(w) if w == "bool" => {
+                self.expect_sym("(")?;
+                let inner = self.expression()?;
+                self.expect_sym(")")?;
+                Ok(Expr::cast(ClassicalType::Bool, inner))
+            }
+            Tok::Ident(w) if w == "uint" => {
+                self.expect_sym("[")?;
+                let wt = self.peek().clone();
+                let n = self.expect_index()?;
+                self.expect_sym("]")?;
+                if !(1..=64).contains(&n) {
+                    return self.err(&wt, format!("`uint[{n}]`: the width must be 1 to 64"));
+                }
+                self.expect_sym("(")?;
+                let inner = self.expression()?;
+                self.expect_sym(")")?;
+                Ok(Expr::cast(ClassicalType::Uint(n as u8), inner))
+            }
+            Tok::Ident(name) => self.named_value(&t, name),
+            other => self.err(
+                &t,
+                format!("expected an expression, found {}", describe(other)),
+            ),
+        }
+    }
+
+    /// A variable, a clbit `c[i]` or a whole bit register `c` read in an expression.
+    fn named_value(&mut self, at: &Token, name: &str) -> Result<Expr, ParseError> {
+        if let Some(var) = self.var_index(name) {
+            return Ok(Expr::var(Var(var as u32)));
+        }
+        let register = self
+            .registers
+            .iter()
+            .find(|r| r.name == name && r.kind == Kind::Bit)
+            .map(|r| (r.start, r.size));
+        let Some((start, size)) = register else {
+            let message = if self.registers.iter().any(|r| r.name == name) {
+                format!("`{name}` is not a bit register")
+            } else {
+                format!("`{name}` is not a declared variable or bit register")
+            };
+            return self.err(at, message);
+        };
+        if self.is_sym("[") {
+            self.next();
+            let it = self.peek().clone();
+            let i = self.expect_index()?;
+            self.expect_sym("]")?;
+            if i >= size {
+                return self.err(&it, format!("index {i} out of range for `{name}[{size}]`"));
+            }
+            Ok(Expr::clbit(start + i))
+        } else if size > 64 {
+            self.err(
+                at,
+                format!("`{name}` has more than 64 bits; an expression reads at most 64"),
+            )
+        } else {
+            Ok(Expr::register((start..start + size).collect()))
+        }
     }
 
     /// A statement inside a gate body: only (modified) gate calls.
@@ -1727,6 +2082,30 @@ fn describe(tok: &Tok) -> String {
     }
 }
 
+/// True for a name the exporter's own layout or the parser's grammar already uses, which a
+/// declared variable must not take (`to_qasm3` refuses such a variable).
+pub(crate) fn is_reserved(name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate", "int", "bool",
+        "uint", "true", "false", "measure", "reset", "delay", "barrier", "if", "else", "while",
+        "for", "switch", "case", "default", "break", "continue", "in", "c", "q",
+    ];
+    let numbered = |prefix: &str| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| rest.chars().all(|d| d.is_ascii_digit()))
+    };
+    WORDS.contains(&name)
+        || gate_arity(name).is_some()
+        || CONSTANTS.contains(&name)
+        || MODIFIERS.contains(&name)
+        || UNSUPPORTED.contains(&name)
+        || numbered("p")
+        || name == "switch_dummy"
+        || name
+            .strip_prefix("switch_dummy_")
+            .is_some_and(|rest| rest.chars().all(|d| d.is_ascii_digit()))
+}
+
 /// Parses an OpenQASM 3 program in Q-Core's subset into a circuit.
 ///
 /// Registers are laid out in declaration order: the first declared qubit is qubit 0.
@@ -1741,7 +2120,10 @@ fn describe(tok: &Tok) -> String {
 /// [`Op::For`] whose body may not use the loop variable; `break;` / `continue;` the
 /// jumps; and `int x;` … `x = c;` `switch (x) { case v, … { … } default { … } }`
 /// (the assignment right before the `switch`, as Qiskit writes it) an [`Op::Switch`]
-/// reading `c`. `gate` definitions are inlined at every
+/// reading `c`, or any classical expression assigned there. `bool` / `uint[n]`
+/// variables become declarations with an initial value (a literal assigned in the
+/// leading declarations, as Qiskit writes it) and [`Op::Store`]s; a condition that is
+/// not one of the forms above is an expression ([`Condition::Expr`]). `gate` definitions are inlined at every
 /// call; a body's statements are checked when it is called, and an invalid op it
 /// produces (such as a repeated qubit) is reported at the outermost call.
 pub fn parse(src: &str) -> Result<Circuit, ParseError> {
@@ -1761,6 +2143,8 @@ pub fn parse(src: &str) -> Result<Circuit, ParseError> {
         loop_depth: 0,
         loop_vars: Vec::new(),
         ints: Vec::new(),
+        vars: Vec::new(),
+        semantic_error: false,
     };
     let mut first = true;
     while p.peek().tok != Tok::Eof {
@@ -1768,6 +2152,11 @@ pub fn parse(src: &str) -> Result<Circuit, ParseError> {
         first = false;
     }
     let mut circuit = Circuit::new(p.num_qubits, p.num_clbits);
+    for v in &p.vars {
+        circuit
+            .declare_var(v.name.clone(), v.ty, v.init)
+            .map_err(|e| ParseError::new(1, 1, e.to_string()))?;
+    }
     for (op, line, col) in p.ops {
         circuit
             .push(op)

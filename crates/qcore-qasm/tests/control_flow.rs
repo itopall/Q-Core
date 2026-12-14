@@ -167,7 +167,10 @@ fn programs_outside_the_subset_are_refused() {
             "int sw;\nint tw;\nsw = c;\nswitch (tw) { }",
             "must read `sw`",
         ),
-        ("int sw = 1;", "takes its value only from a register"),
+        (
+            "int sw = 1;",
+            "takes its value only from the assignment right before",
+        ),
         (
             "int sw;\nsw = c;\nswitch (sw) { case 0: { x q[0]; } break; }",
             "C-style",

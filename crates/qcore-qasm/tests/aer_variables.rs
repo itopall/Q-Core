@@ -451,7 +451,43 @@ fn every_case_has_a_builder_with_the_fixture_sizes() {
 fn outcome_average_matches_aer_exactly() {
     for case in cases() {
         let name = case["name"].as_str().unwrap();
-        let circuit = build(name);
+        check_outcome_average(name, &build(name), &case);
+    }
+}
+
+/// The OpenQASM 3 text Qiskit's `qasm3.dumps` wrote for each case, read by `parse`, is
+/// the circuit the Rust builder makes: it matches Aer exactly like the builder's does,
+/// and gives the same counts for a seed on every backend (the parser reads
+/// `c[0] && !c[1]` as a register condition where the builder writes an expression, and
+/// both run the same draws).
+#[test]
+fn parsed_qiskit_text_matches_aer_and_the_builders() {
+    for case in cases() {
+        let name = case["name"].as_str().unwrap();
+        let parsed = qcore_qasm::parse(case["qasm"].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        check_outcome_average(name, &parsed, &case);
+        let built = build(name);
+        let clifford = StabilizerState::check_clifford(&built).is_ok();
+        let mut backends: Vec<Box<dyn Backend>> = vec![
+            Box::new(StateVectorBackend::default()),
+            Box::new(MpsBackend::default()),
+            Box::new(DensityMatrixBackend::default()),
+        ];
+        if clifford {
+            backends.push(Box::new(StabilizerBackend::default()));
+        }
+        for backend in &backends {
+            let a = run_on(backend.as_ref(), &parsed, 500, 17).unwrap();
+            let b = run_on(backend.as_ref(), &built, 500, 17).unwrap();
+            assert_eq!(a, b, "{name}");
+        }
+    }
+}
+
+fn check_outcome_average(name: &str, circuit: &Circuit, case: &Json) {
+    {
+        let circuit = circuit.clone();
         let noise = noise_model(&case["noise"]);
         for options in [SimOptions::default(), SimOptions::PLAIN] {
             let mut avg =

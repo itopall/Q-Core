@@ -9,7 +9,7 @@ pub(crate) enum Tok {
     Str(String),
     /// Physical qubit `$n`.
     Physical(usize),
-    /// One of `; , ( ) [ ] { } -> = + - * / @`.
+    /// One of `; , ( ) [ ] { } -> = + - * / @ : ! ~ & | ^ < > == != <= >= << >> && ||`.
     Sym(&'static str),
     Eof,
 }
@@ -19,11 +19,14 @@ pub(crate) struct Token {
     pub tok: Tok,
     pub line: usize,
     pub col: usize,
+    /// The exact value of an integer literal (decimal, `0x` or `0b`) that fits a `u64`;
+    /// `Tok::Num` carries the same number as an `f64`.
+    pub int: Option<u64>,
 }
 
 const SYMBOLS: &[&str] = &[
-    "->", "==", "&&", "!", ";", ",", "(", ")", "[", "]", "{", "}", "=", "+", "-", "*", "/", "@",
-    ":",
+    "->", "==", "!=", "<=", ">=", "<<", ">>", "&&", "||", "!", "~", "&", "|", "^", "<", ">", ";",
+    ",", "(", ")", "[", "]", "{", "}", "=", "+", "-", "*", "/", "@", ":",
 ];
 
 pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
@@ -81,6 +84,39 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 tok: Tok::Str(s),
                 line: tl,
                 col: tc,
+                int: None,
+            });
+        } else if c == '0'
+            && matches!(chars.get(i + 1), Some('x' | 'X' | 'b' | 'B'))
+            && chars.get(i + 2).is_some_and(|d| {
+                d.is_digit(if matches!(chars[i + 1], 'x' | 'X') {
+                    16
+                } else {
+                    2
+                })
+            })
+        {
+            let radix = if matches!(chars[i + 1], 'x' | 'X') {
+                16
+            } else {
+                2
+            };
+            let mut end = i + 2;
+            while end < chars.len() && chars[end].is_digit(radix) {
+                end += 1;
+            }
+            let digits: String = chars[i + 2..end].iter().collect();
+            let int = u64::from_str_radix(&digits, radix).ok();
+            let value = digits.chars().fold(0.0, |v, d| {
+                v * f64::from(radix) + f64::from(d.to_digit(radix).unwrap_or(0))
+            });
+            let n = end - i;
+            advance(&mut i, &mut line, &mut col, n);
+            out.push(Token {
+                tok: Tok::Num(value),
+                line: tl,
+                col: tc,
+                int,
             });
         } else if c.is_ascii_digit()
             || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit))
@@ -106,11 +142,17 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
             let value: f64 = text
                 .parse()
                 .map_err(|_| ParseError::new(tl, tc, format!("invalid number `{text}`")))?;
+            let int = if text.chars().all(|d| d.is_ascii_digit()) {
+                text.parse::<u64>().ok()
+            } else {
+                None
+            };
             advance(&mut i, &mut line, &mut col, end - start);
             out.push(Token {
                 tok: Tok::Num(value),
                 line: tl,
                 col: tc,
+                int,
             });
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
@@ -124,6 +166,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 tok: Tok::Ident(ident),
                 line: tl,
                 col: tc,
+                int: None,
             });
         } else if c == '$' {
             let start = i + 1;
@@ -141,6 +184,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 tok: Tok::Physical(index),
                 line: tl,
                 col: tc,
+                int: None,
             });
         } else {
             let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
@@ -153,6 +197,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 tok: Tok::Sym(sym),
                 line: tl,
                 col: tc,
+                int: None,
             });
         }
     }
@@ -160,6 +205,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
         tok: Tok::Eof,
         line,
         col,
+        int: None,
     });
     Ok(out)
 }

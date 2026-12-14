@@ -23,6 +23,13 @@ Milestone M15, classical variables and expressions, designed in
   thread count, fusion, blocking and remapping. `SimError::DivisionByZero` reports a
   zero divisor. Variables are reset on every `Session::apply`. The OpenQASM 3 forms and
   Python come in the next changes.
+- **OpenQASM 3** ([#217](https://github.com/itopall/Q-Core/issues/217)): `parse` reads
+  `bool b;` / `uint[n] u;` declarations (Qiskit's declare-then-assign form as initial
+  values), assignments to variables, clbits and registers, expressions with the spec's
+  precedence and `bool(e)` / `uint[n](e)` casts, expression conditions and expression
+  `switch` values; `to_qasm3` writes them back as Qiskit's `dumps` does. The text
+  Qiskit wrote for every M15 fixture case parses and matches Aer. `input uint[n]` stays
+  an error.
 - **Breaking** (the release notes of 0.12.0 repeat this): `Condition` is an enum
   (`Register { clbits, value }` and `Expr`), so code that read its fields matches the
   variant; `Condition::holds` is `Condition::eval`; `Op::Switch` holds `value: Value`

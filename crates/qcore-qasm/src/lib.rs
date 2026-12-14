@@ -27,10 +27,17 @@
 //!   `to_qasm3` writes it back as Qiskit does (`delay[100.0ns] q[0];`, `delay[20dt]`);
 //! - classical control flow as Qiskit writes it: `if … else`, `while`, `for int _ in
 //!   [a:b]` / `[a:s:b]` (inclusive end; the body may not use the loop variable),
-//!   `break`, `continue`, and `int x;` … `x = c;` `switch (x) { case … default … }`.
+//!   `break`, `continue`, and `int x;` … `x = c;` `switch (x) { case … default … }`;
+//! - classical variables and expressions (M15): `bool b;` and `uint[n] u;` (with an
+//!   initial value, or Qiskit's declare-then-assign form), assignments to a variable,
+//!   a clbit `c[i]` or a register `c`, expressions over clbits, registers, variables
+//!   and integer literals with OpenQASM's operator precedence (`! ~`, `* /`, `+ -`,
+//!   `<< >>`, `< <= > >=`, `== !=`, `&`, `^`, `|`, `&&`, `||`) and the casts `bool(e)`
+//!   and `uint[n](e)`, used as `if` / `while` conditions and `switch` values.
 //!
-//! Everything else (classical variables and types, `duration`/`stretch` values,
-//! non-integer powers) is rejected with a line and column.
+//! Everything else (`input` variables other than `float[64]`, floating-point and
+//! angle variables, `duration`/`stretch` values, non-integer powers) is rejected with
+//! a line and column.
 
 mod export;
 mod lexer;
