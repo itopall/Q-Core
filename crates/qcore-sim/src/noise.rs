@@ -1296,20 +1296,25 @@ impl NoiseModel {
     /// draw per measured clbit, in clbit order — or, in a circuit with conditional
     /// blocks, one draw right after each measurement. This is the draw order of one
     /// shot of the state-vector backend.
+    ///
+    /// The register starts as `clbits` and the variables as `values` (a session's
+    /// carried state, or zero and the initial values); both hold the end of the run.
     pub(crate) fn run(
         &self,
         state: &mut StateVector,
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
+        values: &mut [u64],
     ) -> Result<(), SimError> {
         let readout = circuit.has_conditions().then_some(self);
         if self.has_kraus() || (self.has_gate_errors() && circuit.has_loops()) {
-            self.run_trajectory(state, circuit, rng, clbits)?;
+            self.run_trajectory(state, circuit, rng, clbits, values)?;
         } else if self.has_gate_errors() {
-            state.run_ops(&self.sample_errors(circuit, rng)?, rng, clbits, readout)?;
+            let sampled = self.sample_errors(circuit, rng)?;
+            state.run_ops(&sampled, rng, clbits, values, readout)?;
         } else {
-            state.run_ops(circuit, rng, clbits, readout)?;
+            state.run_ops(circuit, rng, clbits, values, readout)?;
         }
         self.misread(clbits, &measured_clbits(circuit), rng);
         Ok(())
@@ -1321,13 +1326,15 @@ impl NoiseModel {
     /// (one draw per channel) and queued as gates. Before control flow reads the
     /// register (a condition, a `while` check, a switch) the queued ops run; only the ops
     /// a path reaches run, each with its errors (`docs/control-flow.md`, D4).
-    /// Measurements write into `clbits`.
+    /// Measurements write into `clbits`; the variables start as `values` and hold
+    /// their final values at the end.
     pub(crate) fn run_trajectory(
         &self,
         state: &mut StateVector,
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
+        values: &mut [u64],
     ) -> Result<(), SimError> {
         let mut t = Trajectory {
             model: self,
@@ -1335,13 +1342,11 @@ impl NoiseModel {
             queued: Circuit::new(circuit.num_qubits(), circuit.num_clbits()),
         };
         let max = state.options().max_while_iterations;
-        t.run(
-            state,
-            Frames::new(circuit.ops(), max, circuit.vars()),
-            rng,
-            clbits,
-        )?;
-        t.flush(state, rng, clbits)
+        let mut frames = Frames::with_values(circuit.ops(), max, circuit.vars(), values.to_vec());
+        t.run(state, &mut frames, rng, clbits)?;
+        t.flush(state, rng, clbits)?;
+        values.copy_from_slice(frames.values());
+        Ok(())
     }
 
     /// The circuit with one sampled error at each noisy op, as X/Y/Z gates (before a
@@ -1489,13 +1494,14 @@ impl Trajectory<'_> {
     ) -> Result<(), SimError> {
         let (n, m) = (self.queued.num_qubits(), self.queued.num_clbits());
         let queued = std::mem::replace(&mut self.queued, Circuit::new(n, m));
-        state.run_ops(&queued, rng, clbits, self.readout)
+        // The queue holds gates, measurements and resets only: no variable to carry.
+        state.run_ops(&queued, rng, clbits, &mut [], self.readout)
     }
 
     fn run(
         &mut self,
         state: &mut StateVector,
-        mut frames: Frames<'_>,
+        frames: &mut Frames<'_>,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
@@ -1952,7 +1958,7 @@ mod tests {
             let mut sv = StateVector::zero(1).unwrap();
             let mut bits = [false];
             model
-                .run_trajectory(&mut sv, &c, &mut rng, &mut bits)
+                .run_trajectory(&mut sv, &c, &mut rng, &mut bits, &mut [])
                 .unwrap();
             // Every trajectory ends in a normalised basis state.
             assert!((sv.norm_sqr() - 1.0).abs() < 1e-12);
@@ -1973,7 +1979,7 @@ mod tests {
         let mut rng = SeededRng::new(6);
         let mut sv = StateVector::zero(2).unwrap();
         model
-            .run_trajectory(&mut sv, &c, &mut rng, &mut [])
+            .run_trajectory(&mut sv, &c, &mut rng, &mut [], &mut [])
             .unwrap();
         let mut fresh = SeededRng::new(6);
         fresh.next_f64();

@@ -867,6 +867,29 @@ impl StabilizerState {
         noise: &NoiseModel,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_circuit_with_noise_carrying(
+            circuit,
+            noise,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
+        Ok(clbits)
+    }
+
+    /// [`StabilizerState::run_circuit_with_noise`] on a classical state carried from
+    /// earlier runs, as [`crate::StateVector::run_circuit_with_noise_carrying`]: the
+    /// register starts as `clbits` and the variables as `values`, both hold the end of
+    /// the run, and readout errors touch only the clbits the circuit measures.
+    pub fn run_circuit_with_noise_carrying(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.n {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.n,
@@ -879,6 +902,7 @@ impl StabilizerState {
         }
         // Compile the circuit itself first, so errors name its own op indices.
         let mut program = compile(circuit)?;
+        crate::check_classical(circuit, clbits, values)?;
         let mut gate_noise = None;
         if noise.has_gate_errors() {
             if circuit.has_loops() {
@@ -889,11 +913,10 @@ impl StabilizerState {
                 program = compile(&noise.sample_errors(circuit, rng)?)?;
             }
         }
-        let mut clbits = vec![false; circuit.num_clbits()];
         let readout = circuit.has_conditions().then_some(noise);
-        self.run(&program, rng, &mut clbits, readout, gate_noise)?;
-        noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
-        Ok(clbits)
+        self.run(&program, rng, clbits, values, readout, gate_noise)?;
+        noise.misread(clbits, &noise::measured_clbits(circuit), rng);
+        Ok(())
     }
 
     /// Runs a bound Clifford `circuit` on the same number of qubits, continuing from
@@ -904,6 +927,25 @@ impl StabilizerState {
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_circuit_carrying(
+            circuit,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
+        Ok(clbits)
+    }
+
+    /// [`StabilizerState::run_circuit`] on a carried classical state, as
+    /// [`crate::StateVector::run_circuit_carrying`].
+    pub fn run_circuit_carrying(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.n {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.n,
@@ -912,24 +954,30 @@ impl StabilizerState {
         }
         statevector::check_bound(circuit)?;
         let program = compile(circuit)?;
-        let mut clbits = vec![false; circuit.num_clbits()];
-        self.run(&program, rng, &mut clbits, None, None)?;
-        Ok(clbits)
+        crate::check_classical(circuit, clbits, values)?;
+        self.run(&program, rng, clbits, values, None, None)
     }
 
+    /// Runs `program`; its variables start as `values` (one per `Program::decls`) and
+    /// hold their final values at the end.
     fn run(
         &mut self,
         program: &Program,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
+        values: &mut [u64],
         readout: Option<&NoiseModel>,
         gate_noise: Option<&NoiseModel>,
     ) -> Result<(), SimError> {
         let mut cursor = Cursor::new(program, readout);
         cursor.gate_noise = gate_noise;
+        cursor.values.copy_from_slice(values);
         loop {
             let outcome = match cursor.advance(self, clbits, Some(&mut *rng))? {
-                Point::End => return Ok(()),
+                Point::End => {
+                    values.copy_from_slice(&cursor.values);
+                    return Ok(());
+                }
                 // `r · (0.5 + 0.5) < 0.5` is `r < 0.5`, the draw of `measure`.
                 Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
                 Point::Fixed(bit) => bit,
@@ -1393,7 +1441,7 @@ impl Backend for StabilizerBackend {
             ..Program::default()
         };
         let mut prepared = StabilizerState::zero(circuit.num_qubits());
-        prepared.run(&gates, rng, &mut [], None, None)?;
+        prepared.run(&gates, rng, &mut [], &mut [], None, None)?;
         let plan = prepared.measure_plan(&measurements);
         let measured = noise::measured_clbits(circuit);
         let mut clbits = vec![false; circuit.num_clbits()];
@@ -1516,7 +1564,7 @@ mod tests {
         let mut want_rng = SeededRng::new(77);
         let mut prepared = StabilizerState::zero(n);
         prepared
-            .run(&gates, &mut want_rng, &mut [], None, None)
+            .run(&gates, &mut want_rng, &mut [], &mut [], None, None)
             .unwrap();
         let measurements = crate::terminal_measurements(&c).unwrap();
         let measured = noise::measured_clbits(&c);

@@ -50,10 +50,29 @@ pub(crate) struct Frames<'c> {
 
 impl<'c> Frames<'c> {
     /// A cursor at the start of `ops`; every variable of `decls` holds its initial value.
+    #[cfg(test)]
     pub(crate) fn new(ops: &'c [Op], max_while_iterations: u64, decls: &'c [VarDecl]) -> Self {
+        Self::with_values(
+            ops,
+            max_while_iterations,
+            decls,
+            decls.iter().map(|d| d.init).collect(),
+        )
+    }
+
+    /// A cursor at the start of `ops` whose variables hold `values` (one per entry of
+    /// `decls`, each fitting its type): the values a session carries from earlier calls
+    /// (`docs/session-state.md`, D4).
+    pub(crate) fn with_values(
+        ops: &'c [Op],
+        max_while_iterations: u64,
+        decls: &'c [VarDecl],
+        values: Vec<u64>,
+    ) -> Self {
+        debug_assert_eq!(values.len(), decls.len(), "one value per declaration");
         Frames {
             decls,
-            values: decls.iter().map(|d| d.init).collect(),
+            values,
             stack: vec![Frame {
                 ops,
                 next: 0,
@@ -61,6 +80,11 @@ impl<'c> Frames<'c> {
             }],
             max_while_iterations,
         }
+    }
+
+    /// The variables' current values, in declaration order.
+    pub(crate) fn values(&self) -> &[u64] {
+        &self.values
     }
 
     /// True when the position is inside the body of a `While`, at any depth.

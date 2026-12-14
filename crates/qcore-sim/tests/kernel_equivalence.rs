@@ -5,9 +5,9 @@
 use num_complex::Complex64;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
-use qcore_ir::{Angle, Circuit, Gate, Op};
+use qcore_ir::{Angle, BinaryOp, Circuit, ClassicalType, Condition, Expr, Gate, Op, Target};
 use qcore_sim::gates::matrix;
-use qcore_sim::{Backend, SeededRng, SimOptions, StateVector, StateVectorBackend};
+use qcore_sim::{Backend, DensityMatrix, SeededRng, SimOptions, StateVector, StateVectorBackend};
 
 /// Straightforward loops over every index: slow, obviously correct.
 fn reference(circuit: &Circuit) -> Vec<Complex64> {
@@ -520,4 +520,177 @@ fn adjoint_gradients_do_not_depend_on_threads_or_simd() {
     assert_eq!(in_pool(1), reference);
     assert_eq!(in_pool(4), reference);
     assert_eq!(grad(SEQUENTIAL_FULL_FUSION), reference);
+}
+
+/// The ops of [`carried_state_circuit`] after its first layer: a stretch on the high
+/// qubits chosen by `c0`, a loop body run once per value of `n` below 4, a
+/// measurement into `c1`, and an `x q3` when the carried `c2` is set.
+fn carried_state_tail(c0: bool, n: u64, c2: bool) -> Vec<Op> {
+    let g = |gate, target| Op::Gate { gate, target };
+    let stretch = |a: usize, b: usize| {
+        vec![
+            Op::Cx {
+                control: a,
+                target: b,
+            },
+            g(Gate::H, b),
+            g(Gate::Ry(Angle::from(0.4)), a),
+            Op::Cx {
+                control: b,
+                target: 4,
+            },
+        ]
+    };
+    let mut ops = if c0 { stretch(7, 6) } else { stretch(5, 7) };
+    for _ in n..4 {
+        ops.extend([
+            Op::Cx {
+                control: 7,
+                target: 6,
+            },
+            g(Gate::H, 6),
+            g(Gate::Ry(Angle::from(0.2)), 5),
+        ]);
+    }
+    ops.push(Op::Measure { qubit: 6, clbit: 1 });
+    if c2 {
+        ops.push(g(Gate::X, 3));
+    }
+    ops
+}
+
+/// An 8-qubit circuit whose path depends on the carried register (`c0`, `c2`) and the
+/// carried variable `n`; [`carried_state_tail`] is its straight-line path.
+fn carried_state_circuit() -> Circuit {
+    let mut c = Circuit::new(8, 3);
+    let n = c.declare_var("n", ClassicalType::Uint(3), 0).unwrap();
+    for q in 0..8 {
+        c.ry(0.3 + 0.1 * q as f64, q).unwrap();
+    }
+    let branch = |c0| carried_state_tail(c0, 4, false)[..4].to_vec();
+    c.if_else(Condition::bit(0, true), branch(true), branch(false))
+        .unwrap();
+    let mut body = carried_state_tail(true, 3, false)[4..7].to_vec();
+    body.push(Op::Store {
+        target: Target::Var(n),
+        value: Expr::binary(BinaryOp::Add, Expr::var(n), Expr::uint(1)),
+    });
+    c.while_loop(
+        Condition::expr(Expr::binary(BinaryOp::Lt, Expr::var(n), Expr::uint(4))),
+        body,
+    )
+    .unwrap();
+    c.measure(6, 1).unwrap();
+    c.if_else(
+        Condition::bit(2, true),
+        vec![Op::Gate {
+            gate: Gate::X,
+            target: 3,
+        }],
+        vec![],
+    )
+    .unwrap();
+    c
+}
+
+#[test]
+fn carried_classical_state_runs_do_not_depend_on_the_execution_mode() {
+    // M16 (`docs/session-state.md`, D5): a run on a register and variables carried
+    // from earlier calls stays bitwise independent of the thread count, blocking and
+    // remapping, and equal to the straight-line circuit of the path they select.
+    let c = carried_state_circuit();
+    let carried: [([bool; 3], u64); 4] = [
+        ([false, false, false], 0),
+        ([true, false, true], 2),
+        ([false, true, true], 3),
+        ([true, true, false], 4),
+    ];
+    let run = |circuit: &Circuit, options, threads: usize, seed, bits: [bool; 3], n: &[u64]| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut sv = StateVector::zero_with(8, options).unwrap();
+                let (mut bits, mut values) = (bits.to_vec(), n.to_vec());
+                sv.run_circuit_carrying(circuit, &mut SeededRng::new(seed), &mut bits, &mut values)
+                    .unwrap();
+                (sv, bits, values)
+            })
+    };
+    for (bits, n) in carried {
+        let mut straight = Circuit::new(8, 3);
+        for q in 0..8 {
+            straight.ry(0.3 + 0.1 * q as f64, q).unwrap();
+        }
+        for op in carried_state_tail(bits[0], n, bits[2]) {
+            straight.push(op).unwrap();
+        }
+        for seed in 0..40 {
+            let want = run(&c, FORCED_PARALLEL, 1, seed, bits, &[n]);
+            // The loop leaves `n` at 4 whatever it started at (at most 4).
+            assert_eq!(want.2, [4]);
+            for (options, threads) in [
+                (FORCED_PARALLEL, 4),
+                (BLOCKED_PARALLEL, 1),
+                (BLOCKED_PARALLEL, 4),
+                (BLOCKED_PARALLEL_NO_REMAP, 4),
+                (
+                    SimOptions {
+                        block_qubits: 2,
+                        ..BLOCKED_PARALLEL
+                    },
+                    3,
+                ),
+            ] {
+                assert_eq!(
+                    run(&c, options, threads, seed, bits, &[n]),
+                    want,
+                    "{bits:?}, n = {n}, seed {seed}, {options:?}, {threads} threads"
+                );
+            }
+            let (sv, register, _) = run(&straight, FORCED_PARALLEL, 1, seed, bits, &[]);
+            assert_eq!(
+                (sv, register),
+                (want.0, want.1),
+                "{bits:?}, n = {n}, seed {seed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn carried_classical_state_density_matrix_runs_do_not_depend_on_the_execution_mode() {
+    // The density matrix runs its passes on a 2n-qubit vector with the same options,
+    // so the same independence holds for runs on a carried classical state.
+    let c = carried_state_circuit();
+    let run = |options, threads: usize, seed, bits: [bool; 3], n: u64| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut dm = DensityMatrix::zero_with(8, options).unwrap();
+                let (mut bits, mut values) = (bits.to_vec(), vec![n]);
+                dm.run_circuit_carrying(&c, &mut SeededRng::new(seed), &mut bits, &mut values)
+                    .unwrap();
+                (dm, bits, values)
+            })
+    };
+    for (bits, n) in [([true, false, true], 2), ([false, true, false], 0)] {
+        for seed in 0..4 {
+            let want = run(FORCED_PARALLEL, 1, seed, bits, n);
+            for (options, threads) in [
+                (FORCED_PARALLEL, 4),
+                (BLOCKED_PARALLEL, 4),
+                (BLOCKED_PARALLEL_NO_REMAP, 3),
+            ] {
+                assert_eq!(
+                    run(options, threads, seed, bits, n),
+                    want,
+                    "{bits:?}, n = {n}, seed {seed}, {options:?}, {threads} threads"
+                );
+            }
+        }
+    }
 }
