@@ -317,7 +317,6 @@ version = "0.13.0"
 dependencies = [
  "num-complex",
  "proptest",
- "qcore-algo",
  "qcore-ir",
  "rayon",
 ]
