@@ -1,7 +1,9 @@
 //! Shared classical state on `Session`: circuit matching (D2) and state access
 //! (D1, D3) across all four session engines.
 
-use qcore_ir::{BinaryOp::*, Circuit, ClassicalType, Condition, Expr, Gate, Op, Var, VarDecl};
+use qcore_ir::{
+    BinaryOp::*, Circuit, ClassicalType, Condition, Expr, Gate, Op, Target, Var, VarDecl,
+};
 use qcore_rt::Session;
 use qcore_sim::SimError;
 
@@ -308,5 +310,84 @@ fn cloned_shared_session_diverges_independently() {
         original.set_value(n, 3).unwrap();
         assert_eq!(original.value(n).unwrap(), 3);
         assert_eq!(cloned.value(n).unwrap(), 5);
+    }
+}
+
+/// `apply_on` shares the session's classical register and variables across
+/// narrower mapped circuits and plain `apply`, while leaving qubit mapping
+/// intact and `measure` separate from the shared register.
+#[test]
+fn apply_on_reads_and_writes_shared_state() {
+    let mut template = Circuit::new(1, 2);
+    let k = template.declare_var("k", U2, 0).unwrap();
+
+    // First call (mapped to qubit 2): flip, measure into c0, store k = 2.
+    let mut first = Circuit::new(1, 2);
+    let k_first = first.declare_var("k", U2, 0).unwrap();
+    first
+        .x(0)
+        .unwrap()
+        .measure(0, 0)
+        .unwrap()
+        .store(Target::Var(k_first), Expr::uint(2))
+        .unwrap();
+
+    // Second call (mapped to qubit 1): both conditions hold, so the two X
+    // gates cancel; measure into c1 (0), then store k = 3.
+    let mut second = Circuit::new(1, 2);
+    let k_second = second.declare_var("k", U2, 0).unwrap();
+    second
+        .push(Op::IfElse {
+            condition: Condition::bit(0, true),
+            then_ops: vec![x(0)],
+            else_ops: vec![],
+        })
+        .unwrap();
+    second
+        .push(Op::IfElse {
+            condition: Condition::expr(Expr::binary(Eq, Expr::var(k_second), Expr::uint(2))),
+            then_ops: vec![x(0)],
+            else_ops: vec![],
+        })
+        .unwrap();
+    second
+        .measure(0, 1)
+        .unwrap()
+        .store(Target::Var(k_second), Expr::uint(3))
+        .unwrap();
+
+    // Third call (plain `apply` on all 3 qubits): reads k == 3, flips qubit 0,
+    // measures into c1.
+    let mut third = Circuit::new(3, 2);
+    let k_third = third.declare_var("k", U2, 0).unwrap();
+    third
+        .push(Op::IfElse {
+            condition: Condition::expr(Expr::binary(Eq, Expr::var(k_third), Expr::uint(3))),
+            then_ops: vec![x(0)],
+            else_ops: vec![],
+        })
+        .unwrap();
+    third.measure(0, 1).unwrap();
+
+    for mut s in engines(3, 41) {
+        s.share_classical_of(&template).unwrap();
+
+        assert_eq!(s.apply_on(&first, &[2]).unwrap(), [true, false]);
+        assert_eq!(s.register(), [true, false]);
+        assert_eq!(s.value(k).unwrap(), 2);
+
+        assert_eq!(s.apply_on(&second, &[1]).unwrap(), [true, false]);
+        assert_eq!(s.register(), [true, false]);
+        assert_eq!(s.value(k).unwrap(), 3);
+
+        assert_eq!(s.apply(&third).unwrap(), [true, true]);
+        assert_eq!(s.register(), [true, true]);
+        assert_eq!(s.value(k).unwrap(), 3);
+
+        // Qubit 2 was flipped once by the first call; `measure` leaves the
+        // shared register untouched.
+        assert!(s.measure(2).unwrap());
+        assert_eq!(s.register(), [true, true]);
+        assert_eq!(s.value(k).unwrap(), 3);
     }
 }

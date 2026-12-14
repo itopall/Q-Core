@@ -234,8 +234,9 @@ Where this record left room, or where reading the code corrected it:
   follow-up: with cache blocking or remapping in use (a state vector wider than
   `block_qubits`, a density matrix wider than half of it), kernels waiting in the
   state's blocked run are not discarded on the error and are applied by the next
-  run, so what a failed call leaves depends on the block size. `Session`'s documentation said "on error nothing is applied
-  or queued", which was already untrue for these errors in v0.12.0; it now says this.
+  run, so what a failed call leaves depends on the block size. `Session`'s
+  documentation said "on error nothing is applied or queued", which was already
+  untrue for these errors in v0.12.0; it now says this.
 
 ## Out of scope
 
