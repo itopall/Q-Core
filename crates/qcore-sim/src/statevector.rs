@@ -344,7 +344,13 @@ impl StateVector {
         }
         let mut sv = Self::zero_with(circuit.num_qubits(), options)?;
         // No measurement or reset can occur, so the generator is never drawn from.
-        sv.run_ops(circuit, &mut SeededRng::new(0), &mut [], None)?;
+        sv.run_ops(
+            circuit,
+            &mut SeededRng::new(0),
+            &mut [],
+            &mut crate::initial_values(circuit),
+            None,
+        )?;
         Ok(sv)
     }
 
@@ -593,15 +599,40 @@ impl StateVector {
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_circuit_carrying(
+            circuit,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
+        Ok(clbits)
+    }
+
+    /// [`StateVector::run_circuit`] on a classical state carried from earlier runs: the
+    /// register starts as `clbits` (one bit per clbit of `circuit`) and the variables as
+    /// `values` (one per declaration, each fitting its type), and both hold the
+    /// register and the values at the end of the run (`docs/session-state.md`, D4).
+    /// With a zero register and the declared initial values this is `run_circuit`, with
+    /// the same kernels and draws. A register or values that do not fit the circuit
+    /// fail with [`SimError::ClassicalStateMismatch`] or [`SimError::ValueOutOfRange`]
+    /// before anything runs; after another error `clbits` may hold partial results and
+    /// `values` is unchanged.
+    pub fn run_circuit_carrying(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.num_qubits {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.num_qubits,
                 circuit: circuit.num_qubits(),
             });
         }
-        let mut clbits = vec![false; circuit.num_clbits()];
-        self.run_ops(circuit, rng, &mut clbits, None)?;
-        Ok(clbits)
+        crate::check_classical(circuit, clbits, values)?;
+        self.run_ops(circuit, rng, clbits, values, None)
     }
 
     /// [`StateVector::run_circuit`] with the gate and readout errors of `noise`, sampled
@@ -615,6 +646,29 @@ impl StateVector {
         noise: &NoiseModel,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_circuit_with_noise_carrying(
+            circuit,
+            noise,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
+        Ok(clbits)
+    }
+
+    /// [`StateVector::run_circuit_with_noise`] on a carried classical state, as
+    /// [`StateVector::run_circuit_carrying`]. Readout errors follow the circuit's own
+    /// rule and touch only the clbits it measures; a carried clbit it does not measure
+    /// keeps its value.
+    pub fn run_circuit_with_noise_carrying(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.num_qubits {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.num_qubits,
@@ -622,9 +676,8 @@ impl StateVector {
             });
         }
         check_bound(circuit)?;
-        let mut clbits = vec![false; circuit.num_clbits()];
-        noise.run(self, circuit, rng, &mut clbits)?;
-        Ok(clbits)
+        crate::check_classical(circuit, clbits, values)?;
+        noise.run(self, circuit, rng, clbits, values)
     }
 
     /// Runs every op of a bound `circuit` on this state, writing measurements into `clbits`.
@@ -639,13 +692,17 @@ impl StateVector {
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
+        values: &mut [u64],
         readout: Option<&NoiseModel>,
     ) -> Result<(), SimError> {
         check_bound(circuit)?;
-        let mut cursor = Cursor::new(circuit, self, readout);
+        let mut cursor = Cursor::with_values(circuit, self, readout, values.to_vec());
         loop {
             let outcome = match cursor.advance(self, clbits)? {
-                Point::End => return Ok(()),
+                Point::End => {
+                    values.copy_from_slice(cursor.frames.values());
+                    return Ok(());
+                }
                 Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
                 Point::Fixed(bit) => bit,
             };
@@ -699,11 +756,23 @@ impl<'c> Cursor<'c> {
         sv: &StateVector,
         readout: Option<&'c NoiseModel>,
     ) -> Self {
+        Self::with_values(circuit, sv, readout, crate::initial_values(circuit))
+    }
+
+    /// [`Cursor::new`] with the variables holding `values` instead of their initial
+    /// values.
+    pub(crate) fn with_values(
+        circuit: &'c Circuit,
+        sv: &StateVector,
+        readout: Option<&'c NoiseModel>,
+        values: Vec<u64>,
+    ) -> Self {
         Cursor {
-            frames: Frames::new(
+            frames: Frames::with_values(
                 circuit.ops(),
                 sv.options.max_while_iterations,
                 circuit.vars(),
+                values,
             ),
             fuser: sv
                 .options

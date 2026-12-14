@@ -1012,6 +1012,26 @@ impl MpsState {
         circuit: &Circuit,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_circuit_carrying(
+            circuit,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
+        Ok(clbits)
+    }
+
+    /// [`MpsState::run_circuit`] on a classical state carried from earlier runs, as
+    /// [`crate::StateVector::run_circuit_carrying`]: the register starts as `clbits` and
+    /// the variables as `values`, and both hold the end of the run.
+    pub fn run_circuit_carrying(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.num_qubits() {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.num_qubits(),
@@ -1019,9 +1039,8 @@ impl MpsState {
             });
         }
         statevector::check_bound(circuit)?;
-        let mut clbits = vec![false; circuit.num_clbits()];
-        self.run_ops(circuit, None, None, rng, &mut clbits)?;
-        Ok(clbits)
+        crate::check_classical(circuit, clbits, values)?;
+        self.run_ops(circuit, None, None, rng, clbits, values)
     }
 
     /// As [`MpsState::run_circuit`], with the errors of `noise`: each noisy gate's error
@@ -1035,6 +1054,28 @@ impl MpsState {
         noise: &NoiseModel,
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        self.run_circuit_with_noise_carrying(
+            circuit,
+            noise,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
+        Ok(clbits)
+    }
+
+    /// [`MpsState::run_circuit_with_noise`] on a carried classical state, as
+    /// [`crate::StateVector::run_circuit_with_noise_carrying`]: readout errors touch only
+    /// the clbits the circuit measures.
+    pub fn run_circuit_with_noise_carrying(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.num_qubits() {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.num_qubits(),
@@ -1042,19 +1083,20 @@ impl MpsState {
             });
         }
         statevector::check_bound(circuit)?;
-        let mut clbits = vec![false; circuit.num_clbits()];
+        crate::check_classical(circuit, clbits, values)?;
         let gate_noise = Some(noise).filter(|n| n.has_gate_errors());
         let readout = circuit.has_conditions().then_some(noise);
-        self.run_ops(circuit, gate_noise, readout, rng, &mut clbits)?;
-        noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
-        Ok(clbits)
+        self.run_ops(circuit, gate_noise, readout, rng, clbits, values)?;
+        noise.misread(clbits, &noise::measured_clbits(circuit), rng);
+        Ok(())
     }
 
     /// Runs the ops, with the errors from `noise` sampled at each noisy op (before a
     /// measurement, after any other op), in the order of the op's chain. A conditional
     /// block runs the body its condition selects when it is reached. With `readout`,
     /// each measurement's readout error is drawn right after it (circuits with
-    /// conditional blocks, D3 of `docs/dynamic-circuits.md`).
+    /// conditional blocks, D3 of `docs/dynamic-circuits.md`). The variables start as
+    /// `values` and hold their final values at the end.
     fn run_ops(
         &mut self,
         circuit: &Circuit,
@@ -1062,12 +1104,14 @@ impl MpsState {
         readout: Option<&NoiseModel>,
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
+        values: &mut [u64],
     ) -> Result<(), SimError> {
         // MPS runs take no `SimOptions`: loops use the default iteration limit.
-        let mut frames = Frames::new(
+        let mut frames = Frames::with_values(
             circuit.ops(),
             crate::DEFAULT_MAX_WHILE_ITERATIONS,
             circuit.vars(),
+            values.to_vec(),
         );
         if noise.is_none() && self.options.fuse {
             let mut fuser = Fuser::new(self.num_qubits());
@@ -1084,7 +1128,9 @@ impl MpsState {
                     _ => fuser.push(self, op)?,
                 }
             }
-            return fuser.flush_all(self);
+            fuser.flush_all(self)?;
+            values.copy_from_slice(frames.values());
+            return Ok(());
         }
         while let Some(op) = frames.next(clbits)? {
             if noise::is_before(op) {
@@ -1101,6 +1147,7 @@ impl MpsState {
                 self.apply_errors(op, noise, rng)?;
             }
         }
+        values.copy_from_slice(frames.values());
         Ok(())
     }
 

@@ -1,7 +1,8 @@
 # Classical state shared across `Session` calls (M16): design record
 
 **Status:** approved by the owner (#227, PR #228) with the proposed answer to each
-open point (recorded at the end); the implementation follows Delivery. Builds on M4
+open point (recorded at the end). The Rust engine entries and the `Session` API (#229)
+are in; Python, the guide and the example follow (Delivery). Builds on M4
 (`Session`), M11 (`docs/dynamic-circuits.md`), M12 (`docs/control-flow.md`) and M15
 (`docs/classical-variables.md`): the register rules, the readout rule, the `Frames`
 cursor and the variable semantics carry over.
@@ -194,6 +195,48 @@ point 6):
   instead of the carried bits; variables restarting at their initial value; the
   register written back when the call failed; a clbit the call did not measure reset to
   false on write-back; readout errors applied to unmeasured carried clbits.
+
+## Decisions the Rust slice (#229) made
+
+Where this record left room, or where reading the code corrected it:
+
+- **The engine entries are public.** D4 calls them crate-visible, but `Session` lives
+  in `qcore-rt`, so `StateVector`, `DensityMatrix`, `MpsState` and `StabilizerState`
+  each gain public `run_circuit_carrying(circuit, rng, clbits, values)` and
+  `run_circuit_with_noise_carrying(circuit, noise, rng, clbits, values)`. They check
+  the circuit's size first, then that `clbits` has one bit per clbit and `values` one
+  value per declaration (`ClassicalStateMismatch`) fitting its type
+  (`ValueOutOfRange`), before anything runs or draws; on a later error `clbits` may
+  hold partial results and `values` is unchanged.
+- **`sample_errors` is unchanged.** It pre-samples one error per noisy op without
+  reading the register, so only `NoiseModel::run`, `run_trajectory` and the
+  state-vector and density-matrix `run_ops` take the register and the values; the MPS
+  and stabilizer noisy runs take them through their own `run_ops` / `run`. `Frames::new`
+  remains for the cursor's unit tests; every run builds its cursor with
+  `Frames::with_values`.
+- **Errors.** `ValueOutOfRange { value, ty }` names the value and the type it does not
+  fit; `ClassicalStateMismatch` has no fields. `share_classical` returns
+  `ClassicalStateMismatch` for a duplicate name or an invalid type and
+  `ValueOutOfRange` for an initial value that does not fit, and keeps the shared state
+  it had on error. `value` / `set_value` of a variable the session does not declare
+  return `ClassicalStateMismatch`. Without shared state, `register` is empty,
+  `set_register(&[])` succeeds and `circuit` has no clbits.
+- **A queued unitary call** with clbits returns the shared clbits as they are (it
+  cannot write them).
+- **Errors in the middle of a run** (checked on every engine by
+  `mid_run_errors_keep_the_ops_already_run`, not changed). A `LoopLimit` or
+  `DivisionByZero` is found only when the run reaches it. The state vector, density
+  matrix and stabilizer then keep the ops already run and the generator the draws
+  already taken; with fusion, a gate still waiting in the fuser is dropped. An MPS
+  session does the same, unless `fail_on_truncation` is set, when `Session` restores
+  its snapshot of the state and the generator. In every case the shared register and
+  variables are unchanged. One finding is a defect from before M16, left as a
+  follow-up: with cache blocking or remapping in use (a state vector wider than
+  `block_qubits`, a density matrix wider than half of it), kernels waiting in the
+  state's blocked run are not discarded on the error and are applied by the next
+  run, so what a failed call leaves depends on the block size. `Session`'s
+  documentation said "on error nothing is applied or queued", which was already
+  untrue for these errors in v0.12.0; it now says this.
 
 ## Out of scope
 

@@ -1,7 +1,7 @@
 //! Interactive sessions: apply gates, measure and peek step by step on one state.
 
 use num_complex::Complex64;
-use qcore_ir::{Case, Circuit, Observable, Op};
+use qcore_ir::{Case, Circuit, Observable, Op, Var, VarDecl};
 use qcore_sim::{
     DensityMatrix, MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions,
     StabilizerBackend, StabilizerState, StateVector, TruncationReport,
@@ -68,16 +68,53 @@ use qcore_sim::{
 ///   amplitude with the smallest index is real and positive;
 /// - `sample` takes one draw per shot for each qubit whose outcome is random given the
 ///   qubits before it.
+///
+/// # Shared classical state
+///
+/// By default each [`Session::apply`] call gets its own register, which starts at zero,
+/// and its variables start at their declared initial values. After
+/// [`Session::share_classical`] the session owns a register and variables that persist
+/// across calls (`docs/session-state.md`): a call whose clbits and variable
+/// declarations match them ([`Session::apply`]) starts from their current values and
+/// writes its register and values back when it returns `Ok`, so a later call can
+/// branch on an earlier call's outcome or on a counter it keeps. [`Session::measure`]
+/// and [`Session::reset`] never touch the shared state.
+///
+/// # Errors in the middle of a run
+///
+/// Checks that can fail before anything runs (size, parameters, Clifford ops, the
+/// shared-state match) leave the session as it was. A `while` loop that exceeds the
+/// iteration limit ([`SimError::LoopLimit`]) or a division by zero
+/// ([`SimError::DivisionByZero`]) is only found when the run reaches it: the state
+/// vector, density matrix and stabilizer then keep the ops already run and the
+/// generator keeps the draws already taken; an MPS session does the same unless
+/// `fail_on_truncation` is set, in which case its state and generator are restored.
+/// With fusion, a gate still waiting in the fuser is dropped. With cache blocking or
+/// remapping in use (a state vector wider than `block_qubits`, a density matrix wider
+/// than half of it), kernels waiting in the blocked run stay in the state and are
+/// applied by the next call. In every case the shared register and variables are left
+/// as they were before the call.
 #[derive(Clone, Debug)]
 pub struct Session {
     state: Engine,
     pending: Circuit,
     rng: SeededRng,
     noise: Option<NoiseModel>,
+    /// The register and variables shared across calls, once
+    /// [`Session::share_classical`] has been called.
+    shared: Option<Shared>,
     /// Dense amplitudes of an MPS or stabilizer state, filled by
     /// [`Session::amplitudes`], or a pure
     /// state's density matrix, filled by [`Session::density_matrix`].
     dense: Vec<Complex64>,
+}
+
+/// A session's shared classical state (`docs/session-state.md`, D1).
+#[derive(Clone, Debug)]
+struct Shared {
+    register: Vec<bool>,
+    decls: Vec<VarDecl>,
+    values: Vec<u64>,
 }
 
 /// The state a session drives.
@@ -106,6 +143,7 @@ impl Session {
             pending: Circuit::new(num_qubits, 0),
             rng: SeededRng::new(seed),
             noise: None,
+            shared: None,
             dense: Vec::new(),
         })
     }
@@ -123,6 +161,7 @@ impl Session {
             pending: Circuit::new(num_qubits, 0),
             rng: SeededRng::new(seed),
             noise,
+            shared: None,
             dense: Vec::new(),
         })
     }
@@ -140,6 +179,7 @@ impl Session {
             pending: Circuit::new(num_qubits, 0),
             rng: SeededRng::new(seed),
             noise,
+            shared: None,
             dense: Vec::new(),
         })
     }
@@ -167,6 +207,7 @@ impl Session {
             pending: Circuit::new(num_qubits, 0),
             rng: SeededRng::new(seed),
             noise,
+            shared: None,
             dense: Vec::new(),
         })
     }
@@ -209,14 +250,134 @@ impl Session {
         self.noise.as_ref()
     }
 
+    /// Gives the session a register of `num_clbits` bits, all `false`, and the
+    /// variables `vars` at their initial values, shared by every later call of
+    /// [`Session::apply`] whose circuit matches them; replaces any shared state the
+    /// session had. The declarations follow `Circuit::declare_var`'s rules: a duplicate
+    /// name or an invalid type returns [`SimError::ClassicalStateMismatch`], an initial
+    /// value that does not fit its type [`SimError::ValueOutOfRange`]; on error the
+    /// session keeps the shared state it had. Variable `i` of `vars` is `Var(i)`.
+    pub fn share_classical(&mut self, num_clbits: usize, vars: &[VarDecl]) -> Result<(), SimError> {
+        for (i, d) in vars.iter().enumerate() {
+            if !d.ty.is_valid() || vars[..i].iter().any(|e| e.name == d.name) {
+                return Err(SimError::ClassicalStateMismatch);
+            }
+            if !d.ty.fits(d.init) {
+                return Err(SimError::ValueOutOfRange {
+                    value: d.init,
+                    ty: d.ty,
+                });
+            }
+        }
+        self.shared = Some(Shared {
+            register: vec![false; num_clbits],
+            decls: vars.to_vec(),
+            values: vars.iter().map(|d| d.init).collect(),
+        });
+        Ok(())
+    }
+
+    /// [`Session::share_classical`] with the clbit count and variable declarations of
+    /// `template` (its qubits and ops are ignored).
+    pub fn share_classical_of(&mut self, template: &Circuit) -> Result<(), SimError> {
+        self.share_classical(template.num_clbits(), template.vars())
+    }
+
+    /// An empty circuit of the session's width with the shared clbits and variable
+    /// declarations (the same `Var` ids), for building the next call; with no shared
+    /// state, an empty circuit without clbits.
+    pub fn circuit(&self) -> Circuit {
+        let n = self.num_qubits();
+        let Some(shared) = &self.shared else {
+            return Circuit::new(n, 0);
+        };
+        let mut c = Circuit::new(n, shared.register.len());
+        for d in &shared.decls {
+            c.declare_var(d.name.clone(), d.ty, d.init)
+                .expect("share_classical checked the declarations");
+        }
+        c
+    }
+
+    /// The shared register (empty when the session has no shared state).
+    pub fn register(&self) -> &[bool] {
+        self.shared.as_ref().map_or(&[], |s| &s.register)
+    }
+
+    /// Overwrites the shared register; `bits` must have exactly as many bits as it
+    /// ([`SimError::ClassicalStateMismatch`] otherwise).
+    pub fn set_register(&mut self, bits: &[bool]) -> Result<(), SimError> {
+        match &mut self.shared {
+            Some(s) if s.register.len() == bits.len() => {
+                s.register.copy_from_slice(bits);
+                Ok(())
+            }
+            None if bits.is_empty() => Ok(()),
+            _ => Err(SimError::ClassicalStateMismatch),
+        }
+    }
+
+    /// The current value of the shared variable `var`
+    /// ([`SimError::ClassicalStateMismatch`] when the session declares no such variable).
+    pub fn value(&self, var: Var) -> Result<u64, SimError> {
+        self.shared
+            .as_ref()
+            .and_then(|s| s.values.get(var.0 as usize).copied())
+            .ok_or(SimError::ClassicalStateMismatch)
+    }
+
+    /// Sets the shared variable `var` to `value`, which must fit its type
+    /// ([`SimError::ValueOutOfRange`]; [`SimError::ClassicalStateMismatch`] when the
+    /// session declares no such variable).
+    pub fn set_value(&mut self, var: Var, value: u64) -> Result<(), SimError> {
+        let s = self
+            .shared
+            .as_mut()
+            .filter(|s| (var.0 as usize) < s.values.len())
+            .ok_or(SimError::ClassicalStateMismatch)?;
+        let ty = s.decls[var.0 as usize].ty;
+        if !ty.fits(value) {
+            return Err(SimError::ValueOutOfRange { value, ty });
+        }
+        s.values[var.0 as usize] = value;
+        Ok(())
+    }
+
+    /// Fails with [`SimError::ClassicalStateMismatch`] unless `circuit` may run on the
+    /// shared state: at most as many clbits as the shared register (clbit `i` is
+    /// shared clbit `i`) and variable declarations that are a prefix of the shared ones
+    /// (same id, name, type and initial value). Always passes without shared state.
+    fn check_shared(&self, circuit: &Circuit) -> Result<(), SimError> {
+        let Some(s) = &self.shared else {
+            return Ok(());
+        };
+        let vars = circuit.vars();
+        if circuit.num_clbits() > s.register.len()
+            || vars.len() > s.decls.len()
+            || vars != &s.decls[..vars.len()]
+        {
+            return Err(SimError::ClassicalStateMismatch);
+        }
+        Ok(())
+    }
+
     /// Applies a bound circuit on the session's qubits and returns its classical
     /// register (all `false` when it measures nothing).
     ///
     /// A purely unitary circuit is queued; a circuit with measure, reset or a
-    /// conditional block runs at once, after the queue. Conditions read this circuit's
-    /// own register, which starts at zero on every call. On error nothing is applied or queued; a stabilizer
-    /// session returns [`SimError::NotClifford`] for a circuit with an op that is not
-    /// Clifford. [`Session::apply_on`] applies a narrower circuit to chosen qubits.
+    /// conditional block runs at once, after the queue. Without shared state,
+    /// conditions read this circuit's own register, which starts at zero on every call,
+    /// and its variables start at their initial values. With shared state
+    /// ([`Session::share_classical`]), the circuit must match it
+    /// ([`SimError::ClassicalStateMismatch`]); its register starts as the first
+    /// `circuit.num_clbits()` shared bits and its variables at their shared values, both
+    /// are written back when the call returns `Ok`, and the returned bits are those
+    /// clbits after the call. Readout errors follow the circuit's own rule and never
+    /// touch a clbit it does not measure. Errors found before the run leave the session
+    /// as it was (a stabilizer session returns [`SimError::NotClifford`] for a circuit
+    /// with an op that is not Clifford); see the type's documentation for errors in the
+    /// middle of a run. [`Session::apply_on`] applies a narrower circuit to chosen
+    /// qubits.
     pub fn apply(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
         if circuit.num_qubits() != self.num_qubits() {
             return Err(SimError::CircuitSizeMismatch {
@@ -232,8 +393,12 @@ impl Session {
         if matches!(self.state, Engine::Stabilizer(_)) {
             StabilizerState::check_clifford(circuit)?;
         }
+        self.check_shared(circuit)?;
         if circuit.has_non_unitary() {
             self.flush()?;
+            if self.shared.is_some() {
+                return self.run_shared(circuit);
+            }
             return self.run(circuit);
         }
         for op in circuit.ops() {
@@ -243,7 +408,12 @@ impl Session {
                     .expect("a valid op of a circuit on the same register is valid here");
             }
         }
-        Ok(vec![false; circuit.num_clbits()])
+        // A unitary circuit neither reads nor writes clbits: report them as they are.
+        let m = circuit.num_clbits();
+        Ok(match &self.shared {
+            Some(s) => s.register[..m].to_vec(),
+            None => vec![false; m],
+        })
     }
 
     /// Applies a bound circuit narrower than (or as wide as) the session with its qubit
@@ -536,25 +706,69 @@ impl Session {
         out
     }
 
+    /// Runs a bound circuit of the session's size on the state with its own register
+    /// (starting at zero) and its variables at their initial values, untouched by any
+    /// shared state, and returns the register.
+    fn run(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
+        let mut clbits = vec![false; circuit.num_clbits()];
+        let mut values: Vec<u64> = circuit.vars().iter().map(|d| d.init).collect();
+        self.run_carrying(circuit, &mut clbits, &mut values)?;
+        Ok(clbits)
+    }
+
+    /// Runs a circuit that matched the shared state ([`Session::check_shared`]) on a
+    /// copy of it, writes the copy back when the run succeeds, and returns the
+    /// circuit's clbits after the run.
+    fn run_shared(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
+        let (m, k) = (circuit.num_clbits(), circuit.vars().len());
+        let shared = self
+            .shared
+            .as_ref()
+            .expect("run_shared runs only with shared state");
+        let mut clbits = shared.register[..m].to_vec();
+        let mut values = shared.values[..k].to_vec();
+        self.run_carrying(circuit, &mut clbits, &mut values)?;
+        let shared = self
+            .shared
+            .as_mut()
+            .expect("run_shared runs only with shared state");
+        shared.register[..m].copy_from_slice(&clbits);
+        shared.values[..k].copy_from_slice(&values);
+        Ok(clbits)
+    }
+
     /// Runs a bound circuit of the session's size on the state, with the noise model's
-    /// errors when there is one.
+    /// errors when there is one, its register starting as `clbits` and its variables as
+    /// `values` (both hold the end of the run; after an error their contents are
+    /// unspecified).
     ///
     /// An MPS run can fail half-way (`fail_on_truncation`); the state and the
     /// generator are then restored, so a failed call changes nothing.
-    fn run(&mut self, circuit: &Circuit) -> Result<Vec<bool>, SimError> {
+    fn run_carrying(
+        &mut self,
+        circuit: &Circuit,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         let rng = &mut self.rng;
         match (&mut self.state, &self.noise) {
             (Engine::StateVector(sv), Some(noise)) => {
-                sv.run_circuit_with_noise(circuit, noise, rng)
+                sv.run_circuit_with_noise_carrying(circuit, noise, rng, clbits, values)
             }
-            (Engine::StateVector(sv), None) => sv.run_circuit(circuit, rng),
+            (Engine::StateVector(sv), None) => {
+                sv.run_circuit_carrying(circuit, rng, clbits, values)
+            }
             (Engine::DensityMatrix(dm), Some(noise)) => {
-                dm.run_circuit_with_noise(circuit, noise, rng)
+                dm.run_circuit_with_noise_carrying(circuit, noise, rng, clbits, values)
             }
-            (Engine::DensityMatrix(dm), None) => dm.run_circuit(circuit, rng),
+            (Engine::DensityMatrix(dm), None) => {
+                dm.run_circuit_carrying(circuit, rng, clbits, values)
+            }
             // Both check every op before touching the state or drawing.
-            (Engine::Stabilizer(st), Some(noise)) => st.run_circuit_with_noise(circuit, noise, rng),
-            (Engine::Stabilizer(st), None) => st.run_circuit(circuit, rng),
+            (Engine::Stabilizer(st), Some(noise)) => {
+                st.run_circuit_with_noise_carrying(circuit, noise, rng, clbits, values)
+            }
+            (Engine::Stabilizer(st), None) => st.run_circuit_carrying(circuit, rng, clbits, values),
             (Engine::Mps(mps), noise) => {
                 // Only a run that may refuse to truncate can fail after touching the
                 // state, so only then is a snapshot worth its copy.
@@ -563,8 +777,10 @@ impl Session {
                     .fail_on_truncation
                     .then(|| (mps.clone(), rng.clone()));
                 let out = match noise {
-                    Some(noise) => mps.run_circuit_with_noise(circuit, noise, rng),
-                    None => mps.run_circuit(circuit, rng),
+                    Some(noise) => {
+                        mps.run_circuit_with_noise_carrying(circuit, noise, rng, clbits, values)
+                    }
+                    None => mps.run_circuit_carrying(circuit, rng, clbits, values),
                 };
                 if let (Err(_), Some((state, generator))) = (&out, snapshot) {
                     *mps = state;

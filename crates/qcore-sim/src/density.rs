@@ -135,9 +135,50 @@ impl DensityMatrix {
         rng: &mut dyn RandomSource,
     ) -> Result<Vec<bool>, SimError> {
         let mut clbits = vec![false; circuit.num_clbits()];
-        self.run_ops(circuit, Some(noise), rng, &mut clbits)?;
-        noise.misread(&mut clbits, &noise::measured_clbits(circuit), rng);
+        self.run_circuit_with_noise_carrying(
+            circuit,
+            noise,
+            rng,
+            &mut clbits,
+            &mut crate::initial_values(circuit),
+        )?;
         Ok(clbits)
+    }
+
+    /// [`DensityMatrix::run_circuit`] on a classical state carried from earlier runs, as
+    /// [`crate::StateVector::run_circuit_carrying`]: the register starts as `clbits` and
+    /// the variables as `values`, and both hold the end of the run.
+    pub fn run_circuit_carrying(
+        &mut self,
+        circuit: &Circuit,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
+        self.run_circuit_with_noise_carrying(circuit, &NoiseModel::new(), rng, clbits, values)
+    }
+
+    /// [`DensityMatrix::run_circuit_with_noise`] on a carried classical state, as
+    /// [`crate::StateVector::run_circuit_with_noise_carrying`]: readout errors touch only
+    /// the clbits the circuit measures.
+    pub fn run_circuit_with_noise_carrying(
+        &mut self,
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
+        if circuit.num_qubits() != self.num_qubits {
+            return Err(SimError::CircuitSizeMismatch {
+                state: self.num_qubits,
+                circuit: circuit.num_qubits(),
+            });
+        }
+        crate::check_classical(circuit, clbits, values)?;
+        self.run_ops_carrying(circuit, Some(noise), rng, clbits, values)?;
+        noise.misread(clbits, &noise::measured_clbits(circuit), rng);
+        Ok(())
     }
 
     /// Runs every op of `circuit`, writing measurement outcomes into `clbits` (no
@@ -149,6 +190,20 @@ impl DensityMatrix {
         rng: &mut dyn RandomSource,
         clbits: &mut [bool],
     ) -> Result<(), SimError> {
+        let mut values = crate::initial_values(circuit);
+        self.run_ops_carrying(circuit, noise, rng, clbits, &mut values)
+    }
+
+    /// [`Self::run_ops`] with the variables starting as `values`, which hold their final
+    /// values at the end.
+    fn run_ops_carrying(
+        &mut self,
+        circuit: &Circuit,
+        noise: Option<&NoiseModel>,
+        rng: &mut dyn RandomSource,
+        clbits: &mut [bool],
+        values: &mut [u64],
+    ) -> Result<(), SimError> {
         if circuit.num_qubits() != self.num_qubits {
             return Err(SimError::CircuitSizeMismatch {
                 state: self.num_qubits,
@@ -156,10 +211,13 @@ impl DensityMatrix {
             });
         }
         statevector::check_bound(circuit)?;
-        let mut cursor = Cursor::new(circuit, noise, self);
+        let mut cursor = Cursor::new(circuit, noise, self, values.to_vec());
         loop {
             let outcome = match cursor.advance(self, clbits)? {
-                Point::End => return Ok(()),
+                Point::End => {
+                    values.copy_from_slice(cursor.frames.values());
+                    return Ok(());
+                }
                 Point::Draw { p0, p1 } => branch::draw(rng, p0, p1),
                 Point::Fixed(bit) => bit,
             };
@@ -692,10 +750,21 @@ enum Pending {
 }
 
 impl<'c> Cursor<'c> {
-    fn new(circuit: &'c Circuit, noise: Option<&'c NoiseModel>, dm: &DensityMatrix) -> Self {
+    /// A cursor at the start of `circuit` whose variables hold `values`.
+    fn new(
+        circuit: &'c Circuit,
+        noise: Option<&'c NoiseModel>,
+        dm: &DensityMatrix,
+        values: Vec<u64>,
+    ) -> Self {
         let options = dm.rho.options();
         Cursor {
-            frames: Frames::new(circuit.ops(), options.max_while_iterations, circuit.vars()),
+            frames: Frames::with_values(
+                circuit.ops(),
+                options.max_while_iterations,
+                circuit.vars(),
+                values,
+            ),
             noise,
             readout: noise.filter(|_| circuit.has_conditions()),
             flip: None,
@@ -927,7 +996,7 @@ impl DensityMatrix {
         statevector::check_bound(circuit)?;
         let n = circuit.num_qubits();
         let dm = Self::zero_with(n, options)?;
-        let mut cursor = Cursor::new(circuit, noise, &dm);
+        let mut cursor = Cursor::new(circuit, noise, &dm, crate::initial_values(circuit));
         cursor.readout = noise;
         let start = Walker {
             dm,
@@ -1074,7 +1143,7 @@ impl DensityMatrixBackend {
         let fresh = || {
             Ok(Walker {
                 dm: base.clone(),
-                cursor: Cursor::new(rest, self.noise.as_ref(), base),
+                cursor: Cursor::new(rest, self.noise.as_ref(), base, crate::initial_values(rest)),
                 clbits: vec![false; full.num_clbits()],
             })
         };

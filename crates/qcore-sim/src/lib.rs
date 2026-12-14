@@ -116,6 +116,38 @@ pub enum SimError {
     JumpOutsideLoop,
     /// A `Div` met a zero divisor (`docs/classical-variables.md` D2).
     DivisionByZero,
+    /// A circuit's clbits or variable declarations do not match the classical state it
+    /// was given: a session's shared register and variables (`docs/session-state.md`,
+    /// D2), a register of the wrong length, an unknown variable or invalid declarations.
+    ClassicalStateMismatch,
+    /// A value given for a variable does not fit its type.
+    ValueOutOfRange {
+        value: u64,
+        ty: qcore_ir::ClassicalType,
+    },
+}
+
+/// Checks the classical state a carrying run entry is given against `circuit`: one
+/// bit per clbit, one value per declared variable, each value fitting its type.
+pub(crate) fn check_classical(
+    circuit: &Circuit,
+    clbits: &[bool],
+    values: &[u64],
+) -> Result<(), SimError> {
+    if clbits.len() != circuit.num_clbits() || values.len() != circuit.vars().len() {
+        return Err(SimError::ClassicalStateMismatch);
+    }
+    for (decl, &value) in circuit.vars().iter().zip(values) {
+        if !decl.ty.fits(value) {
+            return Err(SimError::ValueOutOfRange { value, ty: decl.ty });
+        }
+    }
+    Ok(())
+}
+
+/// The declared initial value of each of `circuit`'s variables.
+pub(crate) fn initial_values(circuit: &Circuit) -> Vec<u64> {
+    circuit.vars().iter().map(|d| d.init).collect()
 }
 
 impl From<qcore_ir::EvalError> for SimError {
@@ -195,6 +227,13 @@ impl fmt::Display for SimError {
                 "a loop body circuit ran on its own reached `break` or `continue` outside any loop"
             ),
             SimError::DivisionByZero => write!(f, "an expression divided by zero"),
+            SimError::ClassicalStateMismatch => write!(
+                f,
+                "the circuit's clbits or variables do not match the classical state it was given"
+            ),
+            SimError::ValueOutOfRange { value, ty } => {
+                write!(f, "value {value} does not fit the variable's type {ty}")
+            }
             SimError::LoopLimit { max } => {
                 write!(f, "a while loop ran more than {max} iterations in one entry")
             }
@@ -368,9 +407,10 @@ impl Backend for StateVectorBackend {
         statevector::check_bound(circuit)?;
         let mut sv = StateVector::zero_with(circuit.num_qubits(), self.options)?;
         let mut clbits = vec![false; circuit.num_clbits()];
+        let mut values = initial_values(circuit);
         match &self.noise {
-            Some(noise) => noise.run(&mut sv, circuit, rng, &mut clbits)?,
-            None => sv.run_ops(circuit, rng, &mut clbits, None)?,
+            Some(noise) => noise.run(&mut sv, circuit, rng, &mut clbits, &mut values)?,
+            None => sv.run_ops(circuit, rng, &mut clbits, &mut values, None)?,
         }
         Ok(clbits)
     }

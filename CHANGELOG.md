@@ -7,6 +7,23 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Shared classical state in `Session`** ([#229](https://github.com/itopall/Q-Core/issues/229)),
+  designed in [docs/session-state.md](docs/session-state.md): after
+  `Session::share_classical` (or `share_classical_of`) a session owns a clbit register
+  and M15 variables that persist across `apply` / `apply_on` calls whose clbits and
+  variable declarations match them; `circuit`, `register`, `set_register`, `value` and
+  `set_value` read and write them between calls, and a failed call leaves them as they
+  were. Each engine (`StateVector`, `DensityMatrix`, `MpsState`, `StabilizerState`)
+  gains `run_circuit_carrying` / `run_circuit_with_noise_carrying`, which take the
+  register and the variable values by `&mut`; `run_circuit` and
+  `run_circuit_with_noise` are those entries with a zero register and the initial
+  values, so counts and outcomes per seed of existing circuits and of sessions without
+  shared state are unchanged. `SimError` gains `ClassicalStateMismatch` and
+  `ValueOutOfRange`, so exhaustive matches need new arms. Python comes in the next
+  change.
+
 ## [0.12.0] — 2026-12-14
 
 Milestone M15, classical variables and expressions, designed in
