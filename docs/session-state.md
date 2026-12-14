@@ -1,10 +1,10 @@
 # Classical state shared across `Session` calls (M16): design record
 
 **Status:** approved by the owner (#227, PR #228) with the proposed answer to each
-open point (recorded at the end). The Rust engine entries and the `Session` API (#229)
-and Python, the guide and the example (#233) are in; the close-out follows
-(Delivery). Builds on M4
-(`Session`), M11 (`docs/dynamic-circuits.md`), M12 (`docs/control-flow.md`) and M15
+open point (recorded at the end). The Rust engine entries and the `Session` API (#229),
+Python, the guide and the example (#233) and the close-out (#237) are in; v0.13.0 is
+the release (Delivery). Builds on M4 (`Session`), M11 (`docs/dynamic-circuits.md`),
+M12 (`docs/control-flow.md`) and M15
 (`docs/classical-variables.md`): the register rules, the readout rule, the `Frames`
 cursor and the variable semantics carry over.
 
