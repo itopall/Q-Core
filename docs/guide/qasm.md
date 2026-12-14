@@ -44,7 +44,7 @@ print("round trip keeps the state:", same)
 try:
     qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nfloat[64] theta = 0.5;\nrx(theta) q;\n')
 except ValueError as err:
-    print("ValueError:", err)  # classical variables are outside the subset
+    print("ValueError:", err)  # floating-point variables are outside the subset
 ```
 
 <!-- output: bindings/python/examples/qasm_roundtrip.py -->
@@ -87,12 +87,19 @@ The parser reads what `qiskit.qasm3.dumps` emits:
   default { … } }`). A `for` body may not use its loop variable, and a `while` that
   runs more than `max_while_iterations` times (2^20 by default) in one entry fails the
   run. `to_qasm3` writes them back in the same form (a `switch` must read the whole
-  register or one clbit).
+  register or one clbit);
+- classical variables: `bool b;` and `uint[n] u;` (with `= value`, or Qiskit's `u = 3;`
+  right after the declarations), assignments to a variable, a clbit or a register, and
+  expressions with OpenQASM's precedence (`! ~ * / + - << >> < <= > >= == != & ^ | && ||`,
+  parentheses, `bool(e)` and `uint[n](e)`) over clbits, registers, variables and integer
+  literals, as `if` / `while` conditions and `switch` values. `to_qasm3` writes them
+  the same way (an expression or store may name the whole register `c` or single clbits).
 
 Gates outside Q-Core's own set are lowered to it, so `to_qasm3` and noise models see
 the lowered ops (a `ccx` becomes phases and one-qubit gates). Everything else —
-classical variables and types, `duration`/`stretch` values, non-integer powers — is
-rejected with a line and column, as the example shows.
+floating-point and angle variables, `input` variables other than `float[64]`,
+`duration`/`stretch` values, non-integer powers — is rejected with a line and column, as
+the example shows.
 
 ## From Qiskit to Q-Core
 

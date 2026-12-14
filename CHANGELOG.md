@@ -30,6 +30,12 @@ Milestone M15, classical variables and expressions, designed in
   `switch` values; `to_qasm3` writes them back as Qiskit's `dumps` does. The text
   Qiskit wrote for every M15 fixture case parses and matches Aer. `input uint[n]` stays
   an error.
+- **Python** ([#219](https://github.com/itopall/Q-Core/issues/219)): `Circuit.var`,
+  `Circuit.vars`, `Circuit.store` and `Circuit.body`; the `Var` and `Expr` classes with
+  Python operators (`n + 1`, `a & b`, `~a`, `a << 1`, `n < 3`, `n == 3`) and the
+  Qiskit-named constructors as `qcore.expr`; `if_else`, `while_loop` and `switch` take an
+  expression. Every comparison builds an expression, so an `Expr` has no truth value.
+  Guide section and example.
 - **Breaking** (the release notes of 0.12.0 repeat this): `Condition` is an enum
   (`Register { clbits, value }` and `Expr`), so code that read its fields matches the
   variant; `Condition::holds` is `Condition::eval`; `Op::Switch` holds `value: Value`

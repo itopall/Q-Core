@@ -184,6 +184,65 @@ print([line for line in c.to_qasm3().splitlines() if line.startswith("if")])  # 
 ['if (c[1]) {', 'if (c[0]) {']
 ```
 
+## Classical variables and expressions
+
+`c.var(name, ty, init=0)` declares a variable of type `"bool"` or `"uint[n]"` (n from 1
+to 64) and returns a `Var`. It holds `init` when every run, and every `Session.apply`,
+starts, and it is not part of the counts or the memory: it exists to steer the circuit.
+`c.store(target, value)` writes an expression to a `Var`, to one clbit (a `bool`) or to a
+list of clbits (a `uint`'s low bits), and `if_else`, `while_loop` and `switch` take an
+expression where they took a condition or clbits.
+
+Expressions come from Python operators on a `Var` or another `Expr` (`n + 1`, `a & b`,
+`~a`, `a << 1`, `n < 3`, `n == 3`, `//` for division) or from the Qiskit-named
+constructors in `qcore.expr` (`expr.add`, `expr.logic_and`, `expr.equal`, `expr.cast`, …).
+An `int` is a literal, `expr.clbit(i)` reads a clbit and `expr.register([i, j])` a
+register. Types follow Qiskit's (a bit operator takes two `bool`s or two `uint`s, a
+comparison gives a `bool`, a store needs no cast) and are checked when the expression
+reaches the circuit, which raises `ValueError`. `uint` arithmetic wraps modulo 2^n,
+shifts are logical, division rounds toward zero and a zero divisor raises `ValueError`
+when the run reaches it. Every comparison builds an expression, so an `Expr` has no truth
+value: write `expr.logic_and(a, b)` where Python would use `and`. A body that reads or
+stores a variable is built with `c.body()`, which shares the circuit's variables (pass
+`loop_body=True` for `break_loop` and `continue_loop`).
+
+<!-- example: bindings/python/examples/classical_variables.py -->
+```python
+"""Classical variables: retry a measurement at most three times and record giving up."""
+
+import qcore
+from qcore import expr
+
+c = qcore.Circuit(1, 2)  # clbit 0: the last outcome; clbit 1: gave up
+tries = c.var("tries", "uint[2]")  # starts at 0 on every run; not part of the counts
+
+attempt = c.body()  # a body that shares the circuit's variables
+attempt.reset(0)
+attempt.ry(1.3, 0)
+attempt.measure(0, 0)
+attempt.store(tries, tries + 1)
+# Retry while fewer than three attempts were made and the last one read 0.
+c.while_loop(expr.logic_and(tries < 3, expr.logic_not(expr.clbit(0))), attempt)
+c.store(1, expr.logic_and(tries == 3, expr.logic_not(expr.clbit(0))))  # three failures
+
+print(qcore.run(c, 1000, seed=3))  # keys: gave up, then the last outcome
+_, probabilities, _ = qcore.outcome_average(c)  # exact, no sampling
+print({k: round(p, 6) for k, p in probabilities.items()})
+print([line for line in c.to_qasm3().splitlines() if "tries" in line])  # OpenQASM 3
+```
+
+<!-- output: bindings/python/examples/classical_variables.py -->
+```text
+{'01': 732, '10': 268}
+{'01': 0.745462, '10': 0.254538}
+['uint[2] tries;', 'tries = 0;', 'while (tries < 3 && !c[0]) {', '  tries = tries + 1;', 'c[1] = tries == 3 && !c[0];']
+```
+
+`to_qasm3` writes variables, stores and expressions as Qiskit's `qasm3.dumps` does and
+`from_qasm3` reads them back, so a Qiskit circuit built with `add_var` and `store` runs
+here; an expression or store may name the whole register `c` or single clbits in the
+text, not a part of the register.
+
 ## Parameters
 
 A `Param(i)` stands for `values[i]` until `bind(values)` returns a concrete copy, so

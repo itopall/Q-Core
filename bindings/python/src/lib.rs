@@ -10,11 +10,13 @@
 
 use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::pyclass::CompareOp;
+use pyo3::types::{PyBool, PyDict, PyList};
 use qcore_ir::{
-    Angle, Case, Circuit, Condition, Gate, IrError, LoopRange, Observable, Op, TimeUnit,
+    Angle, BinaryOp, Case, Circuit, ClassicalType, Condition, Expr, Gate, IrError, LoopRange,
+    Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
 };
 use qcore_rt::optimize::{
     Adam, Evaluation, GradientDescent, Lbfgs, OptimizeError, Optimizer, Spsa, StopReason,
@@ -71,6 +73,494 @@ impl PyParam {
     }
 }
 
+/// A classical expression over clbits, registers, variables and integer literals, for
+/// `Circuit.store` and for `if_else` / `while_loop` conditions and `switch` values.
+///
+/// Build one with the Python operators on a `Var` or another `Expr` (`n + 1`,
+/// `a & b`, `~a`, `a << 1`, `n < 3`, `n == 3`; `//` is integer division) or with the
+/// Qiskit-named constructors, reached as `qcore.expr` (`expr.add(n, 1)`,
+/// `expr.logic_and(a, b)`, `expr.equal(n, 3)`). An `int` in an expression is a literal
+/// of the narrowest `uint` that holds it; a clbit is `expr.clbit(i)` and a register
+/// `expr.register([i, j])`. Types are checked when the expression reaches the circuit
+/// (`store`, `if_else`, `while_loop`, `switch`), which raises `ValueError` for what
+/// Qiskit refuses. Every comparison, `==` and `!=` included, builds an expression, so an
+/// `Expr` has no truth value and no hash: `and`, `or`, `not`, `if`, `in` and chained
+/// comparisons raise `TypeError`; use `expr.logic_and`, `expr.logic_or` and
+/// `expr.logic_not`. Compare two expressions structurally with `repr`.
+#[pyclass(name = "Expr", module = "qcore", frozen, subclass)]
+#[derive(Clone)]
+struct PyExpr {
+    inner: Expr,
+}
+
+/// Parses `"bool"` or `"uint[n]"` (n from 1 to 64).
+fn parse_type(text: &str) -> PyResult<ClassicalType> {
+    let shape = || {
+        value_error(format!(
+            "a classical type is \"bool\" or \"uint[n]\" with n from 1 to 64, got {text:?}"
+        ))
+    };
+    if text == "bool" {
+        return Ok(ClassicalType::Bool);
+    }
+    let width = text
+        .strip_prefix("uint[")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(|digits| digits.parse::<u8>().ok())
+        .ok_or_else(shape)?;
+    let ty = ClassicalType::Uint(width);
+    if ty.is_valid() {
+        Ok(ty)
+    } else {
+        Err(shape())
+    }
+}
+
+/// An expression from a `Var`, an `Expr`, a `bool` or a non-negative `int`.
+fn to_expr(obj: &Bound<'_, PyAny>) -> PyResult<Expr> {
+    if let Ok(e) = obj.extract::<PyRef<'_, PyExpr>>() {
+        return Ok(e.inner.clone());
+    }
+    if let Ok(b) = obj.cast::<PyBool>() {
+        return Ok(Expr::bool(b.is_true()));
+    }
+    if let Ok(v) = obj.extract::<u64>() {
+        return Ok(Expr::uint(v));
+    }
+    Err(value_error(
+        "an expression operand must be a qcore.Expr or Var, a bool, or a non-negative int below 2**64",
+    ))
+}
+
+/// `lhs <op> rhs` (or `rhs <op> lhs` when `reflected`), or `NotImplemented` when `other`
+/// is not an expression operand, so Python tries the other side.
+fn operate(
+    py: Python<'_>,
+    op: BinaryOp,
+    this: &Expr,
+    other: &Bound<'_, PyAny>,
+    reflected: bool,
+) -> PyResult<Py<PyAny>> {
+    let Ok(other) = to_expr(other) else {
+        return Ok(py.NotImplemented());
+    };
+    let (lhs, rhs) = if reflected {
+        (other, this.clone())
+    } else {
+        (this.clone(), other)
+    };
+    Ok(Py::new(
+        py,
+        PyExpr {
+            inner: Expr::binary(op, lhs, rhs),
+        },
+    )?
+    .into_any())
+}
+
+fn binary_expr(op: BinaryOp, a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+    Ok(PyExpr {
+        inner: Expr::binary(op, to_expr(a)?, to_expr(b)?),
+    })
+}
+
+#[pymethods]
+impl PyExpr {
+    /// Lifts a `Var`, `Expr`, `bool` or non-negative `int` to an expression. An `int` is a
+    /// literal of the narrowest `uint` that holds it, or of the width in `ty`
+    /// (`"uint[n]"`, which must hold the value); `ty` may also be `"bool"` for a `bool`.
+    #[staticmethod]
+    #[pyo3(signature = (value, ty = None))]
+    fn lift(value: &Bound<'_, PyAny>, ty: Option<&str>) -> PyResult<PyExpr> {
+        let Some(ty) = ty else {
+            return Ok(PyExpr {
+                inner: to_expr(value)?,
+            });
+        };
+        let ty = parse_type(ty)?;
+        let literal = match (to_expr(value)?, ty) {
+            (Expr::Literal { value: v, .. }, ClassicalType::Uint(width))
+                if !value.is_instance_of::<PyBool>() =>
+            {
+                Expr::uint_of(width, v)
+            }
+            (Expr::Literal { ty: ClassicalType::Bool, value: v }, ClassicalType::Bool) => {
+                Expr::bool(v != 0)
+            }
+            _ => {
+                return Err(value_error(format!(
+                    "cannot lift this value to {ty}: give an int for a uint type and a bool for \"bool\""
+                )))
+            }
+        };
+        Ok(PyExpr { inner: literal })
+    }
+
+    /// The `bool` read of clbit `index`.
+    #[staticmethod]
+    fn clbit(index: usize) -> PyExpr {
+        PyExpr {
+            inner: Expr::clbit(index),
+        }
+    }
+
+    /// The `uint` read of the register `clbits` (1 to 64 distinct clbits; bit `k` of the
+    /// value is `clbits[k]`).
+    #[staticmethod]
+    fn register(clbits: Vec<usize>) -> PyExpr {
+        PyExpr {
+            inner: Expr::register(clbits),
+        }
+    }
+
+    /// Converts to `ty` (`"bool"` or `"uint[n]"`): `uint` to `bool` is "non-zero",
+    /// `bool` to `uint` is 0 or 1, and a narrower `uint` keeps the low bits.
+    #[staticmethod]
+    fn cast(operand: &Bound<'_, PyAny>, ty: &str) -> PyResult<PyExpr> {
+        Ok(PyExpr {
+            inner: Expr::cast(parse_type(ty)?, to_expr(operand)?),
+        })
+    }
+
+    /// Bitwise and: two `bool`s or two `uint`s.
+    #[staticmethod]
+    fn bit_and(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::BitAnd, a, b)
+    }
+
+    /// Bitwise or: two `bool`s or two `uint`s.
+    #[staticmethod]
+    fn bit_or(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::BitOr, a, b)
+    }
+
+    /// Bitwise exclusive or: two `bool`s or two `uint`s.
+    #[staticmethod]
+    fn bit_xor(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::BitXor, a, b)
+    }
+
+    /// Logical and, a `bool`; a `uint` operand counts as non-zero. Stops at a false left
+    /// operand.
+    #[staticmethod]
+    fn logic_and(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::LogicAnd, a, b)
+    }
+
+    /// Logical or, a `bool`; a `uint` operand counts as non-zero. Stops at a true left
+    /// operand.
+    #[staticmethod]
+    fn logic_or(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::LogicOr, a, b)
+    }
+
+    /// Equality of two `bool`s or two `uint`s, a `bool`.
+    #[staticmethod]
+    fn equal(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Eq, a, b)
+    }
+
+    /// Inequality of two `bool`s or two `uint`s, a `bool`.
+    #[staticmethod]
+    fn not_equal(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Ne, a, b)
+    }
+
+    /// `a < b` on two `uint`s (unsigned), a `bool`.
+    #[staticmethod]
+    fn less(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Lt, a, b)
+    }
+
+    /// `a <= b` on two `uint`s (unsigned), a `bool`.
+    #[staticmethod]
+    fn less_equal(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Le, a, b)
+    }
+
+    /// `a > b` on two `uint`s (unsigned), a `bool`.
+    #[staticmethod]
+    fn greater(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Gt, a, b)
+    }
+
+    /// `a >= b` on two `uint`s (unsigned), a `bool`.
+    #[staticmethod]
+    fn greater_equal(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Ge, a, b)
+    }
+
+    /// `a << b`: keeps the type of `a`, wraps modulo `2**n`, and a shift by `n` bits or
+    /// more gives 0.
+    #[staticmethod]
+    fn shift_left(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Shl, a, b)
+    }
+
+    /// `a >> b`: logical, keeps the type of `a`, and a shift by `n` bits or more gives 0.
+    #[staticmethod]
+    fn shift_right(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Shr, a, b)
+    }
+
+    /// `a + b` on two `uint`s, wrapping modulo `2**n` of the wider operand.
+    #[staticmethod]
+    fn add(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Add, a, b)
+    }
+
+    /// `a - b` on two `uint`s, wrapping modulo `2**n` of the wider operand.
+    #[staticmethod]
+    fn sub(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Sub, a, b)
+    }
+
+    /// `a * b` on two `uint`s, wrapping modulo `2**n` of the wider operand.
+    #[staticmethod]
+    fn mul(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Mul, a, b)
+    }
+
+    /// `a // b` on two `uint`s, rounding toward zero; a zero divisor fails the run with
+    /// `ValueError`.
+    #[staticmethod]
+    fn div(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        binary_expr(BinaryOp::Div, a, b)
+    }
+
+    /// Bitwise not of a `bool` or a `uint` (a `uint` flips its `n` bits).
+    #[staticmethod]
+    fn bit_not(operand: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        Ok(PyExpr {
+            inner: Expr::unary(UnaryOp::BitNot, to_expr(operand)?),
+        })
+    }
+
+    /// Logical not, a `bool`; a `uint` operand counts as non-zero.
+    #[staticmethod]
+    fn logic_not(operand: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        Ok(PyExpr {
+            inner: Expr::unary(UnaryOp::LogicNot, to_expr(operand)?),
+        })
+    }
+
+    fn __and__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::BitAnd, &self.inner, other, false)
+    }
+
+    fn __rand__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::BitAnd, &self.inner, other, true)
+    }
+
+    fn __or__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::BitOr, &self.inner, other, false)
+    }
+
+    fn __ror__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::BitOr, &self.inner, other, true)
+    }
+
+    fn __xor__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::BitXor, &self.inner, other, false)
+    }
+
+    fn __rxor__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::BitXor, &self.inner, other, true)
+    }
+
+    fn __lshift__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Shl, &self.inner, other, false)
+    }
+
+    fn __rlshift__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Shl, &self.inner, other, true)
+    }
+
+    fn __rshift__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Shr, &self.inner, other, false)
+    }
+
+    fn __rrshift__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Shr, &self.inner, other, true)
+    }
+
+    fn __add__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Add, &self.inner, other, false)
+    }
+
+    fn __radd__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Add, &self.inner, other, true)
+    }
+
+    fn __sub__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Sub, &self.inner, other, false)
+    }
+
+    fn __rsub__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Sub, &self.inner, other, true)
+    }
+
+    fn __mul__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Mul, &self.inner, other, false)
+    }
+
+    fn __rmul__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Mul, &self.inner, other, true)
+    }
+
+    fn __floordiv__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Div, &self.inner, other, false)
+    }
+
+    fn __rfloordiv__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Div, &self.inner, other, true)
+    }
+
+    fn __invert__(&self) -> PyExpr {
+        PyExpr {
+            inner: Expr::unary(UnaryOp::BitNot, self.inner.clone()),
+        }
+    }
+
+    /// The comparison operators build `bool` expressions (`==` and `!=` too).
+    fn __richcmp__(
+        &self,
+        py: Python<'_>,
+        other: &Bound<'_, PyAny>,
+        op: CompareOp,
+    ) -> PyResult<Py<PyAny>> {
+        let binary = match op {
+            CompareOp::Lt => BinaryOp::Lt,
+            CompareOp::Le => BinaryOp::Le,
+            CompareOp::Gt => BinaryOp::Gt,
+            CompareOp::Ge => BinaryOp::Ge,
+            CompareOp::Eq => BinaryOp::Eq,
+            CompareOp::Ne => BinaryOp::Ne,
+        };
+        operate(py, binary, &self.inner, other, false)
+    }
+
+    fn __bool__(&self) -> PyResult<bool> {
+        Err(PyTypeError::new_err(
+            "an Expr has no truth value: use expr.logic_and / expr.logic_or / expr.logic_not instead of and / or / not, and build conditions for if_else / while_loop instead of testing them in Python",
+        ))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Expr({})", expr_text(&self.inner))
+    }
+}
+
+/// A readable form of `expr` for `repr`: operators fully parenthesised, a variable as
+/// `var<id>` (its index in `Circuit.vars`), a clbit as `clbit<i>`.
+fn expr_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Literal {
+            ty: ClassicalType::Bool,
+            value,
+        } => (*value != 0).to_string(),
+        Expr::Literal { value, .. } => value.to_string(),
+        Expr::Clbit(c) => format!("clbit{c}"),
+        Expr::Register(clbits) => format!("register{clbits:?}"),
+        Expr::Var(v) => format!("var{}", v.0),
+        Expr::Unary(op, operand) => {
+            let sign = match op {
+                UnaryOp::BitNot => "~",
+                UnaryOp::LogicNot => "!",
+            };
+            format!("{sign}{}", expr_text(operand))
+        }
+        Expr::Binary(op, lhs, rhs) => {
+            let sign = match op {
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                BinaryOp::LogicAnd => "&&",
+                BinaryOp::LogicOr => "||",
+                BinaryOp::Eq => "==",
+                BinaryOp::Ne => "!=",
+                BinaryOp::Lt => "<",
+                BinaryOp::Le => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::Ge => ">=",
+                BinaryOp::Shl => "<<",
+                BinaryOp::Shr => ">>",
+                BinaryOp::Add => "+",
+                BinaryOp::Sub => "-",
+                BinaryOp::Mul => "*",
+                BinaryOp::Div => "//",
+            };
+            format!("({} {sign} {})", expr_text(lhs), expr_text(rhs))
+        }
+        Expr::Cast(ty, operand) => format!("{ty}({})", expr_text(operand)),
+    }
+}
+
+/// A classical variable declared by `Circuit.var`: an `Expr` that reads it, and the
+/// target `Circuit.store` writes. `name`, `ty` (`"bool"` or `"uint[n]"`) and `init` (the
+/// value it holds when every run starts) describe the declaration.
+#[pyclass(name = "Var", module = "qcore", frozen, extends = PyExpr)]
+struct PyVar {
+    id: u32,
+    name: String,
+    ty: ClassicalType,
+    init: u64,
+}
+
+#[pymethods]
+impl PyVar {
+    /// The variable's name.
+    #[getter]
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    /// The variable's type, `"bool"` or `"uint[n]"`.
+    #[getter]
+    fn ty(&self) -> String {
+        self.ty.to_string()
+    }
+
+    /// The value the variable holds when a run starts.
+    #[getter]
+    fn init(&self) -> u64 {
+        self.init
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Var({:?}, {}, init={})", self.name, self.ty, self.init)
+    }
+}
+
+/// The Python object for variable `id` of a circuit that declares `decl`.
+fn var_object(py: Python<'_>, id: usize, decl: &VarDecl) -> PyResult<Py<PyVar>> {
+    let base = PyExpr {
+        inner: Expr::var(Var(id as u32)),
+    };
+    let var = PyVar {
+        id: id as u32,
+        name: decl.name.clone(),
+        ty: decl.ty,
+        init: decl.init,
+    };
+    Py::new(py, PyClassInitializer::from(base).add_subclass(var))
+}
+
+/// A store target: a `Var`, a clbit index, or a list of clbits (a register).
+fn to_target(obj: &Bound<'_, PyAny>) -> PyResult<Target> {
+    if let Ok(v) = obj.extract::<PyRef<'_, PyVar>>() {
+        return Ok(Target::Var(Var(v.id)));
+    }
+    if let Ok(clbit) = obj.extract::<usize>() {
+        return Ok(Target::Clbit(clbit));
+    }
+    obj.extract::<Vec<usize>>()
+        .map(Target::Register)
+        .map_err(|_| {
+            value_error("a store target must be a qcore.Var, a clbit index, or a list of clbits")
+        })
+}
+
 /// Accepts a float or a `Param`.
 fn to_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
     if let Ok(p) = obj.extract::<PyRef<'_, PyParam>>() {
@@ -85,9 +575,12 @@ fn to_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
 }
 
 /// Accepts `(clbit, value)` (`value` a bool, or 0 or 1) or `(clbits, value)` with an
-/// integer `value` whose bit `k` is compared with `clbits[k]`.
+/// integer `value` whose bit `k` is compared with `clbits[k]`, or a `bool` expression.
 fn to_condition(obj: &Bound<'_, PyAny>) -> PyResult<Condition> {
-    let shape = "condition must be (clbit, value) or ([clbits], value)";
+    if let Ok(e) = obj.extract::<PyRef<'_, PyExpr>>() {
+        return Ok(Condition::expr(e.inner.clone()));
+    }
+    let shape = "condition must be (clbit, value), ([clbits], value) or an Expr";
     let (target, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
         obj.extract().map_err(|_| value_error(shape))?;
     let value = value
@@ -156,6 +649,13 @@ impl PyCircuit {
                 body.inner.num_clbits()
             )));
         }
+        // A body may declare fewer variables than this circuit (it uses none of the
+        // rest), but the ones it declares must be this circuit's first ones.
+        if !self.inner.vars().starts_with(body.inner.vars()) {
+            return Err(value_error(
+                "a body's variables must be this circuit's: build it with Circuit.body()",
+            ));
+        }
         Ok(())
     }
 }
@@ -179,6 +679,61 @@ impl PyCircuit {
         Self {
             inner: Circuit::loop_body(num_qubits, num_clbits),
         }
+    }
+
+    /// An empty circuit with this circuit's qubit and clbit counts and variables, to
+    /// build a block body (`if_else`, `while_loop`, `switch`) that reads or stores
+    /// variables. With `loop_body=True` it is also a `Circuit.loop_body`.
+    #[pyo3(signature = (loop_body = false))]
+    fn body(&self, loop_body: bool) -> PyResult<Self> {
+        let (n, m) = (self.inner.num_qubits(), self.inner.num_clbits());
+        let mut inner = if loop_body {
+            Circuit::loop_body(n, m)
+        } else {
+            Circuit::new(n, m)
+        };
+        for decl in self.inner.vars() {
+            inner
+                .declare_var(decl.name.clone(), decl.ty, decl.init)
+                .map_err(value_error)?;
+        }
+        Ok(Self { inner })
+    }
+
+    /// Declares a classical variable of type `ty` (`"bool"` or `"uint[n]"`, n from 1 to
+    /// 64) that holds `init` when every run (and every `Session.apply`) starts, and
+    /// returns it. Names are distinct, and a variable belongs to the whole circuit.
+    /// Declare it before building the ops that use it; bodies take it from
+    /// `Circuit.body()`.
+    #[pyo3(signature = (name, ty, init = 0))]
+    fn var(&mut self, py: Python<'_>, name: String, ty: &str, init: u64) -> PyResult<Py<PyVar>> {
+        let ty = parse_type(ty)?;
+        let id = self
+            .inner
+            .declare_var(name, ty, init)
+            .map_err(value_error)?;
+        var_object(py, id.0 as usize, &self.inner.vars()[id.0 as usize])
+    }
+
+    /// The declared variables, in declaration order.
+    #[getter]
+    fn vars(&self, py: Python<'_>) -> PyResult<Vec<Py<PyVar>>> {
+        self.inner
+            .vars()
+            .iter()
+            .enumerate()
+            .map(|(id, decl)| var_object(py, id, decl))
+            .collect()
+    }
+
+    /// Evaluates `value` (an `Expr`, `Var`, `bool` or `int`) and writes it to `target`: a
+    /// `Var`, a clbit index (a `bool` value; a classical write, so no readout error
+    /// applies to it) or a list of clbits (a `uint` value's low bits, bit `k` into
+    /// `target[k]`). The value's type must fit the target's without a cast.
+    fn store(&mut self, target: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let target = to_target(target)?;
+        let value = to_expr(value)?;
+        self.apply(|c| c.store(target, value))
     }
 
     /// True for a circuit made with `Circuit.loop_body`.
@@ -358,11 +913,12 @@ impl PyCircuit {
     /// Runs `then_body` when `condition` holds on the classical bits at this point, else
     /// `else_body` (if given). `condition` is `(clbit, value)` with `value` a bool (or 0
     /// or 1), or `(clbits, value)` with an int whose bit `k` is compared with
-    /// `clbits[k]`, as Qiskit's `if_test`. The bodies are circuits with this circuit's
-    /// qubit and clbit counts; their `Param`s share this circuit's indices, and they may
-    /// measure and hold further blocks. A clbit never measured reads 0. In a circuit
-    /// with blocks, readout errors act when each bit is measured, so a condition reads
-    /// the bit as read.
+    /// `clbits[k]`, as Qiskit's `if_test`, or a `bool` `Expr` over clbits and variables
+    /// (`n < 3`, `expr.logic_and(a, b)`). The bodies are circuits with this circuit's
+    /// qubit and clbit counts (build one that uses variables with `Circuit.body()`);
+    /// their `Param`s share this circuit's indices, and they may measure and hold further
+    /// blocks. A clbit never measured reads 0. In a circuit with blocks, readout errors
+    /// act when each bit is measured, so a condition reads the bit as read.
     #[pyo3(signature = (condition, then_body, else_body = None))]
     fn if_else(
         &mut self,
@@ -400,13 +956,15 @@ impl PyCircuit {
         self.apply(|c| c.for_loop(range, body.inner.ops().to_vec()))
     }
 
-    /// Reads the register `clbits` (bit `k` of the value is `clbits[k]`) and runs the
-    /// first `(values, body)` in `cases` whose `values` list contains that value, else
-    /// `default` (if given). Every body has this circuit's qubit and clbit counts.
+    /// Reads the register `clbits` (a list; bit `k` of the value is `clbits[k]`) or an
+    /// `Expr` (a `bool`, 0 or 1, or a `uint`) and runs the first `(values, body)` in
+    /// `cases` whose `values` list contains that value, else `default` (if given). Every
+    /// body has this circuit's qubit and clbit counts (and, for variables,
+    /// `Circuit.body()`).
     #[pyo3(signature = (clbits, cases, default = None))]
     fn switch(
         &mut self,
-        clbits: Vec<usize>,
+        clbits: &Bound<'_, PyAny>,
         cases: Vec<(Vec<u64>, PyRef<'_, PyCircuit>)>,
         default: Option<&PyCircuit>,
     ) -> PyResult<()> {
@@ -421,7 +979,16 @@ impl PyCircuit {
             .map(|(values, body)| Case::new(values, body.inner.ops().to_vec()))
             .collect();
         let default_ops = default.map_or_else(Vec::new, |b| b.inner.ops().to_vec());
-        self.apply(|c| c.switch(clbits, cases, default_ops))
+        let value = if let Ok(e) = clbits.extract::<PyRef<'_, PyExpr>>() {
+            Value::Expr(e.inner.clone())
+        } else {
+            Value::Register(
+                clbits
+                    .extract::<Vec<usize>>()
+                    .map_err(|_| value_error("a switch reads a list of clbits or a qcore.Expr"))?,
+            )
+        };
+        self.apply(|c| c.switch_on(value, cases, default_ops))
     }
 
     /// Leaves the innermost enclosing `while_loop` or `for_loop`. Valid only inside a
@@ -1783,6 +2350,8 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySession>()?;
     m.add_class::<PyNoiseModel>()?;
     m.add_class::<PyParam>()?;
+    m.add_class::<PyExpr>()?;
+    m.add_class::<PyVar>()?;
     m.add_class::<PyOptimizeResult>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(density_matrix, m)?)?;
