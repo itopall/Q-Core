@@ -621,3 +621,78 @@ fn sessions_without_shared_state_and_qubit_calls_are_unchanged() {
         }
     }
 }
+
+/// A state-vector session whose noise is sampled during the run (a Kraus channel in
+/// the model, or gate errors and a loop in the circuit) queues the ops between noisy
+/// points and register reads, and runs that queue before each Kraus channel and before
+/// the next op that reads the register; a mid-run error drops the ops still queued,
+/// with fusion on or off, and ops before the last flush stay applied. Only a `while`
+/// check reached from the end of a nested block runs without that flush (a known
+/// defect in `docs/DESIGN.md`; its fix makes the `tail` rows keep `x q1`).
+#[test]
+fn mid_run_errors_drop_the_trajectory_queue() {
+    // An amplitude-damping channel on `h`, which neither circuit uses: the model
+    // samples during the run, and no channel changes the state.
+    let kraus = || {
+        NoiseModel::new()
+            .with_gate_error(KrausChannel::amplitude_damping(0.05).unwrap(), &["h"], None)
+            .unwrap()
+    };
+    // `x q0; measure q0 -> c0; x q1; v = 1 / z` (z = 0): the store reads the
+    // register, so the queue (`x q1` included) runs before the division fails.
+    let mut divide = Circuit::new(2, 1);
+    let v = divide.declare_var("v", ClassicalType::Uint(2), 0).unwrap();
+    let z = divide.declare_var("z", ClassicalType::Uint(2), 0).unwrap();
+    divide.x(0).unwrap().measure(0, 0).unwrap().x(1).unwrap();
+    divide
+        .store(
+            Target::Var(v),
+            Expr::binary(Div, Expr::uint(1), Expr::var(z)),
+        )
+        .unwrap();
+    // `x q0; z = 1; while (1 / z == 1) { if (c0) {} else { z = 0; x q1 } }`: `x q1`
+    // is queued after the last read, and the `while` check that ends the body (no
+    // read flushes the queue before it) divides by zero.
+    let mut tail = Circuit::new(2, 1);
+    let z = tail.declare_var("z", ClassicalType::Uint(2), 1).unwrap();
+    let check = Condition::expr(Expr::binary(
+        Eq,
+        Expr::binary(Div, Expr::uint(1), Expr::var(z)),
+        Expr::uint(1),
+    ));
+    tail.x(0).unwrap();
+    tail.while_loop(
+        check,
+        vec![Op::IfElse {
+            condition: Condition::bit(0, true),
+            then_ops: vec![],
+            else_ops: vec![
+                Op::Store {
+                    target: Target::Var(z),
+                    value: Expr::uint(0),
+                },
+                gate(Gate::X, 1),
+            ],
+        }],
+    )
+    .unwrap();
+    // (circuit, noise, fusion) -> (P(q0 = 1), P(q1 = 1)) after the error.
+    let cases = [
+        (&divide, true, false, (1.0, 1.0)),
+        (&divide, true, true, (1.0, 1.0)),
+        (&tail, false, false, (1.0, 1.0)),
+        (&tail, true, false, (1.0, 0.0)),
+        (&tail, true, true, (1.0, 0.0)),
+    ];
+    for (c, noisy, fuse, want) in cases {
+        for shared in [false, true] {
+            let mut s = session(Kind::StateVector, 2, 5, fuse, noisy.then(kraus));
+            if shared {
+                s.share_classical_of(c).unwrap();
+            }
+            assert_eq!(s.apply(c), Err(qcore_sim::SimError::DivisionByZero));
+            let got = (s.probability(0).unwrap(), s.probability(1).unwrap());
+            assert_eq!(got, want, "noisy {noisy}, fuse {fuse}, shared {shared}");
+        }
+    }
+}

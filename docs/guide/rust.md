@@ -145,6 +145,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+`Session::share_classical` (or `share_classical_of`, from a template circuit) gives a
+session a register and variables kept across `apply` calls, with `circuit`,
+`register`, `set_register`, `value` and `set_value` between calls; the rules are
+those of [the Python API](sessions.md#keeping-a-score-classical-state-across-calls).
+
 ## Gradients and a small VQE
 
 `qcore_rt::gradient` gives the exact energy and its gradient by adjoint

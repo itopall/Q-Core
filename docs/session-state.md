@@ -2,7 +2,8 @@
 
 **Status:** approved by the owner (#227, PR #228) with the proposed answer to each
 open point (recorded at the end). The Rust engine entries and the `Session` API (#229)
-are in; Python, the guide and the example follow (Delivery). Builds on M4
+and Python, the guide and the example (#233) are in; the close-out follows
+(Delivery). Builds on M4
 (`Session`), M11 (`docs/dynamic-circuits.md`), M12 (`docs/control-flow.md`) and M15
 (`docs/classical-variables.md`): the register rules, the readout rule, the `Frames`
 cursor and the variable semantics carry over.
@@ -229,8 +230,16 @@ Where this record left room, or where reading the code corrected it:
   matrix and stabilizer then keep the ops already run and the generator the draws
   already taken; with fusion, a gate still waiting in the fuser is dropped. An MPS
   session does the same, unless `fail_on_truncation` is set, when `Session` restores
-  its snapshot of the state and the generator. In every case the shared register and
-  variables are unchanged. One finding was a defect from before M16, fixed after
+  its snapshot of the state and the generator. A state-vector session whose noise is
+  sampled during the run (Kraus channels, or gate errors and a loop) holds back the
+  ops since the last Kraus channel, with their sampled Pauli errors, and runs them
+  before the next channel or the next op that reads the register; a `while` check
+  reached straight from the end of a block nested in the loop's body is evaluated
+  without running them, so an error there drops them, fusion on or off (found in the
+  review of #231, documented in #233 and checked by
+  `mid_run_errors_drop_the_trajectory_queue`; the missing flush is a defect listed
+  in `docs/DESIGN.md`). In every case the shared register and variables are
+  unchanged. One finding was a defect from before M16, fixed after
   this slice in #231: with cache blocking or remapping in use (a state vector wider
   than `block_qubits`, a density matrix wider than half of it), kernels waiting in the
   state's blocked run were neither applied nor discarded on the error, so the next run
@@ -239,6 +248,19 @@ Where this record left room, or where reading the code corrected it:
   it returns the error, so the state holds every op already run, bitwise as without
   blocking or remapping. `Session`'s documentation said "on error nothing is applied
   or queued", which was already untrue for these errors in v0.12.0; it now says this.
+
+## Decisions the Python slice (#233) made
+
+- **`share`** takes the template positionally or `clbits=` by keyword; both, or
+  neither, raise `ValueError`. `register` is a property, like `num_qubits`; `value`
+  returns an `int` for a `bool` variable too, as `Var.init` does.
+- **A `Var` must be the session's.** `value` and `set_value` accept a `Var` only when
+  the session's declaration with its id has the same name, type and initial value
+  (the D2 rule for a call's variables), so a `Var` of an unrelated circuit raises
+  `ValueError` instead of reading whichever variable shares its id.
+- **Errors** are `ValueError` (D7). `set_register` with the wrong length names the
+  expected count instead of `ClassicalStateMismatch`'s text, which speaks of a
+  circuit; a negative value raises `OverflowError`, as `Circuit.var` does.
 
 ## Out of scope
 

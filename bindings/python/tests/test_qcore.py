@@ -1078,6 +1078,8 @@ def stub_signature(node):
               for a, d in zip(args, defaults)]
     if params and params[0][0] in ("self", "cls"):
         params = params[1:]
+    params += [(a.arg, inspect.Parameter.empty if d is None else ast.literal_eval(d))
+               for a, d in zip(node.args.kwonlyargs, node.args.kw_defaults)]
     if node.args.kwarg:
         params.append((node.args.kwarg.arg, inspect.Parameter.empty))
     return params
