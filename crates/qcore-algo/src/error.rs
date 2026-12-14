@@ -45,6 +45,20 @@ pub enum AlgoError {
         index: usize,
     },
     Ir(IrError),
+    /// The modulus is below 3 or at least `2^32`.
+    InvalidModulus {
+        n: u64,
+    },
+    /// The base is outside `1 < a < n` (a multiplier needs `1 ≤ c < n`).
+    InvalidBase {
+        a: u64,
+        n: u64,
+    },
+    /// The base shares a factor with the modulus.
+    NotCoprime {
+        a: u64,
+        n: u64,
+    },
 }
 
 impl fmt::Display for AlgoError {
@@ -78,6 +92,15 @@ impl fmt::Display for AlgoError {
                 "op {index} is a measurement, a reset or control flow and has no controlled form"
             ),
             AlgoError::Ir(e) => write!(f, "{e}"),
+            AlgoError::InvalidModulus { n } => {
+                write!(f, "modulus {n} must be at least 3 and below 2^32")
+            }
+            AlgoError::InvalidBase { a, n } => {
+                write!(f, "base {a} is out of range for modulus {n}")
+            }
+            AlgoError::NotCoprime { a, n } => {
+                write!(f, "base {a} is not coprime to modulus {n}")
+            }
         }
     }
 }

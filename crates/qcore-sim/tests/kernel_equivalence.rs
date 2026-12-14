@@ -1019,3 +1019,85 @@ fn a_failed_density_matrix_run_leaves_the_same_state_for_every_block_size() {
         ],
     );
 }
+
+/// Order-finding circuits (#249): `h`, many multi-controlled phases, X-conjugated
+/// controls and a reversed inverse QFT, on a register that starts in `|1⟩`.
+fn order_finding_circuits() -> Vec<Circuit> {
+    [(7, 15, 6), (2, 21, 5), (2, 15, 4)]
+        .into_iter()
+        .map(|(a, n, m)| qcore_algo::order_finding(a, n, m).unwrap())
+        .collect()
+}
+
+#[test]
+fn order_finding_circuits_match_the_reference_in_every_execution_mode() {
+    for c in order_finding_circuits() {
+        let want = reference(&c);
+        for options in [
+            SimOptions::PLAIN,
+            SINGLE_QUBIT_FUSION,
+            SEQUENTIAL_FULL_FUSION,
+            SimOptions::default(),
+            FORCED_PARALLEL,
+            BLOCKED_PARALLEL,
+            BLOCKED_PARALLEL_NO_REMAP,
+        ] {
+            let got = StateVector::from_circuit_with(&c, options).unwrap();
+            let d = max_deviation(got.amplitudes(), &want);
+            assert!(
+                d < 1e-12,
+                "{} qubits, {options:?}: deviation {d:e}",
+                c.num_qubits()
+            );
+        }
+    }
+}
+
+#[test]
+fn order_finding_circuits_are_bitwise_identical_across_threads_simd_and_blocking() {
+    for c in order_finding_circuits() {
+        let run = |threads: usize, options: SimOptions| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| StateVector::from_circuit_with(&c, options).unwrap())
+        };
+        let n = c.num_qubits();
+        let base = run(1, FORCED_PARALLEL);
+        assert_eq!(base, run(4, FORCED_PARALLEL), "{n} qubits: threads");
+        assert_eq!(
+            base,
+            StateVector::from_circuit_with(&c, SEQUENTIAL_FULL_FUSION).unwrap(),
+            "{n} qubits: sequential"
+        );
+        assert_eq!(
+            base,
+            StateVector::from_circuit_with(
+                &c,
+                SimOptions {
+                    simd: false,
+                    ..FORCED_PARALLEL
+                }
+            )
+            .unwrap(),
+            "{n} qubits: scalar"
+        );
+        for block_qubits in [1, 2, 3, n - 1] {
+            for remap_min_qubits in [usize::MAX, 0] {
+                assert_eq!(
+                    base,
+                    run(
+                        4,
+                        SimOptions {
+                            block_qubits,
+                            remap_min_qubits,
+                            ..FORCED_PARALLEL
+                        }
+                    ),
+                    "{n} qubits: block_qubits = {block_qubits}, remap_min_qubits = {remap_min_qubits}"
+                );
+            }
+        }
+    }
+}
