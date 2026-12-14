@@ -2,7 +2,8 @@
 
 **Status:** approved by the owner (#207, PR #208) with the proposed answer to each
 open point (recorded at the end). The fixture (#211), the IR (#213), the execution on
-every backend (#215) and the OpenQASM 3 forms (#217) are in; Python follows (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
+every backend (#215), the OpenQASM 3 forms (#217) and Python (#219) are in; the close-out
+follows (Delivery). Builds on M11 (`docs/dynamic-circuits.md`) and M12
 (`docs/control-flow.md`): the register rules, the readout rule, the `Frames` cursor, the
 outcome tree and `outcome_average` carry over.
 
@@ -160,6 +161,33 @@ pub enum Op {
   `~a`, `a << 1`) build an `Expr`; `Circuit.store(target, value)`; `if_else`,
   `while_loop` and `switch` accept an expression where they accept a condition or
   clbits today. Stub and docstrings through the generator (#135).
+
+Decisions the Python slice (#219) made:
+
+- **Classes.** `Expr` wraps an IR expression; `Var` extends it (so every operator works
+  on a variable) and adds `name`, `ty` and `init`. Neither can be built directly.
+  `qcore.expr` is the `Expr` class itself, so its static methods (Qiskit's names:
+  `bit_and`, `logic_or`, `equal`, `less`, `shift_left`, `add`, …, plus `lift`, `clbit`,
+  `register`, `cast`) read as `expr.add(n, 1)`.
+- **Operands.** An `int` is a literal of the narrowest `uint` (as Qiskit lifts one;
+  `expr.lift(v, "uint[n]")` fixes the width), a `bool` is a `Bool` literal, a clbit is
+  `expr.clbit(i)` and a register `expr.register([…])`; an unsupported operand makes the
+  operator return `NotImplemented`.
+- **Comparisons.** `<`, `<=`, `>`, `>=`, `==` and `!=` all build expressions; an `Expr`
+  has no truth value (`bool(e)` raises `TypeError`) and no hash, so `and`, `or`, `not`,
+  `in` and `if` on an expression fail loudly instead of reading a structural `==`
+  (which would store `false` for `c.store(0, n == 5)`). `//` is `Div`; there is no
+  Python spelling of `LogicAnd` / `LogicOr` / `LogicNot`, only `expr.logic_*`.
+- **Types** are checked when the expression reaches the circuit, so building
+  `a & flag` is fine and `c.store(a, a & flag)` raises `ValueError`.
+- **Bodies.** A body that uses a variable is made with `Circuit.body(loop_body=False)`,
+  an empty circuit with the parent's qubits, clbits and variable declarations (same
+  ids); `if_else`, `while_loop` and `switch` refuse a body whose variables are not a
+  prefix of the parent's, so a body made with `Circuit(n, m)` still works when it uses
+  none.
+- **`switch`** keeps its first parameter's name, `clbits`, and accepts a list of clbits
+  or an `Expr`; a condition is a tuple as before or an `Expr`.
+- **`Circuit.vars`** lists the declarations as `Var`s; `from_qasm3` fills it.
 
 ## D5. Reference
 

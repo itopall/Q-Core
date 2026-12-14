@@ -14,6 +14,13 @@ from numpy.typing import NDArray
 _Angle = Union[float, "Param"]
 """A rotation angle: a number, or a `Param` bound later with `Circuit.bind`."""
 
+_Operand = Union["Expr", bool, int]
+"""An operand of a classical expression: an `Expr` or `Var`, a `bool`, or a non-negative
+`int` (a literal)."""
+
+_Condition = Union[tuple[int, Union[bool, int]], tuple[Sequence[int], int], "Expr"]
+"""A condition: `(clbit, value)`, `(clbits, value)` or a `bool` `Expr`."""
+
 _PauliTerms = list[Union[tuple[str, float], tuple[str, Sequence[int], float]]]
 """An observable as a list of terms, each a dense `(label, coefficient)` pair (the rightmost
 label character is qubit 0) or a sparse `(letters, qubits, coefficient)` triple whose `k`-th
@@ -50,6 +57,146 @@ class Param:
     def __mul__(self, k: float) -> Param: ...
     def __rmul__(self, k: float) -> Param: ...
     def __neg__(self) -> Param: ...
+
+class Expr:
+    """A classical expression over clbits, registers, variables and integer literals, for
+    `Circuit.store` and for `if_else` / `while_loop` conditions and `switch` values.
+
+    Build one with the Python operators on a `Var` or another `Expr` (`n + 1`,
+    `a & b`, `~a`, `a << 1`, `n < 3`, `n == 3`; `//` is integer division) or with the
+    Qiskit-named constructors, reached as `qcore.expr` (`expr.add(n, 1)`,
+    `expr.logic_and(a, b)`, `expr.equal(n, 3)`). An `int` in an expression is a literal
+    of the narrowest `uint` that holds it; a clbit is `expr.clbit(i)` and a register
+    `expr.register([i, j])`. Types are checked when the expression reaches the circuit
+    (`store`, `if_else`, `while_loop`, `switch`), which raises `ValueError` for what
+    Qiskit refuses. Every comparison, `==` and `!=` included, builds an expression, so an
+    `Expr` has no truth value and no hash: `and`, `or`, `not`, `if`, `in` and chained
+    comparisons raise `TypeError`; use `expr.logic_and`, `expr.logic_or` and
+    `expr.logic_not`. Compare two expressions structurally with `repr`."""
+
+    @staticmethod
+    def lift(value: _Operand, ty: Optional[str] = None) -> Expr:
+        """Lifts a `Var`, `Expr`, `bool` or non-negative `int` to an expression. An `int` is a
+        literal of the narrowest `uint` that holds it, or of the width in `ty`
+        (`"uint[n]"`, which must hold the value); `ty` may also be `"bool"` for a `bool`."""
+    @staticmethod
+    def clbit(index: int) -> Expr:
+        """The `bool` read of clbit `index`."""
+    @staticmethod
+    def register(clbits: Sequence[int]) -> Expr:
+        """The `uint` read of the register `clbits` (1 to 64 distinct clbits; bit `k` of the
+        value is `clbits[k]`)."""
+    @staticmethod
+    def cast(operand: _Operand, ty: str) -> Expr:
+        """Converts to `ty` (`"bool"` or `"uint[n]"`): `uint` to `bool` is "non-zero",
+        `bool` to `uint` is 0 or 1, and a narrower `uint` keeps the low bits."""
+    @staticmethod
+    def bit_and(a: _Operand, b: _Operand) -> Expr:
+        """Bitwise and: two `bool`s or two `uint`s."""
+    @staticmethod
+    def bit_or(a: _Operand, b: _Operand) -> Expr:
+        """Bitwise or: two `bool`s or two `uint`s."""
+    @staticmethod
+    def bit_xor(a: _Operand, b: _Operand) -> Expr:
+        """Bitwise exclusive or: two `bool`s or two `uint`s."""
+    @staticmethod
+    def logic_and(a: _Operand, b: _Operand) -> Expr:
+        """Logical and, a `bool`; a `uint` operand counts as non-zero. Stops at a false left
+        operand."""
+    @staticmethod
+    def logic_or(a: _Operand, b: _Operand) -> Expr:
+        """Logical or, a `bool`; a `uint` operand counts as non-zero. Stops at a true left
+        operand."""
+    @staticmethod
+    def equal(a: _Operand, b: _Operand) -> Expr:
+        """Equality of two `bool`s or two `uint`s, a `bool`."""
+    @staticmethod
+    def not_equal(a: _Operand, b: _Operand) -> Expr:
+        """Inequality of two `bool`s or two `uint`s, a `bool`."""
+    @staticmethod
+    def less(a: _Operand, b: _Operand) -> Expr:
+        """`a < b` on two `uint`s (unsigned), a `bool`."""
+    @staticmethod
+    def less_equal(a: _Operand, b: _Operand) -> Expr:
+        """`a <= b` on two `uint`s (unsigned), a `bool`."""
+    @staticmethod
+    def greater(a: _Operand, b: _Operand) -> Expr:
+        """`a > b` on two `uint`s (unsigned), a `bool`."""
+    @staticmethod
+    def greater_equal(a: _Operand, b: _Operand) -> Expr:
+        """`a >= b` on two `uint`s (unsigned), a `bool`."""
+    @staticmethod
+    def shift_left(a: _Operand, b: _Operand) -> Expr:
+        """`a << b`: keeps the type of `a`, wraps modulo `2**n`, and a shift by `n` bits or
+        more gives 0."""
+    @staticmethod
+    def shift_right(a: _Operand, b: _Operand) -> Expr:
+        """`a >> b`: logical, keeps the type of `a`, and a shift by `n` bits or more gives 0."""
+    @staticmethod
+    def add(a: _Operand, b: _Operand) -> Expr:
+        """`a + b` on two `uint`s, wrapping modulo `2**n` of the wider operand."""
+    @staticmethod
+    def sub(a: _Operand, b: _Operand) -> Expr:
+        """`a - b` on two `uint`s, wrapping modulo `2**n` of the wider operand."""
+    @staticmethod
+    def mul(a: _Operand, b: _Operand) -> Expr:
+        """`a * b` on two `uint`s, wrapping modulo `2**n` of the wider operand."""
+    @staticmethod
+    def div(a: _Operand, b: _Operand) -> Expr:
+        """`a // b` on two `uint`s, rounding toward zero; a zero divisor fails the run with
+        `ValueError`."""
+    @staticmethod
+    def bit_not(operand: _Operand) -> Expr:
+        """Bitwise not of a `bool` or a `uint` (a `uint` flips its `n` bits)."""
+    @staticmethod
+    def logic_not(operand: _Operand) -> Expr:
+        """Logical not, a `bool`; a `uint` operand counts as non-zero."""
+    def __and__(self, other: _Operand) -> Expr: ...
+    def __rand__(self, other: _Operand) -> Expr: ...
+    def __or__(self, other: _Operand) -> Expr: ...
+    def __ror__(self, other: _Operand) -> Expr: ...
+    def __xor__(self, other: _Operand) -> Expr: ...
+    def __rxor__(self, other: _Operand) -> Expr: ...
+    def __lshift__(self, other: _Operand) -> Expr: ...
+    def __rlshift__(self, other: _Operand) -> Expr: ...
+    def __rshift__(self, other: _Operand) -> Expr: ...
+    def __rrshift__(self, other: _Operand) -> Expr: ...
+    def __add__(self, other: _Operand) -> Expr: ...
+    def __radd__(self, other: _Operand) -> Expr: ...
+    def __sub__(self, other: _Operand) -> Expr: ...
+    def __rsub__(self, other: _Operand) -> Expr: ...
+    def __mul__(self, other: _Operand) -> Expr: ...
+    def __rmul__(self, other: _Operand) -> Expr: ...
+    def __floordiv__(self, other: _Operand) -> Expr: ...
+    def __rfloordiv__(self, other: _Operand) -> Expr: ...
+    def __invert__(self) -> Expr: ...
+    def __lt__(self, other: _Operand) -> Expr: ...
+    def __le__(self, other: _Operand) -> Expr: ...
+    def __gt__(self, other: _Operand) -> Expr: ...
+    def __ge__(self, other: _Operand) -> Expr: ...
+    def __eq__(self, other: _Operand) -> Expr: ...  # type: ignore[override]
+    def __ne__(self, other: _Operand) -> Expr: ...  # type: ignore[override]
+    def __bool__(self) -> bool: ...
+
+@final
+class Var(Expr):
+    """A classical variable declared by `Circuit.var`: an `Expr` that reads it, and the
+    target `Circuit.store` writes. `name`, `ty` (`"bool"` or `"uint[n]"`) and `init` (the
+    value it holds when every run starts) describe the declaration."""
+
+    @property
+    def name(self) -> str:
+        """The variable's name."""
+    @property
+    def ty(self) -> str:
+        """The variable's type, `"bool"` or `"uint[n]"`."""
+    @property
+    def init(self) -> int:
+        """The value the variable holds when a run starts."""
+
+expr = Expr
+"""`qcore.expr` is the `Expr` class: its static methods are the Qiskit-named constructors
+(`expr.add(n, 1)`, `expr.equal(n, 3)`)."""
 
 @final
 class OptimizeResult:
@@ -89,6 +236,24 @@ class Circuit:
         """An empty circuit meant as the body of a `while_loop` or `for_loop`: its top level
         counts as inside a loop, so `break_loop` and `continue_loop` are accepted there.
         Running it on its own with a top-level jump raises `ValueError`."""
+    def body(self, loop_body: bool = False) -> Circuit:
+        """An empty circuit with this circuit's qubit and clbit counts and variables, to
+        build a block body (`if_else`, `while_loop`, `switch`) that reads or stores
+        variables. With `loop_body=True` it is also a `Circuit.loop_body`."""
+    def var(self, name: str, ty: str, init: int = 0) -> Var:
+        """Declares a classical variable of type `ty` (`"bool"` or `"uint[n]"`, n from 1 to
+        64) that holds `init` when every run (and every `Session.apply`) starts, and
+        returns it. Names are distinct, and a variable belongs to the whole circuit.
+        Declare it before building the ops that use it; bodies take it from
+        `Circuit.body()`."""
+    @property
+    def vars(self) -> list[Var]:
+        """The declared variables, in declaration order."""
+    def store(self, target: Union[Var, int, Sequence[int]], value: _Operand) -> None:
+        """Evaluates `value` (an `Expr`, `Var`, `bool` or `int`) and writes it to `target`: a
+        `Var`, a clbit index (a `bool` value; a classical write, so no readout error
+        applies to it) or a list of clbits (a `uint` value's low bits, bit `k` into
+        `target[k]`). The value's type must fit the target's without a cast."""
     @property
     def is_loop_body(self) -> bool:
         """True for a circuit made with `Circuit.loop_body`."""
@@ -159,21 +324,22 @@ class Circuit:
         attaches errors to `"delay"` or relaxation over its duration."""
     def if_else(
         self,
-        condition: Union[tuple[int, Union[bool, int]], tuple[Sequence[int], int]],
+        condition: _Condition,
         then_body: Circuit,
         else_body: Optional[Circuit] = None,
     ) -> None:
         """Runs `then_body` when `condition` holds on the classical bits at this point, else
         `else_body` (if given). `condition` is `(clbit, value)` with `value` a bool (or 0
         or 1), or `(clbits, value)` with an int whose bit `k` is compared with
-        `clbits[k]`, as Qiskit's `if_test`. The bodies are circuits with this circuit's
-        qubit and clbit counts; their `Param`s share this circuit's indices, and they may
-        measure and hold further blocks. A clbit never measured reads 0. In a circuit
-        with blocks, readout errors act when each bit is measured, so a condition reads
-        the bit as read."""
+        `clbits[k]`, as Qiskit's `if_test`, or a `bool` `Expr` over clbits and variables
+        (`n < 3`, `expr.logic_and(a, b)`). The bodies are circuits with this circuit's
+        qubit and clbit counts (build one that uses variables with `Circuit.body()`);
+        their `Param`s share this circuit's indices, and they may measure and hold further
+        blocks. A clbit never measured reads 0. In a circuit with blocks, readout errors
+        act when each bit is measured, so a condition reads the bit as read."""
     def while_loop(
         self,
-        condition: Union[tuple[int, Union[bool, int]], tuple[Sequence[int], int]],
+        condition: _Condition,
         body: Circuit,
     ) -> None:
         """Runs `body` while `condition` holds on the classical bits, checking it before
@@ -192,13 +358,15 @@ class Circuit:
         `Circuit.loop_body`)."""
     def switch(
         self,
-        clbits: Sequence[int],
+        clbits: Union[Sequence[int], Expr],
         cases: Sequence[tuple[Sequence[int], Circuit]],
         default: Optional[Circuit] = None,
     ) -> None:
-        """Reads the register `clbits` (bit `k` of the value is `clbits[k]`) and runs the
-        first `(values, body)` in `cases` whose `values` list contains that value, else
-        `default` (if given). Every body has this circuit's qubit and clbit counts."""
+        """Reads the register `clbits` (a list; bit `k` of the value is `clbits[k]`) or an
+        `Expr` (a `bool`, 0 or 1, or a `uint`) and runs the first `(values, body)` in
+        `cases` whose `values` list contains that value, else `default` (if given). Every
+        body has this circuit's qubit and clbit counts (and, for variables,
+        `Circuit.body()`)."""
     def break_loop(self) -> None:
         """Leaves the innermost enclosing `while_loop` or `for_loop`. Valid only inside a
         circuit built with `Circuit.loop_body` (otherwise raises `ValueError`)."""

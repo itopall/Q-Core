@@ -36,4 +36,4 @@ print("round trip keeps the state:", same)
 try:
     qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nfloat[64] theta = 0.5;\nrx(theta) q;\n')
 except ValueError as err:
-    print("ValueError:", err)  # classical variables are outside the subset
+    print("ValueError:", err)  # floating-point variables are outside the subset
