@@ -7,6 +7,27 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M16, classical state shared across `Session` calls, designed in
+[docs/session-state.md](docs/session-state.md)
+([#227](https://github.com/itopall/Q-Core/issues/227),
+[#228](https://github.com/itopall/Q-Core/pull/228)): a session can own a clbit
+register and M15 variables kept across `apply` / `apply_on` calls, written by
+measurements and `Store`, read by conditions and readable and settable between calls,
+on every session engine, with and without noise, and in Python.
+
+**Reproducibility.** Counts per seed of existing circuits equal 0.12.0's on every
+backend, with one exception from the #235 fix: a state-vector run whose noise is
+sampled during the run (Kraus channels, or gate errors and a loop) that reaches a
+register read straight from the end of a nested block while ops are held back now runs
+them first, so its counts can change. Sessions that do not share state are unchanged.
+A circuit split across calls with shared state gives the same outcomes, register,
+variables and state per seed as the whole circuit in one call, bitwise noiseless with
+fusion off on every engine and on the density matrix with gate noise only; with fusion
+on the state agrees within 1e-12; under noise the outcome distribution agrees within
+5σ, since a split run takes the same draws in another order. Runs stay bitwise
+independent of the thread count, blocking and remapping, now also in the state a run
+that fails part-way leaves (#231).
+
 ### Added
 
 - **Shared classical state in `Session`** ([#229](https://github.com/itopall/Q-Core/issues/229)),
@@ -52,6 +73,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   circuits that reach such a read while ops are held back.
   ([#233](https://github.com/itopall/Q-Core/issues/233) found it,
   [#235](https://github.com/itopall/Q-Core/issues/235))
+
+### Known limitations
+
+See "Known follow-ups" in [docs/DESIGN.md](docs/DESIGN.md). New with M16: a session
+shares clbits by index (a call uses a prefix of the register) and `bool` / `uint[n]`
+variables only; `Session::measure` and `reset` never write into the shared register;
+under noise a split run's outcomes per seed differ from the whole circuit's and agree
+only in distribution; `run` / `run_on` and the OpenQASM 3 subset have no shared state.
+The limitations listed for 0.12.0 still apply.
 
 ## [0.12.0] — 2026-12-14
 
