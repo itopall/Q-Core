@@ -45,6 +45,16 @@ pub enum AlgoError {
         index: usize,
     },
     Ir(IrError),
+    /// `mlae` was given no counts.
+    EmptyData,
+    /// A `mlae` count has zero shots.
+    ZeroShots,
+    /// A `mlae` count has more good outcomes than shots.
+    HitsExceedShots {
+        k: usize,
+        shots: u64,
+        hits: u64,
+    },
 }
 
 impl fmt::Display for AlgoError {
@@ -78,6 +88,11 @@ impl fmt::Display for AlgoError {
                 "op {index} is a measurement, a reset or control flow and has no controlled form"
             ),
             AlgoError::Ir(e) => write!(f, "{e}"),
+            AlgoError::EmptyData => write!(f, "maximum-likelihood estimation needs counts"),
+            AlgoError::ZeroShots => write!(f, "a count with zero shots carries no information"),
+            AlgoError::HitsExceedShots { k, shots, hits } => {
+                write!(f, "power {k}: {hits} good outcomes in {shots} shots")
+            }
         }
     }
 }
