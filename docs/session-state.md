@@ -1,9 +1,10 @@
 # Classical state shared across `Session` calls (M16): design record
 
-**Status:** proposed (#227), for the owner's decisions on the open points at the end
-before any implementation. Builds on M4 (`Session`), M11 (`docs/dynamic-circuits.md`),
-M12 (`docs/control-flow.md`) and M15 (`docs/classical-variables.md`): the register
-rules, the readout rule, the `Frames` cursor and the variable semantics carry over.
+**Status:** approved by the owner (#227, PR #228) with the proposed answer to each
+open point (recorded at the end); the implementation follows Delivery. Builds on M4
+(`Session`), M11 (`docs/dynamic-circuits.md`), M12 (`docs/control-flow.md`) and M15
+(`docs/classical-variables.md`): the register rules, the readout rule, the `Frames`
+cursor and the variable semantics carry over.
 
 **Goal.** A `Session` can own a classical register and M15 variables that persist
 across `apply` / `apply_on` calls, so a game-style loop can measure in one call and
@@ -120,8 +121,8 @@ only, as today; clbits and variables are never remapped.
 
 The M16 row (#225) asked that a circuit split across calls give the same outcomes bit
 for bit per seed as the whole circuit in one call, noiseless and noisy. Reading the
-engines shows that cannot hold in general, and the record proposes a corrected
-acceptance (open point 6):
+engines shows that cannot hold in general, so the acceptance is corrected (open
+point 6):
 
 - **Noise.** On the state-vector and stabilizer engines, Pauli-only gate errors of a
   circuit without loops are pre-sampled per call, in op order, before the call's first
@@ -214,9 +215,10 @@ acceptance (open point 6):
 3. Python, the guide section and the example.
 4. The close-out, then the release.
 
-## Open points
+## Owner decisions (2026-12-14)
 
-Each has a proposed answer; the first alternative not taken is named.
+The owner took the proposed answer to each point; the first alternative not taken is
+named. The references to "open point N" above are to these decisions.
 
 1. **How a session gets shared state.** Opt in once per session with
    `share_classical` (D1); sessions that never call it behave as today. (Not taken: a
@@ -244,7 +246,7 @@ Each has a proposed answer; the first alternative not taken is named.
    D5: bitwise equal to the whole circuit noiseless with fusion off (and on the
    density matrix with gate noise only), state within 1e-12 and equal outcomes with
    fusion on, the same distribution within 5σ under noise on the trajectory engines.
-   This PR updates the row accordingly. (Not taken: making a split run draw like the
+   PR #228 updates the row accordingly. (Not taken: making a split run draw like the
    whole circuit, which would need the calls not yet made, and is impossible for an
    interactive session; or turning fusion off in shared mode, which costs every
    shared-state session its fusion to make the fusion-on case bitwise.)
