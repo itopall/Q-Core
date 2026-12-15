@@ -9,7 +9,7 @@ members = [
     "crates/qcore-game",
 ]
 # The PyO3 bindings link against Python; they build with maturin from their own manifest.
-exclude = ["bindings/python"]
+exclude = ["bindings/python", "bindings/godot"]
 
 [workspace.package]
 version = "0.14.0"

@@ -18,6 +18,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
 | `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check) and four built-in levels |
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
+| `bindings/godot` | Godot 4 extension (GDExtension, gdext) for `Session` and the circuit puzzle, built with cargo (outside the Cargo workspace) |
 | `tools/` | Aer fixture generator, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
 The current release is **v0.14.0** (milestones M0–M17); see
