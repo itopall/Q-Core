@@ -2140,6 +2140,187 @@ fn phase_from_bits(bits: u64, num_evaluation: usize) -> PyResult<f64> {
     qcore_algo::phase_from_bits(bits, num_evaluation).map_err(value_error)
 }
 
+/// Simon circuit for the hidden string `secret` (non-zero, below `2**n`).
+///
+/// Input qubits are `0..n`, output qubits `n..2n`, and the `n` classical bits are for the
+/// input register; no measurement is included. The oracle is `f(x) = x XOR x_j * secret`
+/// with `j` the lowest set bit of `secret`. Sample the input register with `run`, then
+/// give the distinct non-zero outcomes (as integers) to `simon_recover`. A zero secret
+/// raises `ValueError`: the function would not be two-to-one.
+#[pyfunction]
+fn simon(n: usize, secret: u64) -> PyResult<PyCircuit> {
+    qcore_algo::simon(n, secret)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// The non-zero string orthogonal (mod 2) to every sample, or `None`.
+///
+/// `samples` are outcomes of the input register as integers (a count key `"101"` is
+/// `int("101", 2)`). `None` means the samples do not determine the string yet: they span
+/// fewer than `n - 1` dimensions, or all `n`. Raises `ValueError` for an invalid `n` or a
+/// sample that does not fit in `n` bits.
+#[pyfunction]
+fn simon_recover(n: usize, samples: Vec<u64>) -> PyResult<Option<u64>> {
+    qcore_algo::simon_recover(n, &samples).map_err(value_error)
+}
+
+/// Phase oracle on `num_qubits` qubits that flips the sign of each basis state in `good`.
+///
+/// Qubit `q` is bit `q` of a state. The circuit holds no measurement, so `controlled` and
+/// `grover_operator` accept it. Raises `ValueError` for an empty or duplicated list or a
+/// state that does not fit.
+#[pyfunction]
+fn good_state_oracle(num_qubits: usize, good: Vec<u64>) -> PyResult<PyCircuit> {
+    qcore_algo::good_state_oracle(num_qubits, &good)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// The Grover operator `Q = A (2|0><0| - I) A^dagger chi` on the state qubits, with the
+/// sign written into the circuit so its eigenphases are `+-2*theta` where
+/// `a = sin(theta)**2` is the probability of a good outcome.
+///
+/// `state_prep` is `A` and `oracle` the phase oracle `chi`, both on the same qubits;
+/// either holding a measurement, reset or control flow raises `ValueError`.
+#[pyfunction]
+fn grover_operator(state_prep: &PyCircuit, oracle: &PyCircuit) -> PyResult<PyCircuit> {
+    qcore_algo::grover_operator(&state_prep.inner, &oracle.inner)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// `state_prep`, then `grover_operator` applied `k` times, with one classical bit per
+/// qubit and no measurement; the caller measures and decides which outcomes are good.
+/// The good outcome has probability `sin((2k + 1) * theta)**2`. Feed the counts to `mlae`.
+#[pyfunction]
+fn grover_power(state_prep: &PyCircuit, oracle: &PyCircuit, k: usize) -> PyResult<PyCircuit> {
+    qcore_algo::grover_power(&state_prep.inner, &oracle.inner, k)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Amplitude estimation: `state_prep`, then phase estimation of the Grover operator with
+/// `num_evaluation` evaluation qubits.
+///
+/// Evaluation qubits are `0..num_evaluation`, the state qubits follow, and there are
+/// `num_evaluation` classical bits (no measurement included). Read an outcome with
+/// `amplitude_from_bits`.
+#[pyfunction]
+fn amplitude_estimation(
+    num_evaluation: usize,
+    state_prep: &PyCircuit,
+    oracle: &PyCircuit,
+) -> PyResult<PyCircuit> {
+    qcore_algo::amplitude_estimation(num_evaluation, &state_prep.inner, &oracle.inner)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Decodes an evaluation register value `bits` of `amplitude_estimation` into the
+/// amplitude estimate `sin(pi * phase)**2`, with `phase` as `phase_from_bits` reads it.
+#[pyfunction]
+fn amplitude_from_bits(bits: u64, num_evaluation: usize) -> PyResult<f64> {
+    qcore_algo::amplitude_from_bits(bits, num_evaluation).map_err(value_error)
+}
+
+/// The outcome of `mlae`: `theta`, `amplitude` and `std_error`.
+#[pyclass(name = "AmplitudeEstimate", module = "qcore", frozen)]
+struct PyAmplitudeEstimate {
+    /// The angle `theta` in `[0, pi/2]` with `amplitude = sin(theta)**2`.
+    #[pyo3(get)]
+    theta: f64,
+    /// The amplitude estimate `sin(theta)**2`.
+    #[pyo3(get)]
+    amplitude: f64,
+    /// Cramer-Rao bound on the amplitude's standard error; 0 at amplitude 0 or 1.
+    #[pyo3(get)]
+    std_error: f64,
+}
+
+#[pymethods]
+impl PyAmplitudeEstimate {
+    fn __repr__(&self) -> String {
+        format!(
+            "AmplitudeEstimate(theta={}, amplitude={}, std_error={})",
+            self.theta, self.amplitude, self.std_error
+        )
+    }
+}
+
+/// Maximum-likelihood amplitude estimate from good-outcome counts at several Grover
+/// powers.
+///
+/// `data` is a list of `(k, shots, hits)`: `hits` of `shots` runs of `grover_power(k)`
+/// ended in a good state. The result is a pure function of `data` (no randomness). Include
+/// `k = 0`: data at a single power `k > 0` cannot tell `theta` from its aliases. Raises
+/// `ValueError` for empty data, zero shots or more hits than shots.
+#[pyfunction]
+fn mlae(data: Vec<(usize, u64, u64)>) -> PyResult<PyAmplitudeEstimate> {
+    let data: Vec<qcore_algo::PowerCount> = data
+        .into_iter()
+        .map(|(k, shots, hits)| qcore_algo::PowerCount { k, shots, hits })
+        .collect();
+    qcore_algo::mlae(&data)
+        .map(|e| PyAmplitudeEstimate {
+            theta: e.theta,
+            amplitude: e.amplitude,
+            std_error: e.std_error,
+        })
+        .map_err(value_error)
+}
+
+/// `2 * ceil(log2(n))`, the number of evaluation qubits that guarantees the
+/// continued-fraction step of `order_from_bits` (12 qubits in all for `n = 15`).
+#[pyfunction]
+fn default_evaluation_qubits(n: u64) -> usize {
+    qcore_algo::default_evaluation_qubits(n)
+}
+
+/// Circuit for the permutation `|y> -> |c * y mod n>` (identity for `y >= n`) on
+/// `ceil(log2(n))` qubits.
+///
+/// Raises `ValueError` unless `3 <= n < 2**32`, `1 <= c < n` and `gcd(c, n) == 1`.
+#[pyfunction]
+fn modular_multiplier(c: u64, n: u64) -> PyResult<PyCircuit> {
+    qcore_algo::modular_multiplier(c, n)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Order finding for `a` modulo `n` with `num_evaluation` evaluation qubits.
+///
+/// Qubits `0..num_evaluation` evaluate, the next `ceil(log2(n))` hold the target register
+/// (starting in `|1>`), and there are `num_evaluation` classical bits for the evaluation
+/// register (no measurement included). Raises `ValueError` unless `3 <= n < 2**32`,
+/// `1 < a < n` and `gcd(a, n) == 1`. Read an outcome with `order_from_bits`;
+/// `default_evaluation_qubits(n)` is a safe size.
+#[pyfunction]
+fn order_finding(a: u64, n: u64, num_evaluation: usize) -> PyResult<PyCircuit> {
+    qcore_algo::order_finding(a, n, num_evaluation)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// The order `r` (`a**r % n == 1`) suggested by one measurement `bits` of the evaluation
+/// register, or `None` when the continued fractions give no valid order.
+///
+/// `bits` is read as `phase_from_bits` reads it. Raises `ValueError` for an invalid `a`
+/// or `n`, an invalid `num_evaluation`, or `bits` that does not fit in it.
+#[pyfunction]
+fn order_from_bits(bits: u64, num_evaluation: usize, a: u64, n: u64) -> PyResult<Option<u64>> {
+    qcore_algo::order_from_bits(bits, num_evaluation, a, n).map_err(value_error)
+}
+
+/// The two non-trivial factors `(p, q)` of `n` (ascending) that the order `r` of `a`
+/// gives, or `None` when `r` is odd, wrong, or yields only trivial factors.
+///
+/// Raises `ValueError` for an invalid `a` or `n`.
+#[pyfunction]
+fn factors_from_order(a: u64, r: u64, n: u64) -> PyResult<Option<(u64, u64)>> {
+    qcore_algo::factors_from_order(a, r, n).map_err(value_error)
+}
+
 /// QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`.
 #[pyfunction]
 fn qaoa_maxcut(n: usize, edges: Vec<(usize, usize, f64)>, reps: usize) -> PyResult<PyCircuit> {
@@ -2452,6 +2633,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyExpr>()?;
     m.add_class::<PyVar>()?;
     m.add_class::<PyOptimizeResult>()?;
+    m.add_class::<PyAmplitudeEstimate>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(density_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(outcome_average, m)?)?;
@@ -2468,6 +2650,19 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(phase_estimation, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation_powers, m)?)?;
     m.add_function(wrap_pyfunction!(phase_from_bits, m)?)?;
+    m.add_function(wrap_pyfunction!(simon, m)?)?;
+    m.add_function(wrap_pyfunction!(simon_recover, m)?)?;
+    m.add_function(wrap_pyfunction!(good_state_oracle, m)?)?;
+    m.add_function(wrap_pyfunction!(grover_operator, m)?)?;
+    m.add_function(wrap_pyfunction!(grover_power, m)?)?;
+    m.add_function(wrap_pyfunction!(amplitude_estimation, m)?)?;
+    m.add_function(wrap_pyfunction!(amplitude_from_bits, m)?)?;
+    m.add_function(wrap_pyfunction!(mlae, m)?)?;
+    m.add_function(wrap_pyfunction!(default_evaluation_qubits, m)?)?;
+    m.add_function(wrap_pyfunction!(modular_multiplier, m)?)?;
+    m.add_function(wrap_pyfunction!(order_finding, m)?)?;
+    m.add_function(wrap_pyfunction!(order_from_bits, m)?)?;
+    m.add_function(wrap_pyfunction!(factors_from_order, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
     m.add_function(wrap_pyfunction!(maxcut_observable, m)?)?;
     m.add_function(wrap_pyfunction!(from_qasm3, m)?)?;

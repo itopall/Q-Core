@@ -227,6 +227,20 @@ class OptimizeResult:
         `gradient_norm` is the max-norm of the gradient, `None` for SPSA."""
 
 @final
+class AmplitudeEstimate:
+    """The outcome of `mlae`: `theta`, `amplitude` and `std_error`."""
+
+    @property
+    def theta(self) -> float:
+        """The angle `theta` in `[0, pi/2]` with `amplitude = sin(theta)**2`."""
+    @property
+    def amplitude(self) -> float:
+        """The amplitude estimate `sin(theta)**2`."""
+    @property
+    def std_error(self) -> float:
+        """Cramer-Rao bound on the amplitude's standard error; 0 at amplitude 0 or 1."""
+
+@final
 class Circuit:
     """A quantum circuit on `num_qubits` qubits and `num_clbits` classical bits."""
 
@@ -839,6 +853,96 @@ def phase_from_bits(bits: int, num_evaluation: int) -> float:
     `bits` is the evaluation register value (bit `j` is clbit `j`, i.e. evaluation
     qubit `j`), in Qiskit's bit order: for example `int("110", 2)` gives `0.375` for 3
     evaluation qubits."""
+
+def simon(n: int, secret: int) -> Circuit:
+    """Simon circuit for the hidden string `secret` (non-zero, below `2**n`).
+
+    Input qubits are `0..n`, output qubits `n..2n`, and the `n` classical bits are for the
+    input register; no measurement is included. The oracle is `f(x) = x XOR x_j * secret`
+    with `j` the lowest set bit of `secret`. Sample the input register with `run`, then
+    give the distinct non-zero outcomes (as integers) to `simon_recover`. A zero secret
+    raises `ValueError`: the function would not be two-to-one."""
+
+def simon_recover(n: int, samples: list[int]) -> Optional[int]:
+    """The non-zero string orthogonal (mod 2) to every sample, or `None`.
+
+    `samples` are outcomes of the input register as integers (a count key `"101"` is
+    `int("101", 2)`). `None` means the samples do not determine the string yet: they span
+    fewer than `n - 1` dimensions, or all `n`. Raises `ValueError` for an invalid `n` or a
+    sample that does not fit in `n` bits."""
+
+def good_state_oracle(num_qubits: int, good: list[int]) -> Circuit:
+    """Phase oracle on `num_qubits` qubits that flips the sign of each basis state in `good`.
+
+    Qubit `q` is bit `q` of a state. The circuit holds no measurement, so `controlled` and
+    `grover_operator` accept it. Raises `ValueError` for an empty or duplicated list or a
+    state that does not fit."""
+
+def grover_operator(state_prep: Circuit, oracle: Circuit) -> Circuit:
+    """The Grover operator `Q = A (2|0><0| - I) A^dagger chi` on the state qubits, with the
+    sign written into the circuit so its eigenphases are `+-2*theta` where
+    `a = sin(theta)**2` is the probability of a good outcome.
+
+    `state_prep` is `A` and `oracle` the phase oracle `chi`, both on the same qubits;
+    either holding a measurement, reset or control flow raises `ValueError`."""
+
+def grover_power(state_prep: Circuit, oracle: Circuit, k: int) -> Circuit:
+    """`state_prep`, then `grover_operator` applied `k` times, with one classical bit per
+    qubit and no measurement; the caller measures and decides which outcomes are good.
+    The good outcome has probability `sin((2k + 1) * theta)**2`. Feed the counts to `mlae`."""
+
+def amplitude_estimation(num_evaluation: int, state_prep: Circuit, oracle: Circuit) -> Circuit:
+    """Amplitude estimation: `state_prep`, then phase estimation of the Grover operator with
+    `num_evaluation` evaluation qubits.
+
+    Evaluation qubits are `0..num_evaluation`, the state qubits follow, and there are
+    `num_evaluation` classical bits (no measurement included). Read an outcome with
+    `amplitude_from_bits`."""
+
+def amplitude_from_bits(bits: int, num_evaluation: int) -> float:
+    """Decodes an evaluation register value `bits` of `amplitude_estimation` into the
+    amplitude estimate `sin(pi * phase)**2`, with `phase` as `phase_from_bits` reads it."""
+
+def mlae(data: list[tuple[int, int, int]]) -> AmplitudeEstimate:
+    """Maximum-likelihood amplitude estimate from good-outcome counts at several Grover
+    powers.
+
+    `data` is a list of `(k, shots, hits)`: `hits` of `shots` runs of `grover_power(k)`
+    ended in a good state. The result is a pure function of `data` (no randomness). Include
+    `k = 0`: data at a single power `k > 0` cannot tell `theta` from its aliases. Raises
+    `ValueError` for empty data, zero shots or more hits than shots."""
+
+def default_evaluation_qubits(n: int) -> int:
+    """`2 * ceil(log2(n))`, the number of evaluation qubits that guarantees the
+    continued-fraction step of `order_from_bits` (12 qubits in all for `n = 15`)."""
+
+def modular_multiplier(c: int, n: int) -> Circuit:
+    """Circuit for the permutation `|y> -> |c * y mod n>` (identity for `y >= n`) on
+    `ceil(log2(n))` qubits.
+
+    Raises `ValueError` unless `3 <= n < 2**32`, `1 <= c < n` and `gcd(c, n) == 1`."""
+
+def order_finding(a: int, n: int, num_evaluation: int) -> Circuit:
+    """Order finding for `a` modulo `n` with `num_evaluation` evaluation qubits.
+
+    Qubits `0..num_evaluation` evaluate, the next `ceil(log2(n))` hold the target register
+    (starting in `|1>`), and there are `num_evaluation` classical bits for the evaluation
+    register (no measurement included). Raises `ValueError` unless `3 <= n < 2**32`,
+    `1 < a < n` and `gcd(a, n) == 1`. Read an outcome with `order_from_bits`;
+    `default_evaluation_qubits(n)` is a safe size."""
+
+def order_from_bits(bits: int, num_evaluation: int, a: int, n: int) -> Optional[int]:
+    """The order `r` (`a**r % n == 1`) suggested by one measurement `bits` of the evaluation
+    register, or `None` when the continued fractions give no valid order.
+
+    `bits` is read as `phase_from_bits` reads it. Raises `ValueError` for an invalid `a`
+    or `n`, an invalid `num_evaluation`, or `bits` that does not fit in it."""
+
+def factors_from_order(a: int, r: int, n: int) -> Optional[tuple[int, int]]:
+    """The two non-trivial factors `(p, q)` of `n` (ascending) that the order `r` of `a`
+    gives, or `None` when `r` is odd, wrong, or yields only trivial factors.
+
+    Raises `ValueError` for an invalid `a` or `n`."""
 
 def qaoa_maxcut(n: int, edges: list[_Edge], reps: int) -> Circuit:
     """QAOA MaxCut ansatz; parameters are `[γ_0..γ_{p-1}, β_0..β_{p-1}]`."""

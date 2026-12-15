@@ -14,8 +14,9 @@ Rust library. This guide shows how to use it; the design decisions behind it are
 5. [Noise](noise.md) — gate, readout and idle errors, as in Qiskit Aer
 6. [Interactive sessions](sessions.md) — step-by-step programs and games
 7. [OpenQASM 3 and Qiskit](qasm.md) — import, export, the supported subset
-8. [Rust](rust.md) — the same features from the Rust crates
-9. [Limitations](limitations.md) — what Q-Core does not do
+8. [Algorithms](algorithms.md) — Simon, amplitude estimation, order finding and Shor
+9. [Rust](rust.md) — the same features from the Rust crates
+10. [Limitations](limitations.md) — what Q-Core does not do
 
 Every code block in this guide is a copy of a file in
 [`bindings/python/examples/`](../../bindings/python/examples) or a crate's
