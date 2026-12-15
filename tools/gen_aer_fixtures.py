@@ -253,6 +253,7 @@ def main():
     write_m13()
     write_m15()
     write_m17_amplitude()
+    write_m17_simon()
 
 
 # ---------------------------------------------------------------- M2: variational
@@ -3660,6 +3661,68 @@ def write_m17_amplitude():
         f"wrote {len(power)} Grover-power and {len(estimation)} amplitude-estimation cases "
         f"to {OUT_M17_AMPLITUDE}"
     )
+
+
+# ---------------------------------------------------------------- M17: Simon's algorithm
+
+OUT_M17_SIMON = FIXTURES / "m17_simon.json"
+
+# (n, secret): every secret of n = 2, a spread up to n = 5 (lowest set bit varies)
+M17_SIMON_CASES = [
+    (2, 0b01), (2, 0b10), (2, 0b11),
+    (3, 0b001), (3, 0b110), (3, 0b101), (3, 0b111),
+    (4, 0b0001), (4, 0b1000), (4, 0b0110), (4, 0b1011), (4, 0b1111),
+    (5, 0b00001), (5, 0b10000), (5, 0b10110), (5, 0b11011),
+]
+
+
+def _simon_circuit(n, secret):
+    """Independent Qiskit build of the oracle f(x) = x xor x_j s (j = lowest set bit of s)."""
+    j = (secret & -secret).bit_length() - 1
+    qc = QuantumCircuit(2 * n)
+    qc.h(range(n))
+    for q in range(n):
+        qc.cx(q, n + q)
+    for i in range(n):
+        if secret >> i & 1:
+            qc.cx(j, n + i)
+    qc.h(range(n))
+    return qc
+
+
+def write_m17_simon():
+    import numpy as np
+
+    cases = []
+    for n, secret in M17_SIMON_CASES:
+        qc = _simon_circuit(n, secret)
+        _assert_in_basis(qc)
+        probs = np.abs(np.asarray(statevector(qc))) ** 2
+        # Marginal of the input register (qubits 0..n, little-endian index low bits).
+        marginal = probs.reshape(1 << n, 1 << n).sum(axis=0)
+        # Closed form: uniform on {y : y.s = 0 mod 2}.
+        expected = np.array(
+            [2.0 ** (1 - n) if bin(y & secret).count("1") % 2 == 0 else 0.0 for y in range(1 << n)]
+        )
+        assert np.max(np.abs(marginal - expected)) < 1e-12, (n, secret)
+        cases.append(
+            {
+                "name": f"simon_n{n}_s{secret:0{n}b}",
+                "n": n,
+                "secret": secret,
+                "probabilities": [float(p) for p in marginal],
+            }
+        )
+    generator = dict(
+        GENERATOR,
+        method=(
+            "AerSimulator(method='statevector'), transpile optimization_level=0; "
+            "input-register marginal of an independently built Simon circuit, checked "
+            "against the closed form (uniform on y.s = 0) within 1e-12"
+        ),
+    )
+    OUT_M17_SIMON.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} Simon cases to {OUT_M17_SIMON}")
 
 
 if __name__ == "__main__":

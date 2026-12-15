@@ -55,6 +55,8 @@ pub enum AlgoError {
         shots: u64,
         hits: u64,
     },
+    /// Simon's problem needs a non-zero secret (a one-to-one function is not its promise).
+    ZeroSecret,
 }
 
 impl fmt::Display for AlgoError {
@@ -93,6 +95,7 @@ impl fmt::Display for AlgoError {
             AlgoError::HitsExceedShots { k, shots, hits } => {
                 write!(f, "power {k}: {hits} good outcomes in {shots} shots")
             }
+            AlgoError::ZeroSecret => write!(f, "Simon's secret must be non-zero"),
         }
     }
 }

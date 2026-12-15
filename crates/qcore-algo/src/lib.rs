@@ -12,6 +12,7 @@ pub mod oracle;
 pub mod phase;
 pub mod qaoa;
 pub mod qft;
+pub mod simon;
 pub mod trotter;
 
 pub use amplitude::{
@@ -27,6 +28,7 @@ pub use phase::{
 };
 pub use qaoa::{cut_value, maxcut_observable, qaoa_maxcut, Edge};
 pub use qft::{append_inverse_qft, append_qft, qft};
+pub use simon::{simon, simon_recover};
 pub use trotter::{append_trotter, trotter, TrotterOrder};
 
 use qcore_ir::{Circuit, IrError};
