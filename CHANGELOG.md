@@ -7,6 +7,40 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M17, the reference algorithm library, designed in
+[docs/algorithms.md](docs/algorithms.md)
+([#243](https://github.com/itopall/Q-Core/issues/243),
+[#244](https://github.com/itopall/Q-Core/pull/244)): `qcore-algo` gains Simon's
+algorithm, amplitude estimation and order finding with Shor's factoring for small N,
+each with its classical post-processing and a Python surface. No change to the IR, to
+any backend, to `run` or to the OpenQASM 3 subset; counts per seed of existing circuits
+are unchanged.
+
+### Added
+
+- **Start-state hook for phase estimation** ([#245](https://github.com/itopall/Q-Core/issues/245)):
+  `phase_estimation_powers_from(m, prep, powers)` prepares the target register with a
+  caller-supplied circuit before the controlled powers.
+- **Simon's algorithm** ([#247](https://github.com/itopall/Q-Core/issues/247)):
+  `simon(n, secret)` builds the circuit for the oracle `f(x) = x XOR x_j * secret`, and
+  `simon_recover(n, samples)` recovers the hidden string by elimination over GF(2); a
+  zero secret is `AlgoError::ZeroSecret`. Checked against analytic values and an Aer
+  fixture.
+- **Amplitude estimation** ([#248](https://github.com/itopall/Q-Core/issues/248)):
+  `good_state_oracle`, `grover_operator`, `grover_power`, `amplitude_estimation` (on
+  phase estimation) and `amplitude_from_bits`, plus `mlae`, a pure maximum-likelihood
+  estimator of `(k, shots, hits)` with a Cramér–Rao standard error. `AlgoError` gains
+  `EmptyData`, `ZeroShots` and `HitsExceedShots`.
+- **Order finding and Shor** ([#249](https://github.com/itopall/Q-Core/issues/249)):
+  `modular_multiplier`, `order_finding`, `order_from_bits` (continued fractions),
+  `factors_from_order` and `default_evaluation_qubits`, factoring 15, 21 and 35 in the
+  tests; the retry loop over bases lives in the example. `AlgoError` gains
+  `InvalidModulus`, `InvalidBase` and `NotCoprime`, so exhaustive matches need new arms.
+- **Python** ([#253](https://github.com/itopall/Q-Core/issues/253)): all thirteen
+  functions in `qcore`, with stubs, a guide page
+  ([Algorithms](docs/guide/algorithms.md)) and the examples `simon.py`,
+  `amplitude_estimation.py` and `shor.py`.
+
 ## [0.13.0] — 2026-12-14
 
 Milestone M16, classical state shared across `Session` calls, designed in

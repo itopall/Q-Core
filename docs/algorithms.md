@@ -1,7 +1,9 @@
 # Reference algorithm library (M17): design record
 
 **Status:** approved by the owner (#243) with the proposed answer to each open point
-(recorded at the end). Proposal #241 (PR #242). Builds on
+(recorded at the end). Proposal #241 (PR #242). All slices are in: the QPE start-state
+hook (#245), Simon (#247), amplitude estimation (#248), order finding and Shor (#249),
+Python, the guide and the examples (#253) and the close-out (#255). Builds on
 M1 (`qcore-algo`), M13 (`docs/variational.md`: `controlled`, `phase_estimation`,
 `phase_estimation_powers`) and M14 (nothing here needs the optimizers).
 
