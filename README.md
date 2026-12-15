@@ -17,6 +17,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut, Simon, amplitude estimation, order finding and Shor) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
 | `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check) and four built-in levels |
+| `crates/qcore-director` | Quantum director for games: keyed seed streams and `prepare_distribution` (enemy intent, world, loot and replay follow) |
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
 | `bindings/godot` | Godot 4 extension (GDExtension, gdext) for `Session` and the circuit puzzle, built with cargo (outside the Cargo workspace) |
 | `examples/godot-puzzle` | Godot 4 project: the circuit puzzle on the extension, with a headless check |

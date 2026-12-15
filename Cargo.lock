@@ -287,6 +287,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcore-director"
+version = "0.14.0"
+dependencies = [
+ "qcore-ir",
+ "qcore-rt",
+ "qcore-sim",
+]
+
+[[package]]
 name = "qcore-game"
 version = "0.14.0"
 dependencies = [
