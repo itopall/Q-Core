@@ -1,0 +1,415 @@
+//! Parity and error-handling tests for `qcore_godot::core`.
+//!
+//! These tests use only the Godot-free `core` module so `cargo test` verifies
+//! bit-for-bit parity with `qcore_rt::Session` and full puzzle behaviour
+//! without a Godot runtime.
+
+use qcore_game::{evaluate as game_evaluate, levels};
+use qcore_godot::core::{seed_from_i64, PuzzleCore, SessionCore};
+use qcore_ir::Circuit;
+use qcore_rt::Session;
+
+fn assert_f64_slice_bitwise_eq(actual: &[f64], expected: &[f64], label: &str) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{label}: length mismatch ({} vs {})",
+        actual.len(),
+        expected.len()
+    );
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            e.to_bits(),
+            "{label}[{i}] differs: actual={a:?} (0x{:016x}), expected={e:?} (0x{:016x})",
+            a.to_bits(),
+            e.to_bits()
+        );
+    }
+}
+
+fn flatten_amplitudes(session: &mut Session) -> Vec<f64> {
+    session
+        .amplitudes()
+        .expect("statevector session has amplitudes")
+        .iter()
+        .flat_map(|c| [c.re, c.im])
+        .collect()
+}
+
+#[test]
+fn session_parity_all_gates_probabilities_and_amplitudes() {
+    let num_qubits = 3;
+    let seed = seed_from_i64(-0x1234_5678_9ABC_DEF0_i64);
+
+    let mut core = SessionCore::new(num_qubits, seed).expect("valid 3-qubit session");
+    let mut direct = Session::new(num_qubits, seed).expect("valid 3-qubit session");
+
+    // Exercise every gate in the puzzle gate set (H, X, Z, S, T, CX, CZ) so
+    // non-zero real and imaginary parts appear across all basis states.
+    let ops: &[(&str, &[usize])] = &[
+        ("H", &[0]),
+        ("X", &[1]),
+        ("Z", &[0]),
+        ("S", &[2]),
+        ("T", &[1]),
+        ("CX", &[0, 1]),
+        ("CZ", &[1, 2]),
+        ("H", &[2]),
+        ("S", &[0]),
+        ("T", &[2]),
+        ("CX", &[2, 0]),
+    ];
+
+    let mut circuit = Circuit::new(num_qubits, 0);
+    for &(name, qubits) in ops {
+        core.apply_gate(name, qubits)
+            .expect("valid gate application on SessionCore");
+        match name {
+            "H" => {
+                circuit.h(qubits[0]).unwrap();
+            }
+            "X" => {
+                circuit.x(qubits[0]).unwrap();
+            }
+            "Z" => {
+                circuit.z(qubits[0]).unwrap();
+            }
+            "S" => {
+                circuit.s(qubits[0]).unwrap();
+            }
+            "T" => {
+                circuit.t(qubits[0]).unwrap();
+            }
+            "CX" => {
+                circuit.cx(qubits[0], qubits[1]).unwrap();
+            }
+            "CZ" => {
+                circuit.cz(qubits[0], qubits[1]).unwrap();
+            }
+            other => unreachable!("unexpected gate {other}"),
+        }
+    }
+    direct.apply(&circuit).expect("valid direct circuit");
+
+    let core_probs = core.probabilities().expect("core probabilities");
+    let direct_probs = direct.probabilities().expect("direct probabilities");
+    assert_f64_slice_bitwise_eq(&core_probs, &direct_probs, "probabilities");
+
+    for q in 0..num_qubits {
+        let cp = core.probability(q).expect("core marginal probability");
+        let dp = direct.probability(q).expect("direct marginal probability");
+        assert_eq!(
+            cp.to_bits(),
+            dp.to_bits(),
+            "marginal probability for qubit {q} differs"
+        );
+    }
+
+    let core_amps = core.amplitudes().expect("core amplitudes");
+    let direct_amps = flatten_amplitudes(&mut direct);
+    assert_f64_slice_bitwise_eq(&core_amps, &direct_amps, "amplitudes");
+    // Confirm the test state actually has non-zero imaginary components so a
+    // swapped (im, re) pair would be caught.
+    assert!(
+        core_amps
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|pair| pair[1].abs() > 1e-6),
+        "test state must contain non-zero imaginary amplitudes"
+    );
+}
+
+#[test]
+fn session_parity_measurement_and_reset_sequence() {
+    let seeds: [u64; 4] = [0, 42, seed_from_i64(-1), seed_from_i64(i64::MIN)];
+
+    for seed in seeds {
+        let mut core = SessionCore::new(3, seed).expect("core session");
+        let mut direct = Session::new(3, seed).expect("direct session");
+
+        // Stage 1: prepare entangled state with phases.
+        core.apply_gate("H", &[0]).unwrap();
+        core.apply_gate("CX", &[0, 1]).unwrap();
+        core.apply_gate("T", &[1]).unwrap();
+        core.apply_gate("H", &[2]).unwrap();
+        core.apply_gate("CZ", &[1, 2]).unwrap();
+
+        let mut c1 = Circuit::new(3, 0);
+        c1.h(0)
+            .unwrap()
+            .cx(0, 1)
+            .unwrap()
+            .t(1)
+            .unwrap()
+            .h(2)
+            .unwrap()
+            .cz(1, 2)
+            .unwrap();
+        direct.apply(&c1).unwrap();
+
+        let mut core_outcomes = Vec::new();
+        let mut direct_outcomes = Vec::new();
+
+        // Measure qubits 0 and 1, then reset qubit 0 and apply more gates.
+        core_outcomes.push(core.measure(0).unwrap());
+        direct_outcomes.push(direct.measure(0).unwrap());
+        core_outcomes.push(core.measure(1).unwrap());
+        direct_outcomes.push(direct.measure(1).unwrap());
+
+        core.reset(0).unwrap();
+        direct.reset(0).unwrap();
+
+        core.apply_gate("H", &[0]).unwrap();
+        core.apply_gate("S", &[0]).unwrap();
+        core.apply_gate("CX", &[0, 2]).unwrap();
+        core.apply_gate("X", &[1]).unwrap();
+
+        let mut c2 = Circuit::new(3, 0);
+        c2.h(0)
+            .unwrap()
+            .s(0)
+            .unwrap()
+            .cx(0, 2)
+            .unwrap()
+            .x(1)
+            .unwrap();
+        direct.apply(&c2).unwrap();
+
+        for q in [2, 0, 1] {
+            core_outcomes.push(core.measure(q).unwrap());
+            direct_outcomes.push(direct.measure(q).unwrap());
+        }
+
+        assert_eq!(
+            core_outcomes, direct_outcomes,
+            "measured sequence mismatch for seed {seed}"
+        );
+        assert_f64_slice_bitwise_eq(
+            &core.probabilities().unwrap(),
+            &direct.probabilities().unwrap(),
+            "post-measure probabilities",
+        );
+        assert_f64_slice_bitwise_eq(
+            &core.amplitudes().unwrap(),
+            &flatten_amplitudes(&mut direct),
+            "post-measure amplitudes",
+        );
+    }
+}
+
+#[test]
+fn puzzle_built_in_levels_empty_and_solved() {
+    let built_in = levels();
+    let mut puzzle = PuzzleCore::new();
+    assert_eq!(puzzle.level_count(), built_in.len());
+    assert_eq!(puzzle.level_count(), 4);
+
+    for (index, level) in built_in.iter().enumerate() {
+        puzzle
+            .load_level(index)
+            .unwrap_or_else(|e| panic!("failed to load level {index} ({}): {e}", level.name));
+
+        let info = puzzle.level_info();
+        assert_eq!(info.index, index);
+        assert_eq!(info.id, level.id);
+        assert_eq!(info.name, level.name);
+        assert_eq!(info.num_qubits, level.num_qubits);
+        assert_eq!(info.num_columns, level.num_columns);
+        assert_eq!(info.gate_budget, level.gate_budget);
+        let expected_gates: Vec<String> = level
+            .allowed_gates
+            .iter()
+            .map(|g| g.as_str().to_owned())
+            .collect();
+        assert_eq!(info.allowed_gates, expected_gates);
+        assert_f64_slice_bitwise_eq(&info.target, &level.target, "level target");
+        assert_eq!(info.tolerance.to_bits(), level.tolerance.to_bits());
+
+        // An empty board must not solve any built-in level.
+        let empty_eval = puzzle.evaluate().expect("empty board evaluates");
+        assert!(
+            !empty_eval.solved,
+            "level {} ({}) should not be solved when empty",
+            index, level.name
+        );
+        assert!(empty_eval.max_diff > level.tolerance);
+
+        // Place the reference solution through PuzzleCore.
+        for placement in &level.solution {
+            puzzle
+                .place(
+                    placement.column,
+                    placement.qubit,
+                    placement.gate.as_str(),
+                    placement.partner,
+                )
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "failed to place {:?} on level {} ({}): {e}",
+                        placement, index, level.name
+                    )
+                });
+        }
+
+        let solved_eval = puzzle.evaluate().expect("solved board evaluates");
+        assert!(
+            solved_eval.solved,
+            "level {} ({}) should be solved by reference solution (max_diff={})",
+            index, level.name, solved_eval.max_diff
+        );
+        assert!(solved_eval.max_diff <= level.tolerance);
+
+        // Compare bit-for-bit against qcore_game::evaluate directly.
+        let reference = game_evaluate(&level.solved_board().unwrap(), level).unwrap();
+        assert_f64_slice_bitwise_eq(
+            &solved_eval.probabilities,
+            &reference.probabilities,
+            "solved probabilities",
+        );
+        assert_eq!(solved_eval.max_diff.to_bits(), reference.max_diff.to_bits());
+
+        // Clearing a gate (including via the partner end of a two-qubit gate)
+        // must un-solve the level.
+        let last = level.solution.last().expect("solution is non-empty");
+        let clear_qubit = last.partner.unwrap_or(last.qubit);
+        puzzle
+            .clear(last.column, clear_qubit)
+            .expect("clearing placed slot succeeds");
+        let after_clear = puzzle.evaluate().expect("post-clear board evaluates");
+        assert!(
+            !after_clear.solved,
+            "level {} ({}) should no longer be solved after clearing a gate",
+            index, level.name
+        );
+    }
+}
+
+#[test]
+fn puzzle_measure_parity_and_determinism() {
+    let mut puzzle = PuzzleCore::new();
+    // Load Bell level (index 2): H(0) then CX(0, 1).
+    puzzle.load_level(2).expect("load Bell level");
+    puzzle.place(0, 0, "H", None).unwrap();
+    puzzle.place(1, 0, "CX", Some(1)).unwrap();
+
+    let mut saw_zero = false;
+    let mut saw_three = false;
+
+    for raw_seed in [-5_i64, -1, 0, 1, 7, 42, 100, 999, 12345] {
+        let seed = seed_from_i64(raw_seed);
+        let outcome = puzzle.measure(seed).expect("puzzle measure succeeds");
+        let repeat = puzzle
+            .measure(seed)
+            .expect("repeat puzzle measure succeeds");
+        assert_eq!(
+            outcome, repeat,
+            "measure must be deterministic for seed {seed}"
+        );
+
+        // Compare against a fresh Session running the same circuit and measuring q0, q1.
+        let mut session = Session::new(2, seed).unwrap();
+        let mut circuit = Circuit::new(2, 0);
+        circuit.h(0).unwrap().cx(0, 1).unwrap();
+        session.apply(&circuit).unwrap();
+        let b0 = usize::from(session.measure(0).unwrap());
+        let b1 = usize::from(session.measure(1).unwrap());
+        let expected = b0 | (b1 << 1);
+        assert_eq!(
+            outcome, expected,
+            "puzzle measure differs from direct Session for seed {seed}"
+        );
+
+        assert!(
+            outcome == 0 || outcome == 3,
+            "Bell state outcome must be 0 (00) or 3 (11), got {outcome}"
+        );
+        saw_zero |= outcome == 0;
+        saw_three |= outcome == 3;
+    }
+
+    assert!(
+        saw_zero && saw_three,
+        "expected Bell measurement to produce both 0 and 3 across test seeds"
+    );
+}
+
+#[test]
+fn session_error_cases() {
+    // Excessive qubit count fails without panicking.
+    assert!(SessionCore::new(100, 0).is_err());
+
+    let mut session = SessionCore::new(2, 7).expect("valid 2-qubit session");
+
+    // Unknown gate names.
+    for bad_gate in ["RX", "Y", "h", "cx", ""] {
+        assert!(
+            session.apply_gate(bad_gate, &[0]).is_err(),
+            "gate {bad_gate:?} should be rejected"
+        );
+    }
+
+    // Wrong arity.
+    assert!(session.apply_gate("H", &[]).is_err());
+    assert!(session.apply_gate("H", &[0, 1]).is_err());
+    assert!(session.apply_gate("CX", &[0]).is_err());
+    assert!(session.apply_gate("CZ", &[0, 1, 2]).is_err());
+
+    // Qubit out of range.
+    assert!(session.apply_gate("H", &[2]).is_err());
+    assert!(session.apply_gate("CX", &[0, 2]).is_err());
+    assert!(session.apply_gate("CZ", &[2, 0]).is_err());
+    assert!(session.measure(2).is_err());
+    assert!(session.reset(2).is_err());
+    assert!(session.probability(2).is_err());
+
+    // Two-qubit gate with equal qubits.
+    assert!(session.apply_gate("CX", &[0, 0]).is_err());
+    assert!(session.apply_gate("CZ", &[1, 1]).is_err());
+}
+
+#[test]
+fn puzzle_error_cases() {
+    let mut puzzle = PuzzleCore::new();
+
+    // Level index out of range leaves current level intact.
+    let count = puzzle.level_count();
+    assert!(puzzle.load_level(count).is_err());
+    assert!(puzzle.load_level(999).is_err());
+    assert_eq!(puzzle.level_info().index, 0);
+
+    // Level 0 (Flip): 1 qubit, 2 columns, budget 1, allowed [X].
+    // Unknown gate name.
+    assert!(puzzle.place(0, 0, "Y", None).is_err());
+    assert!(puzzle.place(0, 0, "x", None).is_err());
+
+    // Gate not allowed in this level.
+    assert!(puzzle.place(0, 0, "H", None).is_err());
+    assert!(puzzle.place(0, 0, "Z", None).is_err());
+
+    // Qubit and column out of range.
+    assert!(puzzle.place(0, 1, "X", None).is_err());
+    assert!(puzzle.place(2, 0, "X", None).is_err());
+    assert!(puzzle.clear(0, 1).is_err());
+    assert!(puzzle.clear(2, 0).is_err());
+
+    // Slot occupied and budget exceeded.
+    puzzle.place(0, 0, "X", None).unwrap();
+    assert!(puzzle.place(0, 0, "X", None).is_err());
+    assert!(puzzle.place(1, 0, "X", None).is_err());
+
+    // Level 2 (Bell): 2 qubits, allowed [H, CX].
+    puzzle.load_level(2).unwrap();
+    // Gate not allowed in Bell.
+    assert!(puzzle.place(0, 0, "CZ", Some(1)).is_err());
+    assert!(puzzle.place(0, 0, "X", None).is_err());
+    // Two-qubit gate with equal qubits.
+    assert!(puzzle.place(0, 0, "CX", Some(0)).is_err());
+    assert!(puzzle.place(0, 1, "CX", Some(1)).is_err());
+    // Partner out of range.
+    assert!(puzzle.place(0, 0, "CX", Some(2)).is_err());
+    // Wrong arity.
+    assert!(puzzle.place(0, 0, "H", Some(1)).is_err());
+    assert!(puzzle.place(0, 0, "CX", None).is_err());
+}

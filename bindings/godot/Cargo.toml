@@ -1,0 +1,23 @@
+[package]
+name = "qcore-godot"
+description = "Godot 4 extension for Q-Core (GDExtension, built with gdext)."
+version = "0.14.0"
+edition = "2021"
+rust-version = "1.94"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/itopall/Q-Core"
+
+# Standalone: kept out of the root workspace so `cargo test --workspace` needs no Godot crate.
+[workspace]
+
+[lib]
+name = "qcore_godot"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+godot = "0.5"
+qcore-ir = { path = "../../crates/qcore-ir" }
+qcore-sim = { path = "../../crates/qcore-sim" }
+qcore-rt = { path = "../../crates/qcore-rt" }
+qcore-game = { path = "../../crates/qcore-game" }
