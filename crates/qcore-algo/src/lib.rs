@@ -4,6 +4,7 @@
 //! Circuits here carry no measurements, so callers can inspect the final state
 //! or append measurements themselves.
 
+pub mod amplitude;
 pub mod controlled;
 mod error;
 pub mod grover;
@@ -15,6 +16,10 @@ pub mod shor;
 pub mod simon;
 pub mod trotter;
 
+pub use amplitude::{
+    amplitude_estimation, amplitude_from_bits, good_state_oracle, grover_operator, grover_power,
+    mlae, AmplitudeEstimate, PowerCount,
+};
 pub use controlled::{append_controlled, controlled};
 pub use error::AlgoError;
 pub use grover::{grover, grover_optimal_iterations, grover_success_probability};

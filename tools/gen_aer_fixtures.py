@@ -257,6 +257,7 @@ def main():
     write_m12()
     write_m13()
     write_m15()
+    write_m17_amplitude()
     write_m17_shor()
     write_m17_simon()
 
@@ -3506,6 +3507,165 @@ def write_m13():
     print(
         f"wrote {len(gradients)} gradient, {len(trotter)} Trotter and "
         f"{len(qpe)} QPE cases to {OUT_M13}"
+    )
+
+
+# ---------------------------------------------------------------- M17: amplitude estimation
+
+OUT_M17_AMPLITUDE = FIXTURES / "m17_amplitude.json"
+M17_AMPLITUDE_SHOTS = 4096
+M17_AMPLITUDE_SEED = 1717
+
+
+def _m17_amplitude_cases():
+    """(name, num_qubits, good states, A, m values)."""
+    a_one = QuantumCircuit(1)
+    a_one.ry(2.0 * math.pi * 3 / 16 + 0.05, 0)
+
+    a_three = QuantumCircuit(3)
+    a_three.ry(0.9, 0)
+    a_three.cx(0, 1)
+    a_three.ry(1.3, 2)
+    a_three.h(1)
+
+    a_two = QuantumCircuit(2)
+    a_two.h(0)
+    a_two.ry(0.7, 1)
+    a_two.cx(0, 1)
+    return [
+        ("ry_one_qubit", 1, [1], a_one, [3, 4]),
+        ("three_qubits_two_good", 3, [2, 5], a_three, [3]),
+        ("two_qubits_one_good", 2, [2], a_two, [3, 4]),
+    ]
+
+
+def _m17_oracle(n, good):
+    oracle = QuantumCircuit(n)
+    for g in good:
+        zeros = [q for q in range(n) if not (g >> q) & 1]
+        if zeros:
+            oracle.x(zeros)
+        if n == 1:
+            oracle.z(0)
+        else:
+            oracle.mcp(math.pi, list(range(n - 1)), n - 1)
+        if zeros:
+            oracle.x(zeros)
+    return oracle
+
+
+def _m17_grover_operator(a_qc, oracle):
+    """Q = A (2|0><0| - I) A^dagger chi, with the -1 as an explicit global phase of pi."""
+    n = a_qc.num_qubits
+    q = QuantumCircuit(n, global_phase=math.pi)
+    q.compose(oracle, inplace=True)
+    q.compose(a_qc.inverse(), inplace=True)
+    q.x(range(n))
+    if n == 1:
+        q.z(0)
+    else:
+        q.mcp(math.pi, list(range(n - 1)), n - 1)
+    q.x(range(n))
+    q.compose(a_qc, inplace=True)
+    return q
+
+
+def write_m17_amplitude():
+    import numpy as np
+    from qiskit.circuit.library import phase_estimation
+
+    sim = AerSimulator(method="statevector")
+    power = []
+    estimation = []
+    for name, n, good, a_qc, ms in _m17_amplitude_cases():
+        a_basis = to_qcore_basis(a_qc)
+        oracle_basis = to_qcore_basis(_m17_oracle(n, good))
+        _assert_in_basis(a_basis)
+        _assert_in_basis(oracle_basis)
+        q_qc = _m17_grover_operator(a_qc, _m17_oracle(n, good))
+
+        # Success probability sin^2((2k+1) theta), checked against Aer's own state.
+        probabilities = []
+        for k in range(4):
+            qc = QuantumCircuit(n)
+            qc.compose(a_qc, inplace=True)
+            for _ in range(k):
+                qc.compose(q_qc, inplace=True)
+            probs = np.abs(np.asarray(statevector(qc))) ** 2
+            probabilities.append([float(p) for p in probs])
+            if k == 0:
+                a_good = sum(probs[g] for g in good)
+                theta = math.asin(math.sqrt(a_good))
+            want = math.sin((2 * k + 1) * theta) ** 2
+            assert abs(sum(probs[g] for g in good) - want) < 1e-12, (name, k)
+        power.append({
+            "name": name,
+            "num_qubits": n,
+            "good": good,
+            "a_qasm": qasm3.dumps(a_basis),
+            "oracle_qasm": qasm3.dumps(oracle_basis),
+            "amplitude": float(a_good),
+            "probabilities": probabilities,
+        })
+
+        for m in ms:
+            full = QuantumCircuit(m + n)
+            full.compose(a_qc, qubits=list(range(m, m + n)), inplace=True)
+            full.compose(phase_estimation(m, q_qc), qubits=list(range(m + n)), inplace=True)
+            probs_arr = np.abs(np.asarray(statevector(full))) ** 2
+            marginal = {}
+            for idx, p in enumerate(probs_arr):
+                key = format(idx & ((1 << m) - 1), f"0{m}b")
+                marginal[key] = marginal.get(key, 0.0) + float(p)
+            eval_probs = {k: p for k, p in sorted(marginal.items()) if p > 1e-15}
+            assert abs(sum(eval_probs.values()) - 1.0) < 1e-12, (name, m)
+
+            measured = QuantumCircuit(m + n, m)
+            measured.compose(full, qubits=list(range(m + n)), inplace=True)
+            measured.measure(list(range(m)), list(range(m)))
+            raw_counts = sim.run(
+                transpile(measured, sim, optimization_level=0),
+                shots=M17_AMPLITUDE_SHOTS,
+                seed_simulator=M17_AMPLITUDE_SEED,
+            ).result().get_counts()
+            counts = {k: int(v) for k, v in sorted(raw_counts.items())}
+            for k in set(counts) | set(eval_probs):
+                p = eval_probs.get(k, 0.0)
+                sigma = math.sqrt(p * (1.0 - p) / M17_AMPLITUDE_SHOTS)
+                assert abs(counts.get(k, 0) / M17_AMPLITUDE_SHOTS - p) <= 5.0 * sigma + 1e-9, (
+                    f"{name} m={m}: {k} count {counts.get(k, 0)} vs p={p}"
+                )
+            estimation.append({
+                "name": name,
+                "num_evaluation": m,
+                "num_qubits": n,
+                "good": good,
+                "a_qasm": qasm3.dumps(a_basis),
+                "oracle_qasm": qasm3.dumps(oracle_basis),
+                "probabilities": eval_probs,
+                "counts": counts,
+                "shots": M17_AMPLITUDE_SHOTS,
+                "seed": M17_AMPLITUDE_SEED,
+            })
+
+    generator = dict(
+        GENERATOR,
+        method=(
+            "AerSimulator(method='statevector'): Q = A (2|0><0| - I) A^dagger chi built from "
+            "qiskit gates with the -1 as global_phase = pi (Q^k success probability checked "
+            "against sin^2((2k+1) theta)); estimation via qiskit.circuit.library."
+            "phase_estimation(m, Q) after A on the state qubits, with exact evaluation-register "
+            f"marginals and {M17_AMPLITUDE_SHOTS}-shot counts "
+            f"(seed_simulator={M17_AMPLITUDE_SEED}, checked within 5 sigma)"
+        ),
+    )
+    OUT_M17_AMPLITUDE.write_text(
+        json.dumps({"generator": generator, "power": power, "estimation": estimation}, indent=1)
+        + "\n"
+    )
+    print(
+        f"wrote {len(power)} Grover-power and {len(estimation)} amplitude-estimation cases "
+        f"to {OUT_M17_AMPLITUDE}"
     )
 
 

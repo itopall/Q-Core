@@ -282,6 +282,7 @@ dependencies = [
  "qcore-ir",
  "qcore-qasm",
  "qcore-sim",
+ "rayon",
  "serde_json",
 ]
 

@@ -61,6 +61,16 @@ pub enum AlgoError {
     },
     /// Simon's problem needs a non-zero secret (a one-to-one function is not its promise).
     ZeroSecret,
+    /// `mlae` was given no counts.
+    EmptyData,
+    /// A `mlae` count has zero shots.
+    ZeroShots,
+    /// A `mlae` count has more good outcomes than shots.
+    HitsExceedShots {
+        k: usize,
+        shots: u64,
+        hits: u64,
+    },
 }
 
 impl fmt::Display for AlgoError {
@@ -104,6 +114,11 @@ impl fmt::Display for AlgoError {
                 write!(f, "base {a} is not coprime to modulus {n}")
             }
             AlgoError::ZeroSecret => write!(f, "Simon's secret must be non-zero"),
+            AlgoError::EmptyData => write!(f, "maximum-likelihood estimation needs counts"),
+            AlgoError::ZeroShots => write!(f, "a count with zero shots carries no information"),
+            AlgoError::HitsExceedShots { k, shots, hits } => {
+                write!(f, "power {k}: {hits} good outcomes in {shots} shots")
+            }
         }
     }
 }
