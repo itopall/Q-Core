@@ -14,7 +14,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-ir` | Circuit IR — the instruction-set contract; parametric angles; Pauli observables; classical variables and expressions |
 | `crates/qcore-sim` | Backends behind a `Backend` trait (state vector, stabilizer, matrix-product state, density matrix); expectation values; noise models |
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, gradients, optimizers, interactive `Session` with shared classical state |
-| `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut) |
+| `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut, Simon, amplitude estimation, order finding and Shor) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
 | `tools/` | Aer fixture generator, Q-Core vs Aer benchmark, estimator allocation benchmark |
