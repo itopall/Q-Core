@@ -1,6 +1,6 @@
 # Godot binding and circuit puzzle (M18): design record
 
-**Status:** proposed, waiting for the owner's answer to each open point (end of this
+**Status:** approved by the owner (#261) with the proposed answer to each open point (end of this
 file). Proposal #259 (PR #260), design #261. No code yet. Builds on `Session`, which
 exists for games (`docs/DESIGN.md`, fixed decisions; shared classical state in
 `docs/session-state.md`), and on the Python binding as the precedent for a binding with
