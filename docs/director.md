@@ -1,6 +1,6 @@
 # Quantum director for games (M19): design record
 
-**Status:** proposed, waiting for the owner's answer to each open point (end of this
+**Status:** approved by the owner (#273) with the proposed answer to each open point (end of this
 file). Proposal #271 (PR #272), design #273. No code yet. Builds on `Session`
 (`docs/session-state.md`), on `SeededRng` and on the Godot extension of M18
 (`docs/godot-puzzle.md`).
