@@ -139,4 +139,4 @@ print(circuit.num_qubits, f"qubits, fidelity with Qiskit: {fidelity:.6f}")
 Qiskit 2.6 mis-exports an `mcphase` whose angle is a parameter expression; bind the
 parameters before exporting such circuits.
 
-Next: [Rust](rust.md).
+Next: [games in Godot](godot.md).

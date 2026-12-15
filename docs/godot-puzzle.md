@@ -1,7 +1,7 @@
 # Godot binding and circuit puzzle (M18): design record
 
 **Status:** approved by the owner (#261) with the proposed answer to each open point (end of this
-file). Proposal #259 (PR #260), design #261. No code yet. Builds on `Session`, which
+file). Proposal #259 (PR #260), design #261. All slices are in: `qcore-game` (#263), the extension (#265), the Godot project (#267) and the guide and close-out (#269). Builds on `Session`, which
 exists for games (`docs/DESIGN.md`, fixed decisions; shared classical state in
 `docs/session-state.md`), and on the Python binding as the precedent for a binding with
 its own manifest.
