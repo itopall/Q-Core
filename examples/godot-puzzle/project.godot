@@ -1,0 +1,11 @@
+; Engine configuration file for the Q-Core circuit puzzle.
+config_version=5
+
+[application]
+config/name="Q-Core circuit puzzle"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.4")
+
+[display]
+window/size/viewport_width=1000
+window/size/viewport_height=640
