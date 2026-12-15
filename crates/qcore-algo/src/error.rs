@@ -45,6 +45,22 @@ pub enum AlgoError {
         index: usize,
     },
     Ir(IrError),
+    /// The modulus is below 3 or at least `2^32`.
+    InvalidModulus {
+        n: u64,
+    },
+    /// The base is outside `1 < a < n` (a multiplier needs `1 ≤ c < n`).
+    InvalidBase {
+        a: u64,
+        n: u64,
+    },
+    /// The base shares a factor with the modulus.
+    NotCoprime {
+        a: u64,
+        n: u64,
+    },
+    /// Simon's problem needs a non-zero secret (a one-to-one function is not its promise).
+    ZeroSecret,
     /// `mlae` was given no counts.
     EmptyData,
     /// A `mlae` count has zero shots.
@@ -55,8 +71,6 @@ pub enum AlgoError {
         shots: u64,
         hits: u64,
     },
-    /// Simon's problem needs a non-zero secret (a one-to-one function is not its promise).
-    ZeroSecret,
 }
 
 impl fmt::Display for AlgoError {
@@ -90,12 +104,21 @@ impl fmt::Display for AlgoError {
                 "op {index} is a measurement, a reset or control flow and has no controlled form"
             ),
             AlgoError::Ir(e) => write!(f, "{e}"),
+            AlgoError::InvalidModulus { n } => {
+                write!(f, "modulus {n} must be at least 3 and below 2^32")
+            }
+            AlgoError::InvalidBase { a, n } => {
+                write!(f, "base {a} is out of range for modulus {n}")
+            }
+            AlgoError::NotCoprime { a, n } => {
+                write!(f, "base {a} is not coprime to modulus {n}")
+            }
+            AlgoError::ZeroSecret => write!(f, "Simon's secret must be non-zero"),
             AlgoError::EmptyData => write!(f, "maximum-likelihood estimation needs counts"),
             AlgoError::ZeroShots => write!(f, "a count with zero shots carries no information"),
             AlgoError::HitsExceedShots { k, shots, hits } => {
                 write!(f, "power {k}: {hits} good outcomes in {shots} shots")
             }
-            AlgoError::ZeroSecret => write!(f, "Simon's secret must be non-zero"),
         }
     }
 }
