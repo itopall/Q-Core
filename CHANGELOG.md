@@ -7,6 +7,36 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M18, the first game consumer, designed in
+[docs/godot-puzzle.md](docs/godot-puzzle.md)
+([#261](https://github.com/itopall/Q-Core/issues/261),
+[#262](https://github.com/itopall/Q-Core/pull/262)): a Godot 4 extension that exposes
+a `Session` and the rules of a circuit puzzle to GDScript, and a small playable puzzle
+on top of it. No change to the IR, to any backend, to `run` or to the OpenQASM 3
+subset; counts per seed of existing circuits are unchanged.
+
+### Added
+
+- **`qcore-game`** ([#263](https://github.com/itopall/Q-Core/issues/263),
+  [#264](https://github.com/itopall/Q-Core/pull/264)): the puzzle rules as plain Rust:
+  `Gate`, `Board`, `Level` and `evaluate`, which decides a win from the exact
+  probabilities, not from sampled counts, and four levels (Flip, Coin, Bell,
+  Interference).
+- **Godot extension** ([#265](https://github.com/itopall/Q-Core/issues/265),
+  [#266](https://github.com/itopall/Q-Core/pull/266)): `bindings/godot` (own manifest,
+  outside the workspace, `godot` 0.5.6 which is MPL-2.0) with the classes `QCoreSession`
+  and `QCorePuzzle`; results equal the Rust API bit for bit for the same seed.
+- **Godot puzzle project** ([#267](https://github.com/itopall/Q-Core/issues/267),
+  [#268](https://github.com/itopall/Q-Core/pull/268)): `examples/godot-puzzle` and a
+  headless check that solves every level through the extension in Godot 4.8.
+- **Guide page** ([#269](https://github.com/itopall/Q-Core/issues/269)):
+  `docs/guide/godot.md`.
+
+### Known limitations
+
+- No person has played the puzzle window yet; only Linux was built and loaded; no CI
+  job builds the binding (see `docs/DESIGN.md`, known follow-ups).
+
 ## [0.14.0] — 2026-12-15
 
 Milestone M17, the reference algorithm library, designed in
