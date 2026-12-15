@@ -21,6 +21,7 @@ quantum advantage.
 | `crates/qcore-rt` | `run` / `run_on` → `Counts`; `run_memory_on` → `Memory` (per-shot bits); `run_mps` (counts + truncation report); `expectation`; gradients; `optimize` (`Optimizer`: gradient descent, Adam, L-BFGS, SPSA); `Session` (apply / measure / peek, shared classical state) |
 | `crates/qcore-algo` | Reference algorithms; `tests/aer_*.rs` cross-check Aer |
 | `crates/qcore-qasm` | OpenQASM 3 subset `parse` / `to_qasm3`; `tests/qiskit_exports.rs` parses real Qiskit output |
+| `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check), four built-in levels |
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
