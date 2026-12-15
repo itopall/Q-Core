@@ -59,6 +59,8 @@ pub enum AlgoError {
         a: u64,
         n: u64,
     },
+    /// Simon's problem needs a non-zero secret (a one-to-one function is not its promise).
+    ZeroSecret,
 }
 
 impl fmt::Display for AlgoError {
@@ -101,6 +103,7 @@ impl fmt::Display for AlgoError {
             AlgoError::NotCoprime { a, n } => {
                 write!(f, "base {a} is not coprime to modulus {n}")
             }
+            AlgoError::ZeroSecret => write!(f, "Simon's secret must be non-zero"),
         }
     }
 }

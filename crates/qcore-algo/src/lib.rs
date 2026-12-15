@@ -12,6 +12,7 @@ pub mod phase;
 pub mod qaoa;
 pub mod qft;
 pub mod shor;
+pub mod simon;
 pub mod trotter;
 
 pub use controlled::{append_controlled, controlled};
@@ -27,6 +28,7 @@ pub use shor::{
     default_evaluation_qubits, factors_from_order, modular_multiplier, order_finding,
     order_from_bits,
 };
+pub use simon::{simon, simon_recover};
 pub use trotter::{append_trotter, trotter, TrotterOrder};
 
 use qcore_ir::{Circuit, IrError};
