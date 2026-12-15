@@ -7,6 +7,8 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-15
+
 Milestone M17, the reference algorithm library, designed in
 [docs/algorithms.md](docs/algorithms.md)
 ([#243](https://github.com/itopall/Q-Core/issues/243),
@@ -14,7 +16,8 @@ Milestone M17, the reference algorithm library, designed in
 algorithm, amplitude estimation and order finding with Shor's factoring for small N,
 each with its classical post-processing and a Python surface. No change to the IR, to
 any backend, to `run` or to the OpenQASM 3 subset; counts per seed of existing circuits
-are unchanged.
+are unchanged. Like 0.13.0, it ships as prebuilt wheels and the sdist attached to the
+GitHub release; nothing is published to crates.io or PyPI.
 
 ### Added
 
@@ -1091,7 +1094,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/itopall/Q-Core/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/itopall/Q-Core/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/itopall/Q-Core/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/itopall/Q-Core/compare/v0.10.0...v0.11.0
