@@ -81,6 +81,10 @@ simulated with AerSimulator(method="statevector"), and written to:
   explicit product formula and distinguished from the exact exponential), and
   phase_estimation exact evaluation-register probabilities and 4096-shot counts (checked
   within 5σ).
+- fixtures/aer/m17_shor.json — Shor order-finding reference for a=7, n=15, m=8 (M17):
+  exact evaluation-register probabilities from qiskit.circuit.library.phase_estimation
+  with a UnitaryGate permutation, and an independent Gray-code controlled-multiplication
+  circuit in Q-Core's basis plus ctrl(4) @ p(pi) checked against it.
 
 Run from any directory:
     .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
@@ -121,6 +125,7 @@ OUT_M11 = FIXTURES / "m11_feed_forward.json"
 OUT_M12 = FIXTURES / "m12_control_flow.json"
 OUT_M13 = FIXTURES / "m13_variational.json"
 OUT_M15 = FIXTURES / "m15_classical_variables.json"
+OUT_M17_SHOR = FIXTURES / "m17_shor.json"
 
 GENERATOR = {
     "script": "tools/gen_aer_fixtures.py",
@@ -252,6 +257,7 @@ def main():
     write_m12()
     write_m13()
     write_m15()
+    write_m17_shor()
     write_m17_simon()
 
 
@@ -3503,6 +3509,148 @@ def write_m13():
     )
 
 
+def write_m17_shor():
+    import numpy as np
+    from qiskit.circuit.library import PermutationGate, UnitaryGate, phase_estimation
+
+    a, n, m, t = 7, 15, 8, 4
+    num_qubits = m + t
+
+    # 1) Reference probabilities from Qiskit's library phase_estimation with a permutation UnitaryGate.
+    dim = 1 << t
+    mat = np.zeros((dim, dim), dtype=complex)
+    for y in range(dim):
+        y_out = (a * y) % n if y < n else y
+        mat[y_out, y] = 1.0
+    u_gate = UnitaryGate(mat, label=f"mul_{a}_mod_{n}")
+
+    ref = QuantumCircuit(num_qubits)
+    ref.x(m)
+    ref.compose(phase_estimation(m, u_gate), qubits=list(range(num_qubits)), inplace=True)
+
+    def eval_marginal(qc):
+        sv = np.asarray(statevector(qc))
+        probs_arr = np.abs(sv) ** 2
+        eval_mask = (1 << m) - 1
+        marginal = {}
+        for idx, p in enumerate(probs_arr):
+            key = format(idx & eval_mask, f"0{m}b")
+            marginal[key] = marginal.get(key, 0.0) + float(p)
+        probs = {k: p for k, p in sorted(marginal.items()) if p > 1e-15}
+        assert abs(sum(probs.values()) - 1.0) < 1e-12, (
+            f"probabilities sum to {sum(probs.values())}"
+        )
+        return probs
+
+    ref_probs = eval_marginal(ref)
+
+    # 2) Independent Gray-code decomposed circuit for controlled modular multiplication + inverse QFT.
+    circuit = QuantumCircuit(num_qubits)
+    circuit.x(m)
+    circuit.h(range(m))
+
+    for j in range(m):
+        c = pow(a, 1 << j, n)
+        visited = [False] * n
+        transpositions = []
+        for y0 in range(n):
+            if visited[y0]:
+                continue
+            cycle = []
+            cur = y0
+            while not visited[cur]:
+                visited[cur] = True
+                cycle.append(cur)
+                cur = (c * cur) % n
+            if len(cycle) <= 1:
+                continue
+            for idx in range(len(cycle) - 2, -1, -1):
+                transpositions.append((cycle[idx], cycle[idx + 1]))
+
+        # Verify classically that the transposition product implements y -> c*y mod n (identity >= n).
+        for y in range(dim):
+            state = y
+            for u, v in transpositions:
+                if state == u:
+                    state = v
+                elif state == v:
+                    state = u
+            expected = (c * y) % n if y < n else y
+            assert state == expected, f"j={j}, c={c}, y={y}: got {state}, expected {expected}"
+
+        for u, v in transpositions:
+            diff_bits = [b for b in range(t) if ((u ^ v) >> b) & 1]
+            ws = [u]
+            for b in diff_bits:
+                ws.append(ws[-1] ^ (1 << b))
+            assert ws[-1] == v
+            d = len(diff_bits)
+            step_indices = list(range(d)) + list(range(d - 2, -1, -1))
+            for idx in step_indices:
+                p_bit = diff_bits[idx]
+                w_prev = ws[idx]
+                other_bits = [b for b in range(t) if b != p_bit]
+                zeros = [m + b for b in other_bits if not ((w_prev >> b) & 1)]
+                if zeros:
+                    circuit.x(zeros)
+                circuit.h(m + p_bit)
+                circuit.append(
+                    MCPhaseGate(math.pi, num_ctrl_qubits=t),
+                    [j] + [m + b for b in other_bits] + [m + p_bit],
+                )
+                circuit.h(m + p_bit)
+                if zeros:
+                    circuit.x(zeros)
+
+    iqft = QuantumCircuit(m)
+    iqft.append(QFTGate(m).inverse(), range(m))
+    iqft.append(PermutationGate(list(reversed(range(m)))), range(m))
+    circuit.compose(to_qcore_basis(iqft), qubits=list(range(m)), inplace=True)
+
+    decomp_probs = eval_marginal(circuit)
+    for k in set(ref_probs) | set(decomp_probs):
+        diff = abs(ref_probs.get(k, 0.0) - decomp_probs.get(k, 0.0))
+        assert diff < 1e-10, (
+            f"order_finding_7_15_m8[{k}]: ref={ref_probs.get(k, 0.0)} vs decomp={decomp_probs.get(k, 0.0)}"
+        )
+
+    # 3) Export in Q-Core's basis plus ctrl(k) @ p(λ), without gate definitions.
+    allowed = set(QCORE_BASIS) | {"mcphase"}
+    bad = {inst.operation.name for inst in circuit.data} - allowed
+    assert not bad, f"unsupported gates in Shor circuit: {sorted(bad)}"
+    text = qasm3.dumps(circuit, basis_gates=["mcphase"])
+    assert "gate " not in text, text
+
+    def ctrl(match):
+        operands = match.group(2).split(", ")
+        return f"ctrl({len(operands) - 1}) @ p({match.group(1)}) {match.group(2)};"
+
+    text, count = re.subn(r"^mcphase\((.*)\) (.*);$", ctrl, text, flags=re.MULTILINE)
+    assert count > 0 and "mcphase" not in text, text
+
+    payload = {
+        "generator": dict(
+            GENERATOR,
+            method=(
+                "probabilities from qiskit.circuit.library.phase_estimation with a UnitaryGate "
+                "permutation, the QASM is an independent Gray-code decomposition checked against it"
+            ),
+        ),
+        "cases": [
+            {
+                "name": "order_finding_7_15_m8",
+                "a": a,
+                "n": n,
+                "m": m,
+                "num_target": t,
+                "circuit_qasm": text,
+                "probabilities": ref_probs,
+            }
+        ],
+    }
+    OUT_M17_SHOR.parent.mkdir(parents=True, exist_ok=True)
+    OUT_M17_SHOR.write_text(json.dumps(payload, indent=1) + "\n")
+    print(f"wrote {len(payload['cases'])} Shor order-finding case to {OUT_M17_SHOR}")
 # ---------------------------------------------------------------- M17: Simon's algorithm
 
 OUT_M17_SIMON = FIXTURES / "m17_simon.json"
