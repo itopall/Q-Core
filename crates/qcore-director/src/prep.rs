@@ -19,19 +19,8 @@ pub fn distribution_qubits(len: usize) -> usize {
     }
 }
 
-/// Builds a circuit that prepares a real-amplitude state whose outcome
-/// probabilities match `weights / sum(weights)`.
-///
-/// The returned circuit has `k = distribution_qubits(weights.len())` qubits, no
-/// classical bits, and uses only `Ry` and `CX` gates. Outcome indices follow
-/// Q-Core's little-endian ordering (qubit `q` is bit `q`); outcomes at indices
-/// `weights.len()..2^k` receive probability `0`. A single positive weight
-/// yields a 1-qubit circuit with no gates.
-///
-/// Uses binary-tree preparation from the highest qubit `k - 1` down to `0`,
-/// decomposing each level's uniformly controlled `Ry` recursively into `Ry` and
-/// `CX` gates.
-pub fn prepare_distribution(weights: &[f64]) -> Result<Circuit, DirectorError> {
+/// Validates `weights` as a discrete distribution and returns the largest weight.
+pub(crate) fn validate_weights(weights: &[f64]) -> Result<f64, DirectorError> {
     if weights.is_empty() {
         return Err(DirectorError::EmptyWeights);
     }
@@ -54,7 +43,17 @@ pub fn prepare_distribution(weights: &[f64]) -> Result<Circuit, DirectorError> {
     if max_weight == 0.0 {
         return Err(DirectorError::ZeroTotalWeight);
     }
+    Ok(max_weight)
+}
 
+/// Appends the binary-tree state preparation for `weights` onto `circuit`
+/// starting at qubit `offset`.
+pub(crate) fn append_distribution(
+    circuit: &mut Circuit,
+    offset: Qubit,
+    weights: &[f64],
+) -> Result<(), DirectorError> {
+    let max_weight = validate_weights(weights)?;
     let num_qubits = distribution_qubits(weights.len());
     let num_outcomes = 1usize << num_qubits;
 
@@ -71,13 +70,11 @@ pub fn prepare_distribution(weights: &[f64]) -> Result<Circuit, DirectorError> {
         *p /= total;
     }
 
-    let mut circuit = Circuit::new(num_qubits, 0);
-
     // Prepare from the highest qubit down to qubit 0. At qubit `m`, each value
     // `v` of the higher qubits `m+1..num_qubits` splits its probability mass
     // between bit `m = 0` (`p0`) and bit `m = 1` (`p1`).
     for m in (0..num_qubits).rev() {
-        let controls: Vec<Qubit> = ((m + 1)..num_qubits).collect();
+        let controls: Vec<Qubit> = ((m + 1)..num_qubits).map(|q| offset + q).collect();
         let num_branches = 1usize << controls.len();
         let stride = 1usize << m;
         let mut angles = Vec::with_capacity(num_branches);
@@ -95,9 +92,29 @@ pub fn prepare_distribution(weights: &[f64]) -> Result<Circuit, DirectorError> {
             angles.push(theta);
         }
 
-        apply_uc_ry(&mut circuit, &controls, m, &angles)?;
+        apply_uc_ry(circuit, &controls, offset + m, &angles)?;
     }
 
+    Ok(())
+}
+
+/// Builds a circuit that prepares a real-amplitude state whose outcome
+/// probabilities match `weights / sum(weights)`.
+///
+/// The returned circuit has `k = distribution_qubits(weights.len())` qubits, no
+/// classical bits, and uses only `Ry` and `CX` gates. Outcome indices follow
+/// Q-Core's little-endian ordering (qubit `q` is bit `q`); outcomes at indices
+/// `weights.len()..2^k` receive probability `0`. A single positive weight
+/// yields a 1-qubit circuit with no gates.
+///
+/// Uses binary-tree preparation from the highest qubit `k - 1` down to `0`,
+/// decomposing each level's uniformly controlled `Ry` recursively into `Ry` and
+/// `CX` gates.
+pub fn prepare_distribution(weights: &[f64]) -> Result<Circuit, DirectorError> {
+    let _ = validate_weights(weights)?;
+    let num_qubits = distribution_qubits(weights.len());
+    let mut circuit = Circuit::new(num_qubits, 0);
+    append_distribution(&mut circuit, 0, weights)?;
     Ok(circuit)
 }
 
