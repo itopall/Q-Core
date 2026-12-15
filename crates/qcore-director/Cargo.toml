@@ -1,0 +1,15 @@
+[package]
+name = "qcore-director"
+description = "Quantum director for games: keyed seed streams and state preparation."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+qcore-ir = { path = "../qcore-ir" }
+qcore-sim = { path = "../qcore-sim" }
+
+[dev-dependencies]
+qcore-rt = { path = "../qcore-rt" }
