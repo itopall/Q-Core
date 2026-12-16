@@ -24,6 +24,8 @@ var hp: int = 0
 var max_hp: int = 0
 var damage: int = 0
 var alive: bool = true
+# True for the two extra enemies of a crowded floor.
+var extra: bool = false
 
 # Last decided intent and how many turns it has been acted on.
 var intent: String = "Patrol"

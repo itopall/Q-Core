@@ -13,9 +13,13 @@ const MAP_42_F1_MD5: String = "7b3102ec15b668aea15057fe3a2858a1"
 
 # md5 of the bot run's event log and director log for seed 42 (see _bot_run).
 # Pinned so a change to enemy order, spawns, events or decisions fails.
-const BOT_42_EVENTS_MD5: String = "a0728ad91b21f364a4cba0bd64dbaf8b"
-const BOT_42_DIRECTOR_MD5: String = "f99af05b9bd4f308484fccfe74bc625a"
+const BOT_42_EVENTS_MD5: String = "a6c7c911d7e983bb94bf1e03214c77a9"
+const BOT_42_DIRECTOR_MD5: String = "655b38d33e6f92394085cfe7a08e4b73"
 const BOT_MAX_TURNS: int = 400
+
+# A seed on which the stairs bot (_stairs_bot_run) wins, and the md5 of its event log.
+const WIN_SEED: int = 12
+const WIN_EVENTS_MD5: String = "9924e72a8a6425341d7f54345d906677"
 
 const SCRIPTED_INPUTS: String = "m:N m:N m:E m:E a:S w m:W m:S m:S m:E m:E m:E w a:N m:N m:W"
 
@@ -76,6 +80,8 @@ func _check_state() -> void:
 	_check_maps(a, b)
 	_check_inputs()
 	_check_enemies()
+	_check_floors()
+	_check_win()
 	_state_check_finished = true
 
 
@@ -245,12 +251,13 @@ func _check_enemies() -> void:
 			seen[e.kind] = true
 			if e.pack_key != "":
 				sizes[e.pack_key] = int(sizes.get(e.pack_key, 0)) + 1
+		var want: int = 3 if s.world.get("alarm", false) else 2
 		for k in sizes:
-			if int(sizes[k]) != 2:
+			if int(sizes[k]) != want:
 				pack_sizes_ok = false
 	_assert_cond(
 		seen.has("rat") and seen.has("guard") and seen.has("brute") and pack_sizes_ok,
-		"seeds 1-30 spawn rats, guard packs of two and brutes",
+		"seeds 1-30 spawn rats, guard packs (two, three on alarm) and brutes",
 		"seen=%s packs_ok=%s" % [str(seen.keys()), str(pack_sizes_ok)]
 	)
 
@@ -310,6 +317,132 @@ func _check_enemies() -> void:
 		other.director.log() != b1.director.log(),
 		"a different seed gives a different director log",
 		"seed 7 repeats seed 42"
+	)
+
+
+# Every floor's world factors change the floor as docs/dungeon.md D4 lists.
+func _check_floors() -> void:
+	var bad: PackedStringArray = PackedStringArray()
+	var seen_true: Dictionary = {}
+	var seen_false: Dictionary = {}
+	for seed_value in range(1, 31):
+		var s = RunState.create(seed_value)
+		for f in range(1, 4):
+			if f > 1:
+				s._enter_floor(f)
+			var w: Dictionary = s.world
+			for factor in RunState.WORLD_FACTORS:
+				var n: String = factor["name"]
+				if w.get(n, false):
+					seen_true[n] = true
+				else:
+					seen_false[n] = true
+			var dark: bool = w.get("dark", false)
+			var alarm: bool = w.get("alarm", false)
+			var rich: bool = w.get("rich", false)
+			var sizes: Dictionary = {}
+			var extras: int = 0
+			for e in s.enemies:
+				if e.extra:
+					extras += 1
+				if e.pack_key != "":
+					sizes[e.pack_key] = int(sizes.get(e.pack_key, 0)) + 1
+			var packs_ok: bool = true
+			for k in sizes:
+				if int(sizes[k]) != (3 if alarm else 2):
+					packs_ok = false
+			var want_luck: float = clampf(0.1 * (f - 1) + (0.3 if rich else 0.0), -1.0, 1.0)
+			var ok: bool = (
+				s.sight_radius() == (3 if dark else 5)
+				and is_equal_approx(s.pack_strength(), 0.8 if alarm else 0.3)
+				and packs_ok
+				and extras == (2 if w.get("crowded", false) else 0)
+				and s.chest_count() == (3 if rich else 2)
+				and s.traps.size() == (3 if w.get("traps", false) else 0)
+				and is_equal_approx(s.luck(), want_luck)
+			)
+			if not ok:
+				bad.append("seed %d floor %d world %s" % [seed_value, f, str(w)])
+	_assert_cond(
+		bad.is_empty(),
+		"world factors change each floor as designed (sight, packs, extras, chests, traps, luck)",
+		"; ".join(bad)
+	)
+	_assert_cond(
+		seen_true.size() == 5 and seen_false.size() == 5,
+		"each world factor is both on and off somewhere in seeds 1-30, floors 1-3",
+		"on=%s off=%s" % [str(seen_true.keys()), str(seen_false.keys())]
+	)
+
+	# Chests and kill drops roll through the director: same stream, same item.
+	var a = RunState.create(42)
+	var b = RunState.create(42)
+	var ea: Array[String] = []
+	var eb: Array[String] = []
+	a._open_chest(0, ea)
+	b._open_chest(0, eb)
+	var item: String = ea[0].get_slice(":", 2)
+	_assert_cond(
+		ea == eb and RunState.LOOT_NAMES.has(item) and a.director.log().contains("loot"),
+		"a chest rolls a table item through roll_loot, the same for the same seed",
+		"events=%s" % str(ea)
+	)
+
+
+# Walks to the stairs on every floor: attacks an enemy in the way, drinks a potion at
+# 4 HP or less, waits when the way is blocked.
+func _stairs_bot_run(seed_value: int):
+	var r = RunState.create(seed_value)
+	while r.outcome == "" and r.turn < 600:
+		if r.player_hp <= 4 and r.potions > 0:
+			r.apply_input("p")
+			continue
+		var back: Dictionary = r.map.distances_from(r.map.stairs)
+		var moved: bool = false
+		for dir in ["N", "E", "S", "W"]:
+			var q: Vector2i = r.player_pos + RunState.DIRECTIONS[dir]
+			if back.has(q) and int(back[q]) < int(back.get(r.player_pos, 1 << 30)):
+				r.move(dir)
+				moved = true
+				break
+		if not moved:
+			r.wait()
+	return r
+
+
+func _check_win() -> void:
+	var wins: PackedStringArray = PackedStringArray()
+	for seed_value in range(1, 21):
+		if _stairs_bot_run(seed_value).outcome == "won":
+			wins.append(str(seed_value))
+	print("INFO: stairs bot wins on seeds %s (of 1-20)" % ", ".join(wins))
+	var r = _stairs_bot_run(WIN_SEED)
+	var log_text: String = r.event_log_text()
+	print("INFO: stairs bot seed %d: outcome=%s turns=%d hp=%d events md5=%s" % [
+		WIN_SEED, r.outcome, r.turn, r.player_hp, log_text.md5_text()
+	])
+	_assert_cond(
+		r.outcome == "won" and log_text.contains("floor:2") and log_text.contains("floor:3"),
+		"the scripted stairs run wins through floors 1-3",
+		"outcome=%s" % r.outcome
+	)
+	_assert_cond(
+		log_text.md5_text() == WIN_EVENTS_MD5,
+		"the winning run matches its pinned event log",
+		"got %s" % log_text.md5_text()
+	)
+	var again = RunState.create(WIN_SEED)
+	var accepted: bool = again.apply_inputs(r.inputs_text())
+	var replay: Dictionary = QCoreDirector.replay(r.director.log())
+	_assert_cond(
+		accepted and again.event_log_text() == log_text and not replay.has("error"),
+		"replaying the winning inputs rebuilds the run and its director log replays",
+		"accepted=%s replay=%s" % [str(accepted), str(replay)]
+	)
+	_assert_cond(
+		again.apply_input("w") == ["error:w"],
+		"no input is accepted after the run is won",
+		"an input was accepted"
 	)
 
 
