@@ -1,9 +1,10 @@
 # Quantum director for games (M19): design record
 
-**Status:** approved by the owner (#273) with the proposed answer to each open point (end of this
-file). Proposal #271 (PR #272), design #273. No code yet. Builds on `Session`
-(`docs/session-state.md`), on `SeededRng` and on the Godot extension of M18
-(`docs/godot-puzzle.md`).
+**Status:** implemented — proposal #271 (PR #272), design #273 (PR #274, approved by the
+owner with the proposed answer to each open point at the end of this file), slices #275
+(PR #276), #277 (PR #278), #279 (PR #280), #281 (PR #282), #283 (PR #284), and guide /
+close-out #285. Builds on `Session` (`docs/session-state.md`), on `SeededRng` and on the
+Godot extension of M18 (`docs/godot-puzzle.md`).
 
 **Goal.** A normal game, where the player never sees a qubit, lets Q-Core run the
 systems behind it: how enemies decide, how the world and its events are generated, what
@@ -115,6 +116,11 @@ independent rotations.
   same stream give the same item.
 - Alternatives dropped: independent dice per slot (a rich world would not be reflected
   in loot unless every table coded it by hand).
+- **As built (#279, PR #280):** instead of `roll_loot` taking a `World` directly, a
+  realised world reaches loot through `luck_with_world(luck, world, factor, bonus)`,
+  which adds `bonus` to `luck` when `factor` is active and clamps the result to
+  `[-1.0, 1.0]`. That keeps `roll_loot` (and the `loot` replay-log line) independent of
+  any particular world-factor name while preserving determinism.
 
 ## D6. Replay, sync and the cheat check
 
@@ -135,20 +141,52 @@ independent rotations.
 ## D7. Cost
 
 Each decision allocates a session of two to sixteen qubits and runs a handful of gates.
-The cost is measured in the implementation slices and written into this record then; this
-record promises no number. The design keeps it bounded: at most four qubits per intent
-or loot decision, eight per pack, sixteen per world (generated once per level, not per
-frame).
+The design keeps it bounded: at most four qubits per intent or loot decision, eight per
+pack, sixteen per world (generated once per level, not per frame).
+
+**Measured (indicative, release build, `nproc = 20`, 2026-12-16, under heavy background
+load; median of 5 runs):**
+
+| Operation | Shape | Calls per run | Median (µs/call) |
+|---|---|---:|---:|
+| `Director::decide` | 1 intent (2 qubits) | 10 000 | 1.99 |
+| `Director::roll_loot` | 16 items (4 qubits) | 10 000 | 11.04 |
+| `Director::decide_pack` | 4 members (8 qubits) | 10 000 | 19.77 |
+| `Director::generate_world` | 16 factors, 8 links (16 qubits) | 1 000 | 2666.06 |
 
 ## D8. The GDScript surface
 
-A `QCoreDirector` class (`RefCounted`) over a Godot-free `core` module, as in M18:
-`create(run_seed)`, `event(stream_key, kind, magnitude)`, `decide(stream_key) -> int`,
-`intent_distribution(stream_key) -> PackedFloat64Array`, `pack_decide(pack_key,
-member_keys, strength) -> PackedInt64Array`, `world(spec) -> Dictionary`,
-`roll_loot(table, luck) -> int`, `log() -> String`, `replay(text) -> Dictionary`. Failures
-come back as a `Dictionary` with an `error` key; nothing panics into the engine. The
-exact signatures are fixed in the binding slice.
+A `QCoreDirector` class (`RefCounted`) over a Godot-free `core` module, as in M18.
+Failures return a `Dictionary` with an `error` key (or the documented empty/sentinel
+value) and log via `godot_error!`; nothing panics into the engine.
+
+**As built — `Director` (`crates/qcore-director/src/director.rs`, #281 / PR #282):**
+
+- `Director::new(run_seed: u64) -> Self`
+- `run_seed(&self) -> u64`, `log(&self) -> String`
+- `disposition(&self, key: &str) -> Disposition`, `pending_events(&self, key: &str) -> &[Event]`
+- `intent_distribution(&self, key: &str) -> Result<[f64; 4], DirectorError>`
+- `set_disposition(&mut self, key: &str, disposition: Disposition) -> Result<(), DirectorError>`
+- `push_event(&mut self, key: &str, event: Event) -> Result<(), DirectorError>`
+- `decide(&mut self, key: &str) -> Result<Intent, DirectorError>`
+- `decide_pack(&mut self, pack_key: &str, member_keys: &[&str], strength: f64) -> Result<Vec<Intent>, DirectorError>`
+- `generate_world(&mut self, key: &str, spec: &WorldSpec) -> Result<World, DirectorError>`
+- `roll_loot(&mut self, key: &str, table: &LootTable, luck: f64) -> Result<usize, DirectorError>`
+- `Director::replay(text: &str) -> Result<ReplayReport, ReplayError>`
+- `Director::from_log(text: &str) -> Result<(Self, ReplayReport), ReplayError>`
+
+**As built — `QCoreDirector` (`bindings/godot/src/lib.rs`, #283 / PR #284):**
+
+- `QCoreDirector.create(seed: int = 0) -> QCoreDirector | null`
+- `run_seed() -> int`, `log() -> String`
+- `set_disposition(key: String, weights: PackedFloat64Array) -> Dictionary`
+- `push_event(key: String, kind: String, magnitude: float) -> Dictionary`
+- `intent_distribution(key: String) -> PackedFloat64Array`
+- `decide(key: String) -> String`
+- `decide_pack(pack_key: String, member_keys: PackedStringArray, strength: float) -> PackedStringArray`
+- `generate_world(key: String, factors: Array, links: Array) -> Dictionary`
+- `roll_loot(key: String, names: PackedStringArray, weights: PackedFloat64Array, luck: float) -> Dictionary`
+- `QCoreDirector.replay(text: String) -> Dictionary`
 
 ## D9. Verification
 
@@ -192,3 +230,16 @@ Each has a proposed answer; the owner's reply (or silence on a point) fixes it.
 - **O6. Log format.** Proposed: a hand-written line-based text format, no new dependency.
 - **O7. Crate placement.** Proposed: a new workspace crate `crates/qcore-director` with
   dependencies only on `qcore-ir`, `qcore-sim` and `qcore-rt`, like `qcore-game`.
+
+## Findings
+
+- **Event angle strength at magnitude 1:** because events apply `Ry` rotations to
+  amplitudes rather than shifting probabilities linearly, unit magnitude is strong. On
+  the default disposition (`[0.55, 0.15, 0.15, 0.15]`), a single `Damaged` event at
+  magnitude `1.0` takes `P(Chase)` from `0.15` to `0.0026` (~0.003), and `PlayerGone`
+  alone at magnitude `1.0` moves `P(Flee)` from `0.15` to `0.4289` (~0.43). The angle
+  table in `crates/qcore-director/src/intent.rs` is data to tune against real play in
+  M20.
+- **Loot luck effect:** on `LootTable::sample()` (`[0.55, 0.25, 0.15, 0.05]`),
+  `P(legendary)` is `0.05` at `luck = 0.0`, `0.2697` (~0.27) at `luck = 1.0`, and
+  `0.00034` (~0.0003) at `luck = -1.0` (`LOOT_ANGLE = 0.6`).

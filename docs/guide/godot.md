@@ -2,8 +2,9 @@
 
 Q-Core ships a Godot 4 extension, [`bindings/godot`](../../bindings/godot), and a small
 playable puzzle on top of it, [`examples/godot-puzzle`](../../examples/godot-puzzle).
-The extension exposes two classes to GDScript: `QCoreSession`, a live
-[session](sessions.md), and `QCorePuzzle`, the rules of a circuit puzzle. Use it when
+The extension exposes `QCoreSession`, a live [session](sessions.md), `QCorePuzzle`,
+the rules of a circuit puzzle, and `QCoreDirector` for game-side enemy intent, packs,
+worlds, loot and replay logs (see [Quantum director](director.md)). Use it when
 the quantum behaviour is the game: superposition that collapses when measured,
 interference that the player has to arrange, the same seed giving the same outcome on
 every machine. It does not speed up rendering or frame rates, and a game that needs no
@@ -93,4 +94,4 @@ checklist in the project's README.
 - No Unity, C ABI or WebAssembly binding.
 - Linux only has been built and loaded.
 
-Next: [Rust](rust.md).
+Next: [Quantum director](director.md).

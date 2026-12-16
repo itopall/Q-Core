@@ -16,8 +16,10 @@ Rust library. This guide shows how to use it; the design decisions behind it are
 7. [OpenQASM 3 and Qiskit](qasm.md) — import, export, the supported subset
 8. [Algorithms](algorithms.md) — Simon, amplitude estimation, order finding and Shor
 9. [Games in Godot](godot.md) — the Godot 4 extension and a circuit puzzle
-10. [Rust](rust.md) — the same features from the Rust crates
-11. [Limitations](limitations.md) — what Q-Core does not do
+10. [Quantum director](director.md) — enemy intent, packs, world generation, loot and
+    replay logs in Rust and Godot
+11. [Rust](rust.md) — the same features from the Rust crates
+12. [Limitations](limitations.md) — what Q-Core does not do
 
 Every code block in this guide is a copy of a file in
 [`bindings/python/examples/`](../../bindings/python/examples) or a crate's
