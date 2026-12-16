@@ -29,7 +29,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_EXAMPLES = ROOT / "bindings" / "python" / "examples"
-RUST_EXAMPLES = [ROOT / "crates" / name / "examples" for name in ("qcore-rt", "qcore-qasm")]
+RUST_EXAMPLES = [
+    ROOT / "crates" / name / "examples"
+    for name in ("qcore-rt", "qcore-qasm", "qcore-director")
+]
 MARKER = re.compile(r"^<!-- (example|output): (\S+) -->$")
 FENCE = re.compile(r"^```(\w*)$")
 CHECKED_LANGUAGES = ("python", "rust")
@@ -55,9 +58,16 @@ def display(path):
 
 
 def run_example(path):
-    """Runs a Python example as a user would and returns its standard output."""
+    """Runs a Python or Rust example as a user would and returns its standard output."""
+    if path.suffix == ".py":
+        cmd = [sys.executable, "-I", "-W", "error::DeprecationWarning", str(path)]
+    elif path.suffix == ".rs":
+        crate = path.parents[1].name
+        cmd = ["cargo", "run", "--quiet", "-p", crate, "--example", path.stem]
+    else:
+        raise RuntimeError(f"unsupported example type: {display(path)}")
     result = subprocess.run(
-        [sys.executable, "-I", "-W", "error::DeprecationWarning", str(path)],
+        cmd,
         capture_output=True,
         text=True,
         cwd=ROOT,
@@ -132,8 +142,8 @@ def problems(outputs=None):
                 continue
             if block["kind"] == "example":
                 shown.add(path)
-            elif path.suffix != ".py":
-                found.append(f"{where}: only Python examples have checked output")
+            elif path.suffix not in (".py", ".rs"):
+                found.append(f"{where}: only Python and Rust examples have checked output")
                 continue
             body = "\n".join(lines[block["start"] : block["end"]])
             if body != expected_body(block, outputs):

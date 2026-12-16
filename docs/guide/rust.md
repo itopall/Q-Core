@@ -12,7 +12,9 @@ The Python module wraps five crates; Rust programs use them directly.
 
 Every builder method returns a `Result`: invalid operations are errors, never panics.
 The conventions (qubit order, bitstrings, seeds) are the ones described for
-[Python](circuits.md).
+[Python](circuits.md). For games, `qcore-director` builds keyed enemy intents, packs,
+world generation, loot and replay logs on top of `Session`; see
+[Quantum director](director.md).
 
 ## Run a circuit
 

@@ -7,6 +7,59 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M19, the quantum director for games, designed in
+[docs/director.md](docs/director.md)
+([#273](https://github.com/itopall/Q-Core/issues/273),
+[#274](https://github.com/itopall/Q-Core/pull/274)): `qcore-director`, a game-agnostic
+crate for keyed enemy intent, correlated packs, correlated world generation,
+luck-adjusted loot rolls and a versioned replay log, exposed to GDScript through
+`bindings/godot` as `QCoreDirector`. No change to the IR, to any backend, to `run` or
+to the OpenQASM 3 subset; counts per seed of existing circuits are unchanged.
+
+### Added
+
+- **Keyed stream seeds and `prepare_distribution`**
+  ([#275](https://github.com/itopall/Q-Core/issues/275),
+  [#276](https://github.com/itopall/Q-Core/pull/276)): `crates/qcore-director` with
+  pure keyed seed derivation (`stream_seed` through `SeededRng`) and binary-tree
+  state preparation (`prepare_distribution`, up to 4 qubits / 16 outcomes, using only
+  `Ry` and `CX`).
+- **Enemy intent, events and packs**
+  ([#277](https://github.com/itopall/Q-Core/issues/277),
+  [#278](https://github.com/itopall/Q-Core/pull/278)): `Intent`, `Disposition`,
+  `EventKind`, `Event`, `intent_distribution`, `decide_intent`, and correlated
+  multi-enemy packs (`decide_pack`, `pack_distribution`, up to 4 members / 8 qubits)
+  with commuting `Ry` events where `PlayerGone` cancels `PlayerNear` exactly.
+- **World model and loot**
+  ([#279](https://github.com/itopall/Q-Core/issues/279),
+  [#280](https://github.com/itopall/Q-Core/pull/280)): `WorldSpec`, `Factor`, `Link`,
+  `strength_for`, `generate_world` (up to 16 factors / 16 qubits), `LootTable`,
+  `roll_loot` (power-of-two tables of 2–16 items) and `luck_with_world`.
+- **Stateful `Director` and versioned replay log**
+  ([#281](https://github.com/itopall/Q-Core/issues/281),
+  [#282](https://github.com/itopall/Q-Core/pull/282)): `Director` tracking keyed
+  dispositions, pending events, counters and a line-based text log (`qcore-director-log
+  1`, crate version and run seed), with `Director::replay` and `Director::from_log`
+  reporting any mismatch with its 1-based line number and allowing independent streams
+  to be regrouped.
+- **Godot binding `QCoreDirector`**
+  ([#283](https://github.com/itopall/Q-Core/issues/283),
+  [#284](https://github.com/itopall/Q-Core/pull/284)): `QCoreDirector` (`RefCounted`)
+  in `bindings/godot` over a Godot-free `DirectorCore`, verified bit-for-bit against
+  Rust and exercised in `examples/godot-puzzle/tests/headless_check.gd`.
+- **Guide page and close-out** ([#285](https://github.com/itopall/Q-Core/issues/285)):
+  `docs/guide/director.md`, runnable Rust example
+  `crates/qcore-director/examples/director.rs` (checked by `tests/examples.rs` and
+  `tools/sync_guide.py`), indicative release timings in `docs/director.md`, and
+  milestone close-out.
+
+### Known limitations
+
+- The enemy event angle table in `intent.rs` and `LOOT_ANGLE` in `loot.rs` are untuned
+  starting values (tuning against real play is deferred to M20); replay logs are plain
+  text only; the Godot binding still has no CI job and only Linux has been built and
+  loaded (see `docs/DESIGN.md`, known follow-ups).
+
 Milestone M18, the first game consumer, designed in
 [docs/godot-puzzle.md](docs/godot-puzzle.md)
 ([#261](https://github.com/itopall/Q-Core/issues/261),
