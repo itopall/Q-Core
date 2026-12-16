@@ -1,7 +1,7 @@
 # Second-order gradients and higher-accuracy time evolution (M23): design record
 
-**Status:** proposed (#318) for the scope approved in #312. Awaiting the owner's
-answer to each open point (end of this record).
+**Status:** approved by the owner (#318, PR #321) with the proposed answer to each
+open point (recorded at the end), for the scope approved in #312. Not implemented yet.
 
 **Goal.** Q-Core gains the Hessian of an expectation value (exact on the state
 vector, from shots on the estimator), the Fubini–Study metric tensor with a
@@ -105,7 +105,7 @@ A probe (outside the repository, not committed) on the 2-qubit
   - It is a building block. An optimizer that steps along it belongs to the optimizer
     track (M22 keeps natural gradients out; a later issue may add it).
 - **Scope.** The exact path only. Shot-based metric estimators (Hadamard tests, a
-  block-diagonal approximation) stay out (open point 4).
+  block-diagonal approximation) stay out (owner decision 4).
 
 ## D4. Determinism (D1–D3)
 
@@ -125,7 +125,7 @@ A probe (outside the repository, not committed) on the 2-qubit
   - `k` is capped at 12. That gives `5^{k/2−1}` second-order blocks per step, 3125 at
     order 12.
   - An odd `k`, `k < 4` or `k > 12` is an `AlgoError::InvalidTrotterOrder`.
-  - `First` and `Second` are unchanged (open point 3).
+  - `First` and `Second` are unchanged (owner decision 3).
 - Each rotation angle is still `time` scaled by a constant (`2·c_k·w/steps`, where `w`
   is the product of the recursion weights). A parametric time therefore works, and
   gradients with respect to `t` work as in M13 D4.
@@ -151,7 +151,7 @@ A probe (outside the repository, not committed) on the 2-qubit
   5. `reset` of the ancilla, except after the last iteration.
 - **Clbit layout.** Clbit `j` holds `b_{j+1}`, so the count keys are those of
   `phase_estimation` for the same `U`. `phase_from_bits` decodes both, and an IPE and a
-  QPE of the same unitary give the same distribution key for key (open point 2).
+  QPE of the same unitary give the same distribution key for key (owner decision 2).
 - **Corrections.** There are `m(m−1)/2` conditioned `Phase` ops, one per earlier bit.
   Each is an M11 single-clbit condition with no new IR, so `to_qasm3`, every backend
   with feed-forward, the outcome tree and `outcome_average` take it as it is.
@@ -250,7 +250,7 @@ A probe (outside the repository, not committed) on the 2-qubit
   measurements and control flow. Parameter-shift already runs on any estimator
   backend, an exact adjoint on MPS needs its own design, and differentiating through
   mid-circuit measurement needs a new estimator model.
-- Shot-based metric tensors (open point 4) and a mixed-state (noisy) QFI.
+- Shot-based metric tensors (owner decision 4) and a mixed-state (noisy) QFI.
 - Noise-specific gradient methods.
 - A global phase in the IR (M13 decision 3).
 - Chemistry Hamiltonians, which need a new dependency.
@@ -271,12 +271,13 @@ PRs are ordered by what each one's tests read (`AGENTS.md`):
 5. Python, the guide section and the example.
 6. The close-out: the M23 row, `CHANGELOG.md`, then a release with the owner.
 
-## Open points for the owner
+## Owner decisions (2026-12-16)
 
-Each has a proposed answer, which is the record's default.
+The owner accepted the proposed answer to each point; the alternatives are kept for
+the record.
 
 1. **Return types.**
-   - Proposed: `qcore_rt::hessian(circuit, observable, values) -> Result<Hessian, SimError>`
+   - Decided: `qcore_rt::hessian(circuit, observable, values) -> Result<Hessian, SimError>`
      with `Hessian { value, gradient, hessian: Vec<f64> }` (row-major `P × P`);
      `qcore_rt::parameter_shift_hessian(...) -> Result<ShiftHessian, EstimateError>`;
      `qcore_rt::metric_tensor(circuit, values) -> Result<Vec<f64>, SimError>`;
@@ -285,17 +286,17 @@ Each has a proposed answer, which is the record's default.
    - Alternative: a small `SymmetricMatrix` type, clearer but a new public type for one
      use.
 2. **IPE clbit layout.**
-   - Proposed: Qiskit's QPE layout (clbit `j` holds `b_{j+1}`), so the keys equal
+   - Decided: Qiskit's QPE layout (clbit `j` holds `b_{j+1}`), so the keys equal
      `phase_estimation`'s and `phase_from_bits` decodes both.
    - Alternative: clbit `j` is bit `j` of `k`, which reads as `k` directly but differs
      from QPE's keys.
 3. **The Suzuki variant.**
-   - Proposed: `TrotterOrder::Suzuki(k)` for even `4 ≤ k ≤ 12`, with `First` and
+   - Decided: `TrotterOrder::Suzuki(k)` for even `4 ≤ k ≤ 12`, with `First` and
      `Second` kept. Adding a variant breaks exhaustive `match`es downstream; the crate
      is pre-1.0 and the change goes in `CHANGELOG.md`.
    - Alternative: replace the enum with an `order: usize`, a larger break.
 4. **Shot-based metric.**
-   - Proposed: out. The exact metric covers the natural-gradient direction at the sizes
+   - Decided: out. The exact metric covers the natural-gradient direction at the sizes
      the state vector reaches.
    - Alternative: the block-diagonal metric from shots (Stokes et al. 2020), at the
      cost of a fourth implementation PR and a new fixture section.
