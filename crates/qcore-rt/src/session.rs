@@ -331,6 +331,28 @@ impl Session {
             .ok_or(SimError::ClassicalStateMismatch)
     }
 
+    /// The value of the shared `Float` variable `var` ([`SimError::ClassicalStateMismatch`]
+    /// when the session declares no such variable or it is not a `Float`).
+    pub fn value_f64(&self, var: Var) -> Result<f64, SimError> {
+        let s = self
+            .shared
+            .as_ref()
+            .ok_or(SimError::ClassicalStateMismatch)?;
+        match s.decls.get(var.0 as usize) {
+            Some(d) if d.ty == qcore_ir::ClassicalType::Float => {
+                Ok(f64::from_bits(s.values[var.0 as usize]))
+            }
+            _ => Err(SimError::ClassicalStateMismatch),
+        }
+    }
+
+    /// Sets the shared `Float` variable `var` to `value` (any `f64`, NaN and the
+    /// infinities included, as a run can produce them); errors as [`Session::value_f64`].
+    pub fn set_value_f64(&mut self, var: Var, value: f64) -> Result<(), SimError> {
+        self.value_f64(var)?;
+        self.set_value(var, value.to_bits())
+    }
+
     /// Sets the shared variable `var` to `value`, which must fit its type
     /// ([`SimError::ValueOutOfRange`]; [`SimError::ClassicalStateMismatch`] when the
     /// session declares no such variable).

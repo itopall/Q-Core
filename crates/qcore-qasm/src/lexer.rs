@@ -22,6 +22,9 @@ pub(crate) struct Token {
     /// The exact value of an integer literal (decimal, `0x` or `0b`) that fits a `u64`;
     /// `Tok::Num` carries the same number as an `f64`.
     pub int: Option<u64>,
+    /// True for a number written without a `.` or an exponent (an integer literal,
+    /// whether or not it fits `int`).
+    pub integer: bool,
 }
 
 const SYMBOLS: &[&str] = &[
@@ -85,6 +88,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 line: tl,
                 col: tc,
                 int: None,
+                integer: false,
             });
         } else if c == '0'
             && matches!(chars.get(i + 1), Some('x' | 'X' | 'b' | 'B'))
@@ -117,6 +121,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 line: tl,
                 col: tc,
                 int,
+                integer: true,
             });
         } else if c.is_ascii_digit()
             || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit))
@@ -142,7 +147,8 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
             let value: f64 = text
                 .parse()
                 .map_err(|_| ParseError::new(tl, tc, format!("invalid number `{text}`")))?;
-            let int = if text.chars().all(|d| d.is_ascii_digit()) {
+            let integer = text.chars().all(|d| d.is_ascii_digit());
+            let int = if integer {
                 text.parse::<u64>().ok()
             } else {
                 None
@@ -153,6 +159,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 line: tl,
                 col: tc,
                 int,
+                integer,
             });
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
@@ -167,6 +174,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 line: tl,
                 col: tc,
                 int: None,
+                integer: false,
             });
         } else if c == '$' {
             let start = i + 1;
@@ -185,6 +193,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 line: tl,
                 col: tc,
                 int: None,
+                integer: false,
             });
         } else {
             let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
@@ -198,6 +207,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
                 line: tl,
                 col: tc,
                 int: None,
+                integer: false,
             });
         }
     }
@@ -206,6 +216,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, ParseError> {
         line,
         col,
         int: None,
+        integer: false,
     });
     Ok(out)
 }

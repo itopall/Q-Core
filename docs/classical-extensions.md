@@ -36,6 +36,7 @@ A probe (outside the repository, not committed):
 | `Index` | `expr.index(target, index)` takes a `Uint` target (register or variable) and a `Uint` index, constant or expression, and is a `Bool`; a `Bool` target or a `Bool` index is refused. A constant index out of range is not checked (`c[0] = u[7];` with `uint[4] u` exports). Written `u[2]`, `u[k]`, `c[k]`. |
 | `Index` as a target | `store(expr.index(u, 1), true)` exports `u[1] = true;`. |
 | Loop variable | `for_loop(range(3)) as i` gives a `Parameter`; gate angles may be affine in it. `ry(0.3*i + 0.1)` exports `for int _loop_i_0 in [0:2] { ry(0.1 + 0.3*_loop_i_0) q[0]; }`; nested loops name `_loop_i_0`, `_loop_i_1` and one angle may use both (`rz(0.5*_loop_i_0 + 0.25*_loop_i_1 - 1)`); any gate slot takes it (`U(_loop_i_0, 0.1, _loop_i_1)`). With an `input` parameter, `rz(_loop_i_2*th)` (a product) and `rx(th + 2*_loop_i_2)` (a sum). The loop variable still cannot enter an expression (M15 open point 3). |
+| Loop ranges | Found while building the fixture: `qasm3.dumps` writes the inclusive end of `range(a, b, s)` as `b - 1` for any step, which is right for `s > 0` and wrong for `s < 0`: `range(4, 0, -2)` (4, 2) becomes `[4:-2:-1]` (4, 2, 0). Q-Core reads the text as OpenQASM 3 defines it, so such a text does not mean the Qiskit circuit; the fixture keeps every range's step positive and builds its negative-step loop in Rust only. |
 | Aer: runs | Loop-variable angles, correctly: `ry(0.1 + 0.3*i)` over `[0:2]` gave P(1) = 0.319 on 4000 shots against sin²(0.6) = 0.3188. |
 | Aer: does not run | Any `Float` variable (`'Float' object has no attribute 'width'`), `Index` (`unsupported expression`). |
 
@@ -272,6 +273,46 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 
 PR 4 changes `Angle`, which `qcore-rt`'s gradient code matches on; M23 (gradients and
 algorithms) edits the same crate, so the later of the two rebases onto the other.
+
+### Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #319 / #322 | This record, with the owner's decisions. |
+| 2 | #327 / #330 | `tools/gen_aer_fixtures.py` cases for D5 (15 circuits, noiseless and noisy, with `qasm3.dumps` texts and the evaluator's classical traces). |
+| 3 | #332 / #334 | `ClassicalType::Float`, `UnaryOp::Negate`, `Expr::Index`, `Target::Index` and D2's rules on every backend and in `Session`. |
+| 4 | #336 / #339 | `Angle::Loop`, `IrError::LoopVarOutOfScope`, the cursor binding and the stabilizer refusal. |
+| 5 | #341 / #342 | `parse` and `to_qasm3` for D4's forms; Qiskit's text of every fixture case parses and round-trips. |
+| 6 | #343 / #344 | Python (`"float"` variables, `-x`, `/`, `u[k]`, `expr.negate`, `expr.index`, `store(v[k], …)`, `qcore.LoopVar`), the stub and a guide section with `loop_angles.py`. |
+| 7 | #345 | This close-out. |
+
+PR 5 carries PR 3's commit cherry-picked onto PR 4, and PR 6 sits on PR 5, so each
+diff shrinks to its own commit as the earlier ones land.
+
+Where the delivery departs from or adds to D1–D6:
+
+- **Python `/`.** `Expr` also takes `/`, IEEE division on floats and the same integer
+  division as `//` on `uint`s, so `x / 2.0` reads as Python does. A `str` or a negative
+  `int` as a `uint` initial value keeps M15's `TypeError` / `OverflowError`. An `Expr`
+  has `__getitem__` for `u[k]` and refuses iteration with `TypeError`.
+- **Reserved names.** `float` and `_loop_i_<k>` join the names a variable may not take,
+  since `to_qasm3` writes them. A variable named after a gate (`x`, `s`) is refused at
+  export, as before.
+- **One whole register among several.** The fixture's `index_reads` case reads the
+  first of its three bit registers whole (`u = c;`); Q-Core flattens the registers into
+  one, so `to_qasm3` cannot name that part and refuses it, M15's export rule
+  (`docs/classical-variables.md`: the whole register `c` or single clbits).
+  The QASM test asserts that refusal.
+- **A loop and its unrolled copy.** A `for` with loop angles runs the same kernels as its
+  unrolled body, bitwise (D3), but the sampler takes another path for a circuit with a
+  loop than for a loop-free one, so a loop-free copy draws differently for the same seed. The
+  equivalence tests therefore wrap the unrolled copy in a one-iteration `for` (Rust) or
+  compare exact outcome probabilities (Python). Counts per seed of circuits without the
+  new forms are unchanged (D6).
+- **Mutation checks.** Each PR body lists the mutations it ran, every one of which
+  failed a test; beyond the list above they include the exponent written without two
+  digits, the constant not joined to the first loop term, a negative float literal not
+  folded, `LoopVar * k` not scaling the offset and the binding dropping the offset.
 
 ## Owner decisions (2026-12-16)
 

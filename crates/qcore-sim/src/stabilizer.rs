@@ -1131,15 +1131,7 @@ impl<'s> Cursor<'s> {
                 Step::Store(id) => {
                     let (target, expr) = &self.program.stores[id];
                     let v = expr.eval(&self.env(register))?;
-                    match target {
-                        Target::Var(var) => self.values[var.0 as usize] = v,
-                        Target::Clbit(c) => register[*c] = v != 0,
-                        Target::Register(clbits) => {
-                            for (i, &c) in clbits.iter().enumerate() {
-                                register[c] = v >> i & 1 == 1;
-                            }
-                        }
-                    }
+                    target.write(v, register, &self.program.decls, &mut self.values)?;
                     continue;
                 }
                 Step::Switch(id) => {
