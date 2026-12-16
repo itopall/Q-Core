@@ -57,7 +57,8 @@ nothing more.
   starts from a seed the player can type or leave random.
 - **Enemy types** (three, open point O3), each a base disposition over
   `[Patrol, Chase, Flee, Ambush]` and fixed stats:
-  - **Rat** — 2 HP, 1 damage; skittish: `[0.50, 0.20, 0.25, 0.05]`.
+  - **Rat** — 2 HP, 1 damage; a nuisance that flees when hurt: `[0.60, 0.20, 0.15, 0.05]`
+    (tuned from `[0.50, 0.20, 0.25, 0.05]` after the play-test, D8).
   - **Guard** — 4 HP, 2 damage; spawns in packs of two or three: `[0.55, 0.25, 0.05, 0.15]`.
   - **Brute** — 8 HP, 3 damage, alone; rarely flees: `[0.40, 0.35, 0.05, 0.20]`.
 - **Items** (four): a potion (+4 HP), gold (score only), a shield (blocks the next hit)
@@ -144,19 +145,22 @@ first tuning target, D8):
 
 | Game event | Event | Magnitude | Pushed to |
 |---|---|---|---|
-| Player comes within sight (5 tiles, 3 when `dark`) | `PlayerNear` | `0.6` | that enemy |
-| Player leaves sight | `PlayerGone` | `0.6` | that enemy |
+| Player comes within sight (5 tiles, 3 when `dark`) | `PlayerNear` | `0.9` | that enemy |
+| Player stays out of sight for three turns | `PlayerGone` | `0.9` | that enemy |
 | Player attacks or opens a chest within 6 tiles | `NoiseHeard` | `0.3` | each enemy in range |
 | Enemy takes damage | `Damaged` | `damage / max_hp` | that enemy |
 | An ally in the same pack or room dies | `AllyDown` | `0.5` | each such enemy |
 
 `PlayerNear` and `PlayerGone` use the same magnitude on purpose: an enemy that glimpses the
-player who then steps away returns exactly to its base mood, the cancellation property of
-`docs/director.md` D3, now visible in play.
+player who then stays away returns exactly to its base mood, the cancellation property of
+`docs/director.md` D3, now visible in play. `PlayerGone` waits three turns out of sight
+(the play-test showed that an enemy which forgot the player at once made sneaking safe,
+D8); the magnitudes were `0.6` before tuning.
 
 **Packs.** Guards of a pack decide together with `decide_pack` on their shared key, at the
 turn of the pack's first member, when any member qualifies under the rule above. The pack
-strength comes from the world: `0.8` when `alarm` is set, `0.3` otherwise. Events still
+strength comes from the world: `0.6` when `alarm` is set, `0.5` otherwise (tuned from `0.8`
+and `0.3`, D8). Events still
 go to each member's own key.
 
 **Floor conditions** (`generate_world` on `world:f<f>`, open point O5):
@@ -164,7 +168,7 @@ go to each member's own key.
 | Factor | Prior | Effect on the floor |
 |---|---:|---|
 | `dark` | 0.30 | sight radius 3 instead of 5, for the player and enemies |
-| `alarm` | 0.25 | guards spawn as packs of three; pack strength 0.8 |
+| `alarm` | 0.25 | guards spawn as packs of three; pack strength 0.6 |
 | `crowded` | 0.35 | two extra enemies |
 | `rich` | 0.30 | one extra chest; loot luck +0.3 |
 | `traps` | 0.30 | three spike tiles (1 damage when stepped on) |
@@ -248,6 +252,98 @@ favours the shield and the whetstone, the items that matter.
   with roughly equal odds; a guard that sees the player chases with `P(Chase)` above 0.5;
   a Brute at half HP still chases more often than it flees; on floor 3 of a rich floor a
   chest gives a rare item about one time in two.
+
+### Play-test and tuning record (#297)
+
+**Play-test.** The owner played and saved two runs. Each run file replays under the rules it
+was recorded with.
+
+- Seed 12: 116 turns, reached floor 3.
+- Seed 8: won in 590 turns.
+  - Took 1 damage in the whole run, and one more hit was blocked by a shield.
+  - Killed no enemy: the whole run was sneaking.
+  - Opened six chests: five shields and one potion.
+
+The notes, as the saved runs and the owner's play showed them:
+
+1. **Careful play almost never gets hurt.** An enemy forgot the player on the turn the sight
+   line broke. `PlayerGone` cancelled `PlayerNear` at once and marked the enemy to decide
+   again on its next turn. It then decided from its base mood: a guard has `P(Patrol)`
+   0.55. Walking around a room's edge was therefore safe.
+2. **Packs looked like separate enemies.** All members of a pack chose the same intent in
+   31 of 63 pack decisions (seed 12) and in 150 of 262 (seed 8).
+3. **Many Flee decisions came with no threat in sight.** An unseen rat flees with its base
+   weight of 0.25.
+4. **Five shields from six chests was chance, not a bug.** 300 seeds × 3 chests per luck
+   value give these counts for potion / gold / shield / whetstone:
+
+   | Luck | Measured (900 rolls) | Expected (`loot_distribution`) |
+   |---|---|---|
+   | 0.0 | 406 / 223 / 149 / 122 | 0.45 / 0.25 / 0.18 / 0.12 |
+   | 0.3 | 294 / 246 / 184 / 176 | 0.343 / 0.272 / 0.199 / 0.186 |
+
+**Changes**, all in the game's own data. Every distribution is `intent_distribution`
+over `[Patrol, Chase, Flee, Ambush]`, before → after:
+
+| Change | Measured effect | Play-test note |
+|---|---|---|
+| `PLAYER_NEAR_MAGNITUDE` 0.6 → 0.9 (both `PlayerNear` and `PlayerGone`) | See below. | 1 |
+| `PlayerGone` is pushed after three turns out of sight (`LOSE_SIGHT_TURNS`), no longer on the first | An enemy that loses the player keeps chasing along the shortest path for three turns. The headless check pins the three turns. | 1 |
+| `PACK_STRENGTH` 0.3 → 0.5; `ALARM_PACK_STRENGTH` 0.8 → 0.6 | See the agreement table below. | 2 |
+| Rat disposition `[0.50, 0.20, 0.25, 0.05]` → `[0.60, 0.20, 0.15, 0.05]` | An unseen rat flees with P 0.15 instead of 0.25. A rat that sees the player: `.28 .55 .09 .08` (old weights at 0.9) → `.33 .58 .03 .06`. | 3 |
+
+Effect of the new magnitude:
+
+| Case | `[Patrol, Chase, Flee, Ambush]` |
+|---|---|
+| Guard sees the player | `.35 .52 .00 .13` → `.24 .66 .00 .10` |
+| Brute sees the player | `.21 .62 .00 .17` → `.12 .74 .00 .14` |
+| Brute that sees the player, at half HP | Chase .38 → .50 against Flee .05 → .01 |
+
+**Pack agreement.** The pack circuit's coupling is a controlled `Ry(strength × π)`. It
+rotates a follower's intent bit when the leader's bit is 1; it does not copy it. At strength
+1 it flips a follower whose bit is already 1 back to 0, so agreement peaks near 0.5–0.6 and
+falls above that. The old alarm value of 0.8 was worse than the value without an alarm.
+
+Two guards that both see the player, 400 seeds each:
+
+| Strength | All agree | Agree when the leader is not on Patrol |
+|---|---|---|
+| 0.3 | 0.65 | 0.77 |
+| 0.5 | 0.69 | 0.84 |
+| 0.6 | 0.68 | 0.82 |
+| 0.8 | 0.54 | 0.60 |
+| 1.0 | 0.39 | 0.37 |
+
+**Targets from D8, after tuning:**
+
+| Target | Result |
+|---|---|
+| A guard that sees the player chases with P(Chase) above 0.5 | Met: 0.66. |
+| A Brute at half HP chases more often than it flees | Met: 0.50 against 0.01. |
+| On floor 3 of a rich floor, a chest gives a rare item (shield or whetstone) about one time in two | Met: 0.44 at luck 0.5. |
+| A Rat that sees the player chases or flees with roughly equal odds | Dropped. The play-test asked for enemies that press harder. Rats now chase, and `Damaged` still turns a hit rat toward Flee: `.33 .26 .29 .13` after one hit at the old magnitude. |
+
+**Kept unchanged:** the crate's event angle table and `LOOT_ANGLE`, because every change
+above was reachable through magnitudes and dispositions. Agreement in a pack stays below
+about 0.85 with the current coupling. A coupling that copies the leader's intent would need
+a crate change and its own issue; nothing in play has asked for one yet.
+
+**Bots** (a check that the tuning did not break the game; bots are no model of a careful
+human). 100 seeds, two bots on the shortest path to the stairs:
+
+| Bot | Wins, before → after |
+|---|---|
+| Walks straight to the stairs | 11 → 7 |
+| Also waits while a non-fleeing enemy is within 3 steps | 1 → 1 |
+
+Both bots die mostly on floor 1. In the game's own decisions:
+
+- **Pack agreement:** 0.53 → 0.61.
+- **Flee share of lone decisions:** 1848 of 10201 (18%) → 1040 of 9110 (11%).
+
+**Run files saved before this change** no longer verify: the same inputs now meet different
+enemies, and the replay rejects the first input that no longer applies.
 
 ## D9. Implementation slices
 

@@ -14,13 +14,13 @@ const MAP_42_F1_MD5: String = "7b3102ec15b668aea15057fe3a2858a1"
 
 # md5 of the bot run's event log and director log for seed 42 (see _bot_run).
 # Pinned so a change to enemy order, spawns, events or decisions fails.
-const BOT_42_EVENTS_MD5: String = "a6c7c911d7e983bb94bf1e03214c77a9"
-const BOT_42_DIRECTOR_MD5: String = "655b38d33e6f92394085cfe7a08e4b73"
+const BOT_42_EVENTS_MD5: String = "e922542f63991f4bd28603fbc6d9c63e"
+const BOT_42_DIRECTOR_MD5: String = "c25061781d2c99fabb89f83fecd86da2"
 const BOT_MAX_TURNS: int = 400
 
 # A seed on which the stairs bot (_stairs_bot_run) wins, and the md5 of its event log.
 const WIN_SEED: int = 12
-const WIN_EVENTS_MD5: String = "9924e72a8a6425341d7f54345d906677"
+const WIN_EVENTS_MD5: String = "05a6550d8fb3cdda411135ba8cc2c47e"
 
 const SCRIPTED_INPUTS: String = "m:N m:N m:E m:E a:S w m:W m:S m:S m:E m:E m:E w a:N m:N m:W"
 
@@ -81,6 +81,7 @@ func _check_state() -> void:
 	_check_maps(a, b)
 	_check_inputs()
 	_check_enemies()
+	_check_sight_memory()
 	_check_floors()
 	_check_win()
 	_check_run_file()
@@ -322,6 +323,49 @@ func _check_enemies() -> void:
 	)
 
 
+# An enemy that loses sight keeps hunting for LOSE_SIGHT_TURNS turns: PlayerGone
+# (and the "lost" event) comes on the third turn out of sight, not the first.
+func _check_sight_memory() -> void:
+	var r = RunState.create(42)
+	r.player_hp = 1000
+	var e = null
+	for cand in r.enemies:
+		if cand.pack_key == "":
+			e = cand
+			break
+	# Put the player one tile from the enemy, in plain sight.
+	var near_tile = null
+	for s in RunState.STEPS:
+		var q: Vector2i = e.pos + s
+		if r.map.is_walkable(q) and r.enemy_at(q) == null:
+			near_tile = q
+			break
+	r.player_pos = near_tile
+	r.wait()
+	var saw: bool = e.sees_player and r.event_log_text().contains("e%d:sees" % e.index)
+	# Then hide the player far away (beyond any sight radius) each turn.
+	var far_tile = null
+	for p in r.map.distances_from(near_tile):
+		var d: Vector2i = (p - e.pos).abs()
+		if maxi(d.x, d.y) > 12 and r.enemy_at(p) == null:
+			far_tile = p
+			break
+	var lost_after: int = -1
+	for i in range(1, 6):
+		r.player_pos = far_tile
+		r.wait()
+		if not e.sees_player:
+			lost_after = i
+			break
+	var lost_logged: bool = r.event_log_text().contains("e%d:lost" % e.index)
+	print("INFO: sight memory: enemy e%d saw=%s lost after %d turns out of sight" % [e.index, saw, lost_after])
+	_assert_cond(
+		saw and lost_after == RunState.LOSE_SIGHT_TURNS and lost_after == 3 and lost_logged,
+		"an enemy keeps the player in mind for three turns after losing sight",
+		"saw=%s lost_after=%d logged=%s" % [saw, lost_after, lost_logged]
+	)
+
+
 # Every floor's world factors change the floor as docs/dungeon.md D4 lists.
 func _check_floors() -> void:
 	var bad: PackedStringArray = PackedStringArray()
@@ -356,7 +400,7 @@ func _check_floors() -> void:
 			var want_luck: float = clampf(0.1 * (f - 1) + (0.3 if rich else 0.0), -1.0, 1.0)
 			var ok: bool = (
 				s.sight_radius() == (3 if dark else 5)
-				and is_equal_approx(s.pack_strength(), 0.8 if alarm else 0.3)
+				and is_equal_approx(s.pack_strength(), 0.6 if alarm else 0.5)
 				and packs_ok
 				and extras == (2 if w.get("crowded", false) else 0)
 				and s.chest_count() == (3 if rich else 2)
