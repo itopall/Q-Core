@@ -15,7 +15,7 @@ const MAP_42_F1_MD5: String = "7b3102ec15b668aea15057fe3a2858a1"
 # md5 of the bot run's event log and director log for seed 42 (see _bot_run).
 # Pinned so a change to enemy order, spawns, events or decisions fails.
 const BOT_42_EVENTS_MD5: String = "e922542f63991f4bd28603fbc6d9c63e"
-const BOT_42_DIRECTOR_MD5: String = "c25061781d2c99fabb89f83fecd86da2"
+const BOT_42_DIRECTOR_MD5: String = "463d55125fd8bb97598f1aaa74306fdb"
 const BOT_MAX_TURNS: int = 400
 
 # A seed on which the stairs bot (_stairs_bot_run) wins, and the md5 of its event log.
@@ -400,7 +400,7 @@ func _check_floors() -> void:
 			var want_luck: float = clampf(0.1 * (f - 1) + (0.3 if rich else 0.0), -1.0, 1.0)
 			var ok: bool = (
 				s.sight_radius() == (3 if dark else 5)
-				and is_equal_approx(s.pack_strength(), 0.6 if alarm else 0.5)
+				and is_equal_approx(s.pack_strength(), 0.5)
 				and packs_ok
 				and extras == (2 if w.get("crowded", false) else 0)
 				and s.chest_count() == (3 if rich else 2)

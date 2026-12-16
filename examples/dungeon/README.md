@@ -82,7 +82,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
   | Factor | Prior | Effect |
   |---|---:|---|
   | `dark` | 0.30 | sight radius 3 instead of 5 |
-  | `alarm` | 0.25 | guards come in packs of three, with pack strength 0.6 |
+  | `alarm` | 0.25 | guards come in packs of three |
   | `crowded` | 0.35 | two extra enemies |
   | `rich` | 0.30 | one extra chest (3 instead of 2), and loot luck +0.3 |
   | `traps` | 0.30 | three spike tiles |

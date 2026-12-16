@@ -39,7 +39,9 @@ const WORLD_LINKS: Array = [
 	{"from": 3, "to": 4, "strength": 0.3},
 ]
 const DARK_SIGHT_RADIUS: int = 3
-const ALARM_PACK_STRENGTH: float = 0.6
+# Alarm packs have three guards; for three, agreement in sight falls above 0.5 (0.51 at
+# 0.5, 0.41 at 0.6), so the alarm keeps the bigger pack, not a stronger coupling.
+const ALARM_PACK_STRENGTH: float = 0.5
 const CROWDED_EXTRA_ENEMIES: int = 2
 const BASE_CHESTS: int = 2
 const TRAP_COUNT: int = 3

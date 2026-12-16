@@ -159,8 +159,8 @@ D8); the magnitudes were `0.6` before tuning.
 
 **Packs.** Guards of a pack decide together with `decide_pack` on their shared key, at the
 turn of the pack's first member, when any member qualifies under the rule above. The pack
-strength comes from the world: `0.6` when `alarm` is set, `0.5` otherwise (tuned from `0.8`
-and `0.3`, D8). Events still
+strength is `0.5` with or without `alarm` (tuned from `0.8` with it and `0.3` without, D8);
+the alarm makes packs bigger, not more tightly coupled. Events still
 go to each member's own key.
 
 **Floor conditions** (`generate_world` on `world:f<f>`, open point O5):
@@ -168,7 +168,7 @@ go to each member's own key.
 | Factor | Prior | Effect on the floor |
 |---|---:|---|
 | `dark` | 0.30 | sight radius 3 instead of 5, for the player and enemies |
-| `alarm` | 0.25 | guards spawn as packs of three; pack strength 0.6 |
+| `alarm` | 0.25 | guards spawn as packs of three |
 | `crowded` | 0.35 | two extra enemies |
 | `rich` | 0.30 | one extra chest; loot luck +0.3 |
 | `traps` | 0.30 | three spike tiles (1 damage when stepped on) |
@@ -289,7 +289,7 @@ over `[Patrol, Chase, Flee, Ambush]`, before → after:
 |---|---|---|
 | `PLAYER_NEAR_MAGNITUDE` 0.6 → 0.9 (both `PlayerNear` and `PlayerGone`) | See below. | 1 |
 | `PlayerGone` is pushed after three turns out of sight (`LOSE_SIGHT_TURNS`), no longer on the first | An enemy that loses the player keeps chasing along the shortest path for three turns. The headless check pins the three turns. | 1 |
-| `PACK_STRENGTH` 0.3 → 0.5; `ALARM_PACK_STRENGTH` 0.8 → 0.6 | See the agreement table below. | 2 |
+| `PACK_STRENGTH` 0.3 → 0.5; `ALARM_PACK_STRENGTH` 0.8 → 0.6, then 0.5 after the second play-test | See the agreement tables below. | 2 |
 | Rat disposition `[0.50, 0.20, 0.25, 0.05]` → `[0.60, 0.20, 0.15, 0.05]` | An unseen rat flees with P 0.15 instead of 0.25. A rat that sees the player: `.28 .55 .09 .08` (old weights at 0.9) → `.33 .58 .03 .06`. | 3 |
 
 Effect of the new magnitude:
@@ -314,6 +314,15 @@ Two guards that both see the player, 400 seeds each:
 | 0.6 | 0.68 | 0.82 |
 | 0.8 | 0.54 | 0.60 |
 | 1.0 | 0.39 | 0.37 |
+
+Three guards (an alarm pack), 400 seeds each, all three agree:
+
+| Strength | Unseen | All three see the player |
+|---|---|---|
+| 0.3 | 0.33 | 0.54 |
+| 0.5 | 0.46 | 0.51 |
+| 0.6 | 0.48 | 0.41 |
+| 0.7 | 0.50 | 0.29 |
 
 **Targets from D8, after tuning:**
 
@@ -341,6 +350,30 @@ Both bots die mostly on floor 1. In the game's own decisions:
 
 - **Pack agreement:** 0.53 → 0.61.
 - **Flee share of lone decisions:** 1848 of 10201 (18%) → 1040 of 9110 (11%).
+
+**Second play-test, with the tuned rules.** Two more runs, both of which verify:
+
+- **Seed 12: won in 119 turns with 3 HP left.**
+  - Took 7 damage in total, from a rat, a guard and two hits on floor 2.
+  - Landed four hits.
+- **Seed 10: lost on floor 1 at turn 160.** The floor was `alarm` + `crowded`: twelve
+  enemies, three of them Brutes.
+  - One Brute landed three hits for 3, 4 (from an ambush) and 3 points of damage.
+  - The player hit nothing.
+  - In the alarm pack, all three guards agreed in only 22 of 66 decisions.
+
+**Change after the second play-test.** That pack figure and the three-guard table above
+show that 0.6 couples a pack of three worse than 0.5 does when the guards see the player.
+`ALARM_PACK_STRENGTH` therefore became 0.5. Across the 100-seed bot runs, overall pack
+agreement stayed at 0.60.
+
+These four runs meet D7's three-run play-test. Easy careful play (run 2) and hard floors
+(run 4) now both occur. One more round of magnitude changes on four runs would be fitting
+noise, so the remaining values stay as they are until more play.
+
+**Follow-up.** No magnitude makes a pack of three agree more than about half the time in
+sight, because the coupling rotates instead of copying. A copying coupling for
+`decide_pack` belongs in its own crate issue (D8).
 
 **Run files saved before this change** no longer verify: the same inputs now meet different
 enemies, and the replay rejects the first input that no longer applies.
