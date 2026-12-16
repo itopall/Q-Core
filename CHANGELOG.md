@@ -39,7 +39,8 @@ circuits are unchanged.
   `qcore.parameter_shift_hessian`, `qcore.metric_tensor` and `qcore.natural_gradient`
   (Hessians and metrics as `(P, P)` NumPy arrays), a section in the expectation and Rust
   guide pages, and `natural_gradient.py` / `natural_gradient.rs` comparing plain and
-  natural-gradient descent on the VQE ansatz.
+  natural-gradient descent on the VQE ansatz; `qcore.trotter(order=4..12)` (even
+  orders) and `qcore.iterative_phase_estimation` / `iterative_phase_estimation_from`.
 
 ### Changed
 

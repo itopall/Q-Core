@@ -2369,7 +2369,8 @@ fn minimize(
 }
 
 /// Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
-/// `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
+/// `order`: 1 for Lie–Trotter, 2 for second-order Suzuki, or an even order from 4 to 12
+/// for Suzuki's recursion (rotation for rotation as Qiskit's `SuzukiTrotter`).
 ///
 /// `terms` are dense `(label, coeff)` or sparse `(letters, qubits, coeff)`, as in
 /// `expectation`, taken in order; `time` is a float or a `Param`. Identity terms are
@@ -2394,11 +2395,7 @@ fn trotter(
     let order = match order {
         1 => qcore_algo::TrotterOrder::First,
         2 => qcore_algo::TrotterOrder::Second,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown Trotter order {other}; expected 1 or 2"
-            )))
-        }
+        k => qcore_algo::TrotterOrder::Suzuki(k),
     };
     qcore_algo::trotter(&obs, time, steps, order)
         .map(|inner| PyCircuit { inner })
@@ -2445,6 +2442,40 @@ fn phase_estimation_powers(
 ) -> PyResult<PyCircuit> {
     let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
     qcore_algo::phase_estimation_powers(num_evaluation, &powers)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Iterative phase-estimation circuit: the `num_bits` bits of the phase read one at a
+/// time through a single ancilla, with `powers[j] = U^{2^j}` as in
+/// `phase_estimation_powers`.
+///
+/// Qubit 0 is the ancilla and the target register follows, starting in `|0…0⟩`; the
+/// circuit has `num_bits` classical bits and measures and resets the ancilla itself, with
+/// classically conditioned phase corrections. Clbit `j` holds the same bit as in
+/// `phase_estimation`, so count keys and their probabilities match it key for key; decode
+/// an outcome with `phase_from_bits`.
+#[pyfunction]
+fn iterative_phase_estimation(
+    num_bits: usize,
+    powers: Vec<PyRef<'_, PyCircuit>>,
+) -> PyResult<PyCircuit> {
+    let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
+    qcore_algo::iterative_phase_estimation(num_bits, &powers)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// As `iterative_phase_estimation`, with `prep` (a circuit on the target register)
+/// applied to the target register first.
+#[pyfunction]
+fn iterative_phase_estimation_from(
+    num_bits: usize,
+    prep: &PyCircuit,
+    powers: Vec<PyRef<'_, PyCircuit>>,
+) -> PyResult<PyCircuit> {
+    let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
+    qcore_algo::iterative_phase_estimation_from(num_bits, &prep.inner, &powers)
         .map(|inner| PyCircuit { inner })
         .map_err(value_error)
 }
@@ -2978,6 +3009,8 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(controlled, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation_powers, m)?)?;
+    m.add_function(wrap_pyfunction!(iterative_phase_estimation, m)?)?;
+    m.add_function(wrap_pyfunction!(iterative_phase_estimation_from, m)?)?;
     m.add_function(wrap_pyfunction!(phase_from_bits, m)?)?;
     m.add_function(wrap_pyfunction!(simon, m)?)?;
     m.add_function(wrap_pyfunction!(simon_recover, m)?)?;

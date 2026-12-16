@@ -930,10 +930,11 @@ def trotter(
     num_qubits: int,
     time: _Angle,
     steps: int = 1,
-    order: Literal[1, 2] = 1,
+    order: Literal[1, 2, 4, 6, 8, 10, 12] = 1,
 ) -> Circuit:
     """Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
-    `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
+    `order`: 1 for Lie–Trotter, 2 for second-order Suzuki, or an even order from 4 to 12
+    for Suzuki's recursion (rotation for rotation as Qiskit's `SuzukiTrotter`).
 
     `terms` are dense `(label, coeff)` or sparse `(letters, qubits, coeff)`, as in
     `expectation`, taken in order; `time` is a float or a `Param`. Identity terms are
@@ -963,6 +964,23 @@ def phase_estimation_powers(num_evaluation: int, powers: list[Circuit]) -> Circu
     with `num_evaluation` classical bits (clbit `j` for evaluation qubit `j`) and no
     measurement included. Uses Qiskit's bit order (count keys equal Qiskit's); decode an
     outcome with `phase_from_bits`."""
+
+def iterative_phase_estimation(num_bits: int, powers: list[Circuit]) -> Circuit:
+    """Iterative phase-estimation circuit: the `num_bits` bits of the phase read one at a
+    time through a single ancilla, with `powers[j] = U^{2^j}` as in
+    `phase_estimation_powers`.
+
+    Qubit 0 is the ancilla and the target register follows, starting in `|0…0⟩`; the
+    circuit has `num_bits` classical bits and measures and resets the ancilla itself, with
+    classically conditioned phase corrections. Clbit `j` holds the same bit as in
+    `phase_estimation`, so count keys and their probabilities match it key for key; decode
+    an outcome with `phase_from_bits`."""
+
+def iterative_phase_estimation_from(
+    num_bits: int, prep: Circuit, powers: list[Circuit]
+) -> Circuit:
+    """As `iterative_phase_estimation`, with `prep` (a circuit on the target register)
+    applied to the target register first."""
 
 def phase_from_bits(bits: int, num_evaluation: int) -> float:
     """Decodes an evaluation register value `bits` into the phase `k / 2**num_evaluation`.
