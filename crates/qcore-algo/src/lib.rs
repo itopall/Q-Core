@@ -1,5 +1,5 @@
 //! Reference algorithms (Bell, GHZ, Deutsch-Jozsa, Bernstein-Vazirani, QFT, Grover, QAOA,
-//! Trotter evolution, controlled circuits, phase estimation).
+//! Trotter evolution, controlled circuits, phase estimation, iterative phase estimation).
 //!
 //! Circuits here carry no measurements, so callers can inspect the final state
 //! or append measurements themselves.
@@ -25,7 +25,8 @@ pub use error::AlgoError;
 pub use grover::{grover, grover_optimal_iterations, grover_success_probability};
 pub use oracle::{bernstein_vazirani, deutsch_jozsa, DjOracle};
 pub use phase::{
-    phase_estimation, phase_estimation_powers, phase_estimation_powers_from, phase_from_bits,
+    iterative_phase_estimation, iterative_phase_estimation_from, phase_estimation,
+    phase_estimation_powers, phase_estimation_powers_from, phase_from_bits,
 };
 pub use qaoa::{cut_value, maxcut_observable, qaoa_maxcut, Edge};
 pub use qft::{append_inverse_qft, append_qft, qft};
@@ -34,7 +35,7 @@ pub use shor::{
     order_from_bits,
 };
 pub use simon::{simon, simon_recover};
-pub use trotter::{append_trotter, trotter, TrotterOrder};
+pub use trotter::{append_trotter, trotter, TrotterOrder, MAX_SUZUKI_ORDER};
 
 use qcore_ir::{Circuit, IrError};
 
