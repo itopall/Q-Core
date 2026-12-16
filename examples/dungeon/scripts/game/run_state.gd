@@ -39,8 +39,8 @@ const WORLD_LINKS: Array = [
 	{"from": 3, "to": 4, "strength": 0.3},
 ]
 const DARK_SIGHT_RADIUS: int = 3
-# Alarm packs have three guards; for three, agreement in sight falls above 0.5 (0.51 at
-# 0.5, 0.41 at 0.6), so the alarm keeps the bigger pack, not a stronger coupling.
+# Alarm packs have three guards. The value was set under the old rotating coupling, where
+# agreement fell above 0.5; with the copying coupling (#307) it rises with strength.
 const ALARM_PACK_STRENGTH: float = 0.5
 const CROWDED_EXTRA_ENEMIES: int = 2
 const BASE_CHESTS: int = 2
@@ -64,9 +64,8 @@ const NOISE_MAGNITUDE: float = 0.3
 const ALLY_DOWN_MAGNITUDE: float = 0.5
 # An enemy decides again after this many turns on the same intent.
 const INTENT_TURNS: int = 3
-# Pack coupling strength without an alarm. The pack circuit's controlled Ry(strength * pi)
-# rotates rather than copies, so agreement peaks near 0.5-0.6 and falls above it
-# (play-test tuning, docs/dungeon.md D8).
+# Pack coupling strength without an alarm: the chance that a follower copies the leader's
+# intent (#307). Set by the play-test (docs/dungeon.md D8).
 const PACK_STRENGTH: float = 0.5
 # An enemy that loses sight of the player keeps its news for this many turns before
 # PlayerGone cancels PlayerNear: it keeps hunting instead of forgetting at once.

@@ -157,10 +157,12 @@ change. Three findings matter to any game that uses the director:
 - **An enemy that forgets the player the turn the sight line breaks makes sneaking
   safe.** Delaying `PlayerGone` by three turns kept the cancellation property and fixed
   it.
-- **Pack coupling peaks.** `decide_pack` rotates a follower's intent by a controlled
-  `Ry(strength × π)` rather than copying the leader's. Agreement therefore peaks near
-  strength 0.5 and falls above it: three guards that see the player agree 0.51 at 0.5
-  and 0.41 at 0.6.
+- **Packs need a coupling that copies.** The M19 coupling rotated a follower's intent
+  bits by a controlled `Ry(strength × π)`. With it, agreement peaked near strength 0.5
+  and then fell: three guards that see the player agreed 0.51 at 0.5 and 0.41 at 0.6.
+  Since #307 a follower copies the leader's intent with probability `strength`, so
+  agreement keeps rising with it. At the dungeon's 0.5, three guards in sight now agree
+  0.58.
 - **Most of the tuning fits in the magnitudes the game passes.** The crate's event angle
   table and `LOOT_ANGLE` were kept, and decisions per seed are unchanged for every other
   user of the crate.
@@ -192,7 +194,7 @@ in the project's README.
   game would send.
 - Built and played on Linux only.
 - No CI job runs the headless check yet.
-- In a pack of three that sees the player, all members agree only about half the time
-  with the current coupling.
+- The pack strength stays at 0.5 from the play-test with the old coupling. With the
+  copying coupling a higher strength is the next thing to try in play.
 
 Next: [Rust](rust.md).

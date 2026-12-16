@@ -336,8 +336,8 @@ pattern, so GDScript and Rust produce byte-identical logs for the same calls.
   (~2.7 ms, run once per level rather than per frame).
 - **Tuned by one game:** the M20 dungeon tuned the magnitudes it passes and kept
   the event rotation table in `intent.rs` and `LOOT_ANGLE` in `loot.rs`
-  ([`docs/dungeon.md`](../dungeon.md), D8). Pack agreement peaks near strength
-  0.5, because the coupling rotates rather than copies.
+  ([`docs/dungeon.md`](../dungeon.md), D8). Its play-test led to the copying
+  pack coupling (#307).
 - **Log format:** plain text only (no compact binary encoding yet).
 
 Next: [A dungeon run by the director](dungeon.md).
