@@ -39,7 +39,9 @@ const WORLD_LINKS: Array = [
 	{"from": 3, "to": 4, "strength": 0.3},
 ]
 const DARK_SIGHT_RADIUS: int = 3
-const ALARM_PACK_STRENGTH: float = 0.8
+# Alarm packs have three guards; for three, agreement in sight falls above 0.5 (0.51 at
+# 0.5, 0.41 at 0.6), so the alarm keeps the bigger pack, not a stronger coupling.
+const ALARM_PACK_STRENGTH: float = 0.5
 const CROWDED_EXTRA_ENEMIES: int = 2
 const BASE_CHESTS: int = 2
 const TRAP_COUNT: int = 3
@@ -57,13 +59,18 @@ const POTION_HEAL: int = 4
 # a single event at magnitude 1 is strong (M19 finding).
 const SIGHT_RADIUS: int = 5
 const NOISE_RADIUS: int = 6
-const PLAYER_NEAR_MAGNITUDE: float = 0.6
+const PLAYER_NEAR_MAGNITUDE: float = 0.9
 const NOISE_MAGNITUDE: float = 0.3
 const ALLY_DOWN_MAGNITUDE: float = 0.5
 # An enemy decides again after this many turns on the same intent.
 const INTENT_TURNS: int = 3
-# Pack coupling strength without an alarm.
-const PACK_STRENGTH: float = 0.3
+# Pack coupling strength without an alarm. The pack circuit's controlled Ry(strength * pi)
+# rotates rather than copies, so agreement peaks near 0.5-0.6 and falls above it
+# (play-test tuning, docs/dungeon.md D8).
+const PACK_STRENGTH: float = 0.5
+# An enemy that loses sight of the player keeps its news for this many turns before
+# PlayerGone cancels PlayerNear: it keeps hunting instead of forgetting at once.
+const LOSE_SIGHT_TURNS: int = 3
 const AMBUSH_BONUS: int = 1
 
 const DIRECTIONS: Dictionary = {
@@ -441,13 +448,17 @@ func _enemy_phase(events: Array[String]) -> void:
 	for e in enemies:
 		if not e.alive:
 			continue
-		var sees: bool = sees_player_from(e.pos)
-		if sees != e.sees_player:
-			e.sees_player = sees
-			if sees:
+		if sees_player_from(e.pos):
+			e.unseen_turns = 0
+			if not e.sees_player:
+				e.sees_player = true
 				_push(e, "PlayerNear", PLAYER_NEAR_MAGNITUDE)
 				events.append("e%d:sees" % e.index)
-			else:
+		elif e.sees_player:
+			e.unseen_turns += 1
+			if e.unseen_turns >= LOSE_SIGHT_TURNS:
+				e.sees_player = false
+				e.unseen_turns = 0
 				_push(e, "PlayerGone", PLAYER_NEAR_MAGNITUDE)
 				events.append("e%d:lost" % e.index)
 

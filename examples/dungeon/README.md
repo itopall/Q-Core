@@ -5,10 +5,11 @@ A small turn-based roguelike in which the quantum director
 player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 (M20).
 
-> **Status: slice 6 of 8.** The game plays from floor 1 to a win or a loss.
+> **Status: slice 7 of 8.** The game plays from floor 1 to a win or a loss.
 > Every enemy intent, each floor's conditions and every loot drop come from the
 > director. A run is saved as a text file that replays and rejects tampering.
-> Play-test and tuning come next (#297).
+> The magnitudes, dispositions and pack strengths below were tuned after the
+> first play-test (#297; record in `docs/dungeon.md` D8). The guide page comes next (#298).
 
 ## Prerequisites and build
 
@@ -58,7 +59,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 
 - **Every enemy's intent** is one of Patrol, Chase, Flee or Ambush. A lone
   enemy uses `decide` on its key `f<floor>:e<i>`. A guard pair uses
-  `decide_pack` on `f<floor>:pack<j>` with strength 0.3, and the first living
+  `decide_pack` on `f<floor>:pack<j>` with strength 0.5, and the first living
   member decides for both.
 - An enemy decides again when it has received an event since its last decision,
   or after three turns on the same intent.
@@ -66,8 +67,8 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 
   | Event in the game | Director event | Magnitude |
   |---|---|---|
-  | the player comes into sight (5 tiles, clear line) | `PlayerNear` | 0.6 |
-  | the player leaves sight | `PlayerGone` | 0.6 |
+  | the player comes into sight (5 tiles, clear line) | `PlayerNear` | 0.9 |
+  | the player stays out of sight for three turns | `PlayerGone` | 0.9 |
   | the player attacks within 6 tiles | `NoiseHeard` | 0.3 |
   | the enemy is hit | `Damaged` | damage / max HP |
   | a pack mate or room mate dies | `AllyDown` | 0.5 |
@@ -81,7 +82,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
   | Factor | Prior | Effect |
   |---|---:|---|
   | `dark` | 0.30 | sight radius 3 instead of 5 |
-  | `alarm` | 0.25 | guards come in packs of three, with pack strength 0.8 |
+  | `alarm` | 0.25 | guards come in packs of three |
   | `crowded` | 0.35 | two extra enemies |
   | `rich` | 0.30 | one extra chest (3 instead of 2), and loot luck +0.3 |
   | `traps` | 0.30 | three spike tiles |
@@ -121,6 +122,9 @@ director
 - A file written by a different Godot version gets a warning, because the map
   comes from Godot's generator. `QCoreDirector.replay` itself rejects a log
   from a different Q-Core version.
+- A run file replays only under the game rules it was recorded with. After a
+  tuning change (such as #297), an older file fails F9 at the first input that
+  no longer applies.
 
 ## How a run stays reproducible
 
@@ -161,6 +165,8 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
   twice gives the same logs, `QCoreDirector.replay` accepts its log, replaying
   its inputs rebuilds both logs, and no input is accepted once the run is lost.
   Seed 7 gives a different director log.
+- An enemy that sees the player and then loses sight keeps it in mind for
+  exactly three turns: `PlayerGone` and the `lost` event come on the third turn.
 - On seeds 1–30, floors 1–3, every world factor changes the floor as listed
   above (sight, pack size and strength, extra enemies, chests, traps, luck), and
   every factor is both on and off somewhere.
