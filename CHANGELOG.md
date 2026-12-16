@@ -23,6 +23,12 @@ circuits are unchanged.
   standard errors), `qcore_rt::metric_tensor` (Fubini–Study metric,
   `StateVector::metric_tensor`) and `qcore_rt::natural_gradient` (Cholesky solve of
   `(g + εI) x = ∇⟨O⟩`); results are bitwise independent of the thread count.
+- **Python API, guide section and natural-gradient example**
+  ([#337](https://github.com/itopall/Q-Core/issues/337)): `qcore.hessian`,
+  `qcore.parameter_shift_hessian`, `qcore.metric_tensor` and `qcore.natural_gradient`
+  (Hessians and metrics as `(P, P)` NumPy arrays), a section in the expectation and Rust
+  guide pages, and `natural_gradient.py` / `natural_gradient.rs` comparing plain and
+  natural-gradient descent on the VQE ansatz.
 
 ### Changed
 
