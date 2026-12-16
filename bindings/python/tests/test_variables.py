@@ -42,7 +42,7 @@ class DeclarationTests(unittest.TestCase):
 
     def test_bad_declarations_are_value_errors(self):
         c = qcore.Circuit(1, 1)
-        for ty in ("uint[0]", "uint[65]", "uint", "int", "float", "uint[x]", "Bool", "uint[4"):
+        for ty in ("uint[0]", "uint[65]", "uint", "int", "float[32]", "uint[x]", "Bool", "uint[4"):
             with self.subTest(ty=ty), self.assertRaises(ValueError):
                 c.var("v", ty)
         c.var("n", "uint[2]")
@@ -167,10 +167,10 @@ class ExpressionTests(unittest.TestCase):
             a in [b]
         with self.assertRaises(TypeError):
             hash(a)
-        with self.assertRaises(TypeError):
-            1.5 + a
-        with self.assertRaises(TypeError):
-            a + 1.5
+        # A Python float is a float literal (M21); a uint and a float do not mix, which the
+        # circuit refuses when the expression reaches it.
+        self.assertEqual(repr(1.5 + a), "Expr((1.5 + var0))")
+        self.assertEqual(repr(a + 1.5), "Expr((var0 + 1.5))")
         with self.assertRaises(TypeError):
             a + "x"
 
@@ -200,6 +200,8 @@ class ExpressionTests(unittest.TestCase):
             c.store(a, 99)  # literal wider than the target
         with self.assertRaises(ValueError):
             c.store(a, f + f)
+        with self.assertRaises(ValueError):
+            c.store(a, a + 1.5)  # a uint and a float do not mix without a cast
         c.store(a, a + 15)  # a literal that fits widens to the variable's type
         c.store(f, a < 2)
 

@@ -7,14 +7,34 @@ use qcore_ir::{
 };
 use std::fmt::Write;
 
-/// An angle as an expression: a number, or a multiple of the `input` parameter `p<index>`.
-fn number(angle: Angle) -> String {
+/// The name `to_qasm3` gives the variable of a `for` loop that `fors` loops enclose (0
+/// the outermost) when gate angles in its body read it.
+fn loop_name(fors: usize) -> String {
+    format!("_loop_i_{fors}")
+}
+
+/// An angle as an expression: a number, a multiple of the `input` parameter `p<index>`,
+/// or `offset + coeff*_loop_i_<d>` for a loop angle under `fors` enclosing loops.
+fn number(angle: Angle, fors: usize) -> String {
     // `{:?}` is the shortest representation that parses back to the same f64.
     match angle {
         Angle::Value(v) => format!("{v:?}"),
         Angle::Param { index, coeff: 1.0 } => format!("p{index}"),
         Angle::Param { index, coeff } => format!("{coeff:?}*p{index}"),
-        Angle::Loop { .. } => unreachable!("to_qasm3 refuses loop angles before it writes"),
+        Angle::Loop { up, coeff, offset } => {
+            // `push` checked that `up` loops enclose the gate.
+            let name = loop_name(fors - 1 - usize::from(up));
+            let term = if coeff == 1.0 {
+                name
+            } else {
+                format!("{coeff:?}*{name}")
+            };
+            if offset == 0.0 {
+                term
+            } else {
+                format!("{offset:?} + {term}")
+            }
+        }
     }
 }
 
@@ -28,8 +48,8 @@ fn duration(d: Duration) -> String {
     }
 }
 
-fn gate_text(gate: Gate) -> String {
-    let with = |name: &str, a: Angle| format!("{name}({})", number(a));
+fn gate_text(gate: Gate, fors: usize) -> String {
+    let with = |name: &str, a: Angle| format!("{name}({})", number(a, fors));
     match gate {
         Gate::I => "id".into(),
         Gate::X => "x".into(),
@@ -84,20 +104,11 @@ fn gate_text(gate: Gate) -> String {
 /// identifier or is one the program already uses (`c`, `q`, `p<k>`, a gate or keyword).
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     let mut switch_count = 0usize;
-    let mut loop_angle = false;
     circuit.visit_ops(&mut |op| {
         if matches!(op, Op::Switch { .. }) {
             switch_count += 1;
         }
-        loop_angle |= matches!(op.angle(), Some(Angle::Loop { .. }));
     });
-    if loop_angle {
-        return Err(ExportError {
-            message: "a gate angle that uses a for loop variable cannot be exported to \
-                      OpenQASM 3 yet"
-                .into(),
-        });
-    }
     let mut out = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
     // Writing to a String cannot fail.
     for k in 0..circuit.num_params() {
@@ -132,17 +143,21 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
             ClassicalType::Uint(n) => {
                 let _ = writeln!(out, "uint[{n}] {name};");
             }
+            ClassicalType::Float => {
+                let _ = writeln!(out, "float[64] {name};");
+            }
         }
     }
     for decl in circuit.vars() {
         let init = match decl.ty {
             ClassicalType::Bool => (decl.init != 0).to_string(),
             ClassicalType::Uint(_) => decl.init.to_string(),
+            ClassicalType::Float => python_float(f64::from_bits(decl.init)),
         };
         let _ = writeln!(out, "{} = {init};", decl.name);
     }
     let mut next_switch = 0usize;
-    write_ops(&mut out, circuit, circuit.ops(), 0, &mut next_switch)?;
+    write_ops(&mut out, circuit, circuit.ops(), 0, 0, &mut next_switch)?;
     Ok(out)
 }
 
@@ -185,12 +200,14 @@ fn switch_target(clbits: &[usize], num_clbits: usize) -> Result<String, ExportEr
     }
 }
 
-/// Writes `ops` at nesting `depth` (two spaces per level).
+/// Writes `ops` at nesting `depth` (two spaces per level), `fors` `for` loops enclosing
+/// them.
 fn write_ops(
     out: &mut String,
     circuit: &Circuit,
     ops: &[Op],
     depth: usize,
+    fors: usize,
     next_switch: &mut usize,
 ) -> Result<(), ExportError> {
     let indent = "  ".repeat(depth);
@@ -203,14 +220,19 @@ fn write_ops(
     };
     for op in ops {
         let line = match *op {
-            Op::Gate { gate, target } => format!("{} q[{target}];", gate_text(gate)),
+            Op::Gate { gate, target } => format!("{} q[{target}];", gate_text(gate, fors)),
             Op::Cx { control, target } => format!("cx q[{control}], q[{target}];"),
             Op::Cz { a, b } => format!("cz q[{a}], q[{b}];"),
             Op::Swap { a, b } => format!("swap q[{a}], q[{b}];"),
             Op::Mcp { ref qubits, lambda } => match qubits.len() {
-                1 => format!("p({}) {};", number(lambda), list(qubits)),
-                2 => format!("cp({}) {};", number(lambda), list(qubits)),
-                n => format!("ctrl({}) @ p({}) {};", n - 1, number(lambda), list(qubits)),
+                1 => format!("p({}) {};", number(lambda, fors), list(qubits)),
+                2 => format!("cp({}) {};", number(lambda, fors), list(qubits)),
+                n => format!(
+                    "ctrl({}) @ p({}) {};",
+                    n - 1,
+                    number(lambda, fors),
+                    list(qubits)
+                ),
             },
             Op::Measure { qubit, clbit } => format!("c[{clbit}] = measure q[{qubit}];"),
             Op::Reset { qubit } => format!("reset q[{qubit}];"),
@@ -227,10 +249,10 @@ fn write_ops(
                     "{indent}if ({}) {{",
                     condition_text(condition, circuit)?
                 );
-                write_ops(out, circuit, then_ops, depth + 1, next_switch)?;
+                write_ops(out, circuit, then_ops, depth + 1, fors, next_switch)?;
                 if !else_ops.is_empty() {
                     let _ = writeln!(out, "{indent}}} else {{");
-                    write_ops(out, circuit, else_ops, depth + 1, next_switch)?;
+                    write_ops(out, circuit, else_ops, depth + 1, fors, next_switch)?;
                 }
                 "}".into()
             }
@@ -243,12 +265,21 @@ fn write_ops(
                     "{indent}while ({}) {{",
                     condition_text(condition, circuit)?
                 );
-                write_ops(out, circuit, body, depth + 1, next_switch)?;
+                write_ops(out, circuit, body, depth + 1, fors, next_switch)?;
                 "}".into()
             }
             Op::For { range, ref body } => {
-                let _ = writeln!(out, "{indent}for int _ in {} {{", for_range_text(range)?);
-                write_ops(out, circuit, body, depth + 1, next_switch)?;
+                let name = if reads_loop_value(body, 0) {
+                    loop_name(fors)
+                } else {
+                    "_".into()
+                };
+                let _ = writeln!(
+                    out,
+                    "{indent}for int {name} in {} {{",
+                    for_range_text(range)?
+                );
+                write_ops(out, circuit, body, depth + 1, fors + 1, next_switch)?;
                 "}".into()
             }
             Op::Store {
@@ -259,6 +290,11 @@ fn write_ops(
                     Target::Var(v) => circuit.vars()[v.0 as usize].name.clone(),
                     Target::Clbit(c) => format!("c[{c}]"),
                     Target::Register(clbits) => whole_register(clbits, circuit.num_clbits())?,
+                    Target::Index(v, k) => format!(
+                        "{}[{}]",
+                        circuit.vars()[v.0 as usize].name,
+                        expr_text(k, circuit, 0)?
+                    ),
                 };
                 format!("{target} = {};", expr_text(value, circuit, 0)?)
             }
@@ -285,11 +321,11 @@ fn write_ops(
                         .collect::<Vec<_>>()
                         .join(", ");
                     let _ = writeln!(out, "{case_indent}case {values} {{");
-                    write_ops(out, circuit, &case.body, depth + 2, next_switch)?;
+                    write_ops(out, circuit, &case.body, depth + 2, fors, next_switch)?;
                     let _ = writeln!(out, "{case_indent}}}");
                 }
                 let _ = writeln!(out, "{case_indent}default {{");
-                write_ops(out, circuit, default, depth + 2, next_switch)?;
+                write_ops(out, circuit, default, depth + 2, fors, next_switch)?;
                 let _ = writeln!(out, "{case_indent}}}");
                 "}".into()
             }
@@ -386,6 +422,7 @@ fn expr_text(expr: &Expr, circuit: &Circuit, min: u8) -> Result<String, ExportEr
             let sign = match op {
                 UnaryOp::BitNot => "~",
                 UnaryOp::LogicNot => "!",
+                UnaryOp::Negate => "-",
             };
             format!("{sign}{}", expr_text(operand, circuit, UNARY)?)
         }
@@ -409,7 +446,67 @@ fn expr_text(expr: &Expr, circuit: &Circuit, min: u8) -> Result<String, ExportEr
         Expr::Cast(ClassicalType::Uint(n), operand) => {
             format!("uint[{n}]({})", expr_text(operand, circuit, 0)?)
         }
+        Expr::Literal {
+            ty: ClassicalType::Float,
+            value,
+        } => python_float(f64::from_bits(*value)),
+        Expr::Cast(ClassicalType::Float, operand) => {
+            format!("float[64]({})", expr_text(operand, circuit, 0)?)
+        }
+        Expr::Index(target, k) => {
+            let target = match &**target {
+                Expr::Var(v) => circuit.vars()[v.0 as usize].name.clone(),
+                Expr::Register(clbits) => whole_register(clbits, circuit.num_clbits())?,
+                _ => {
+                    return Err(ExportError {
+                        message: "an index into a value other than a variable or the register \
+                                  `c` cannot be exported"
+                            .into(),
+                    })
+                }
+            };
+            format!("{target}[{}]", expr_text(k, circuit, 0)?)
+        }
     })
+}
+
+/// True when a gate angle in `body` reads the value of the loop `up` levels out from it
+/// (0 the loop whose body it is).
+fn reads_loop_value(body: &[Op], up: u8) -> bool {
+    body.iter().any(|op| match op {
+        Op::For { body, .. } => up < u8::MAX && reads_loop_value(body, up + 1),
+        _ if op.is_block() => op.bodies().into_iter().any(|b| reads_loop_value(b, up)),
+        _ => matches!(op.angle(), Some(Angle::Loop { up: u, .. }) if u == up),
+    })
+}
+
+/// `x` as Python's `repr` writes it, which is how Qiskit's `qasm3.dumps` writes a float
+/// literal: the shortest digits that read back as `x`, positional from 1e-4 up to 1e16
+/// (with `.0` on a whole number), else in exponent form with a sign and at least two
+/// exponent digits (`1e-05`, `2.5e+20`).
+fn python_float(x: f64) -> String {
+    // `{:e}` writes the shortest round-tripping digits as `d.ddde<exp>`.
+    let sci = format!("{:e}", x.abs());
+    let (mantissa, exp) = sci.split_once('e').expect("`{:e}` writes an exponent");
+    let exp: i32 = exp.parse().expect("`{:e}` writes an integer exponent");
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    let body = if (-4..16).contains(&exp) {
+        if exp >= 0 {
+            let whole = exp as usize + 1;
+            if digits.len() <= whole {
+                format!("{digits}{}.0", "0".repeat(whole - digits.len()))
+            } else {
+                format!("{}.{}", &digits[..whole], &digits[whole..])
+            }
+        } else {
+            format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
+        }
+    } else {
+        let exp_sign = if exp < 0 { '-' } else { '+' };
+        format!("{mantissa}e{exp_sign}{:02}", exp.abs())
+    };
+    format!("{sign}{body}")
 }
 
 /// The `(clbit, required value)` pairs of an expression made only of the M11 condition

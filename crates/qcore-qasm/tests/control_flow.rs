@@ -144,13 +144,10 @@ fn switch_reads_the_register_assigned_before_it() {
 #[test]
 fn programs_outside_the_subset_are_refused() {
     for (body, want) in [
-        (
-            "for int i in [0:2] { rx(0.3*i) q[0]; }",
-            "loop variable `i` cannot be used",
-        ),
+        // M21: the loop variable reaches gate angles (`rx(0.3*i)`), nothing else.
         (
             "for int i in [0:1] { x q[i]; }",
-            "loop variable `i` cannot be used",
+            "loop variable `i` can be used only in gate angles",
         ),
         ("for int i in {0, 1} { x q[0]; }", "over a set"),
         ("for int _ in [0:0:3] { x q[0]; }", "step cannot be 0"),

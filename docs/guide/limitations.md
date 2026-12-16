@@ -9,8 +9,8 @@ real hardware. The full, current list of known gaps is "Known follow-ups" in
   circuits need the stabilizer (Clifford only) or MPS (low entanglement).
 - **Gate set.** The IR has the gates listed in [Circuits](circuits.md#a-first-circuit);
   others arrive through OpenQASM and are lowered to them.
-- **OpenQASM.** A subset: control flow and `bool` / `uint[n]` variables, but no
-  floating-point or angle variables, `duration`/`stretch` values or non-integer powers
+- **OpenQASM.** A subset: control flow and `bool` / `uint[n]` / `float[64]` variables,
+  but no angle variables, `duration`/`stretch` values or non-integer powers
   ([details](qasm.md#the-supported-subset)).
 - **Noise.** No idle errors without explicit `delay` or `id` ops (no gate durations or
   scheduling), no Kraus channels on three or more qubits, no correlated readout

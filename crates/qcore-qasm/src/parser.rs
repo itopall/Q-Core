@@ -45,8 +45,8 @@ fn split_controls(name: &str) -> (&str, usize) {
 
 /// OpenQASM features outside the subset, named in the error message.
 const UNSUPPORTED: &[&str] = &[
-    "def", "defcal", "cal", "output", "const", "let", "float", "angle", "duration", "stretch",
-    "box", "gphase", "opaque", "return", "extern",
+    "def", "defcal", "cal", "output", "const", "let", "angle", "duration", "stretch", "box",
+    "gphase", "opaque", "return", "extern",
 ];
 
 /// Gate modifiers.
@@ -56,7 +56,7 @@ const MODIFIERS: &[&str] = &["ctrl", "negctrl", "inv", "pow"];
 const CONSTANTS: &[&str] = &["pi", "π", "tau", "τ", "euler", "ℇ"];
 
 const NOT_LINEAR: &str =
-    "angle must be a constant or a sum of constant multiples of `input` parameters";
+    "angle must be a constant or a sum of constant multiples of `input` parameters and `for` loop variables";
 
 /// Largest `|k|` accepted by `pow(k) @`.
 const MAX_POW: i64 = 1 << 20;
@@ -64,12 +64,21 @@ const MAX_POW: i64 = 1 << 20;
 /// Largest number of ops one modified call may expand to.
 const MAX_EXPANSION: usize = 1 << 22;
 
-/// The value of an angle expression: an affine form `constant + Σ coeff·params[index]`.
-/// A bare `Angle` holds only one of those terms, but rotations and phases add
-/// (`Rz(a + b) = Rz(a)·Rz(b)`), so a form lowers to one gate per term.
+/// What one term of an angle expression multiplies: an `input` parameter, or the
+/// variable of the `for` loop `up` levels out from the statement being read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Term {
+    Param(usize),
+    Loop(u8),
+}
+
+/// The value of an angle expression: an affine form `constant + Σ coeff·term` over
+/// `input` parameters and `for` loop variables. A bare `Angle` holds only one of those
+/// terms, but rotations and phases add (`Rz(a + b) = Rz(a)·Rz(b)`), so a form lowers to
+/// one gate per term (`docs/classical-extensions.md` D1).
 #[derive(Clone, Debug, PartialEq)]
 struct Val {
-    terms: Vec<(usize, f64)>,
+    terms: Vec<(Term, f64)>,
     constant: f64,
 }
 
@@ -81,9 +90,9 @@ impl Val {
         }
     }
 
-    fn param(index: usize) -> Val {
+    fn term(term: Term) -> Val {
         Val {
-            terms: vec![(index, 1.0)],
+            terms: vec![(term, 1.0)],
             constant: 0.0,
         }
     }
@@ -109,26 +118,37 @@ impl Val {
     }
 
     fn add(mut self, other: Val) -> Val {
-        for (index, coeff) in other.terms {
-            match self.terms.iter_mut().find(|t| t.0 == index) {
+        for (term, coeff) in other.terms {
+            match self.terms.iter_mut().find(|t| t.0 == term) {
                 Some(t) => t.1 += coeff,
-                None => self.terms.push((index, coeff)),
+                None => self.terms.push((term, coeff)),
             }
         }
         self.constant += other.constant;
         self
     }
 
-    /// The angles whose sum is this value: one per parameter term, then the constant
+    /// The angles whose sum is this value: one per term, in order. The constant joins
+    /// the first loop term as its offset; without one it is a last angle of its own
     /// (left out when it is zero and a term exists).
     fn angles(&self) -> Vec<Angle> {
+        let mut constant = Some(self.constant);
         let mut out: Vec<Angle> = self
             .terms
             .iter()
-            .map(|&(index, coeff)| Angle::Param { index, coeff })
+            .map(|&(term, coeff)| match term {
+                Term::Param(index) => Angle::Param { index, coeff },
+                Term::Loop(up) => Angle::Loop {
+                    up,
+                    coeff,
+                    offset: constant.take().unwrap_or(0.0),
+                },
+            })
             .collect();
-        if out.is_empty() || self.constant != 0.0 {
-            out.push(Angle::Value(self.constant));
+        if let Some(c) = constant {
+            if out.is_empty() || c != 0.0 {
+                out.push(Angle::Value(c));
+            }
         }
         out
     }
@@ -530,19 +550,48 @@ impl Parser {
         }
     }
 
-    /// An error when `t` names the variable of an enclosing `for` loop (owner decision 1
-    /// of `docs/control-flow.md`: loops run without a loop variable).
+    /// How many `for` loops out the loop whose variable `t` names sits (0 the
+    /// innermost), when `t` names one outside a gate body; `_` names none.
+    fn loop_var_up(&self, t: &Token) -> Option<u8> {
+        match &t.tok {
+            Tok::Ident(name) if self.frames.is_empty() && name != "_" => {
+                let at = self.loop_vars.iter().rposition(|v| v == name)?;
+                // `MAX_NESTING` bounds the loops, far below 256.
+                u8::try_from(self.loop_vars.len() - 1 - at).ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// An error when `t` names the variable of an enclosing `for` loop outside a gate
+    /// angle (`docs/classical-extensions.md` D4: the loop variable reaches gate angles
+    /// only).
     fn refuse_loop_var(&self, t: &Token) -> Result<(), ParseError> {
         match &t.tok {
-            Tok::Ident(name) if self.frames.is_empty() && self.loop_vars.contains(name) => self
-                .err(
-                    t,
-                    format!(
-                        "the `for` loop variable `{name}` cannot be used in its body: Q-Core runs loops without a loop variable"
-                    ),
+            Tok::Ident(name) if self.loop_var_up(t).is_some() => self.err(
+                t,
+                format!(
+                    "the `for` loop variable `{name}` can be used only in gate angles, not in a qubit index, a range, `pow` or a classical expression"
                 ),
+            ),
             _ => Ok(()),
         }
+    }
+
+    /// Refuses a loop variable among the tokens up to the `)` that closes the
+    /// parenthesis just read, where an angle-style expression must stay constant.
+    fn refuse_loop_vars_in_parentheses(&self) -> Result<(), ParseError> {
+        let mut depth = 0usize;
+        for t in &self.toks[self.pos..] {
+            match t.tok {
+                Tok::Sym("(") => depth += 1,
+                Tok::Sym(")") if depth == 0 => break,
+                Tok::Sym(")") => depth -= 1,
+                Tok::Eof => break,
+                _ => self.refuse_loop_var(t)?,
+            }
+        }
+        Ok(())
     }
 
     /// An integer literal, optionally negative, that fits in an `i64`.
@@ -699,7 +748,9 @@ impl Parser {
 
     fn primary(&mut self) -> Result<Val, ParseError> {
         let t = self.next();
-        self.refuse_loop_var(&t)?;
+        if let Some(up) = self.loop_var_up(&t) {
+            return Ok(Val::term(Term::Loop(up)));
+        }
         match &t.tok {
             Tok::Num(v) => Ok(Val::num(*v)),
             Tok::Ident(name) => {
@@ -708,7 +759,7 @@ impl Parser {
                         return Ok(v.clone());
                     }
                 } else if let Some(index) = self.inputs.iter().position(|n| n == name) {
-                    return Ok(Val::param(index));
+                    return Ok(Val::term(Term::Param(index)));
                 }
                 match name.as_str() {
                     "pi" | "π" => Ok(Val::num(PI)),
@@ -928,7 +979,7 @@ impl Parser {
         };
         const DECLARATIONS: &[&str] = &[
             "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate", "int", "bool",
-            "uint",
+            "uint", "float",
         ];
         if self.block_depth > 0 && DECLARATIONS.contains(&word.as_str()) {
             return self.err(
@@ -1028,7 +1079,7 @@ impl Parser {
                 Ok(())
             }
             "int" => self.int_declaration(),
-            "bool" | "uint" => self.var_declaration(),
+            "bool" | "uint" | "float" => self.var_declaration(),
             _ if self.ints.contains(&word) => self.switch_statement(&t),
             _ if self.var_index(&word).is_some() => self.assignment(&t),
             "barrier" => {
@@ -1518,6 +1569,9 @@ impl Parser {
         let kw = self.next();
         let ty = if matches!(&kw.tok, Tok::Ident(w) if w == "bool") {
             ClassicalType::Bool
+        } else if matches!(&kw.tok, Tok::Ident(w) if w == "float") {
+            self.float_width(&kw)?;
+            ClassicalType::Float
         } else {
             if !self.is_sym("[") {
                 return self.err(&kw, "write the width of a `uint` as `uint[n]`");
@@ -1556,16 +1610,47 @@ impl Parser {
         Ok(())
     }
 
-    /// `name = expr;` for a declared variable.
+    /// The `[64]` after `float`: the only width Q-Core's `float` has.
+    fn float_width(&mut self, kw: &Token) -> Result<(), ParseError> {
+        if !self.is_sym("[") {
+            return self.err(kw, "write a float as `float[64]`, its only width here");
+        }
+        self.next();
+        let wt = self.peek().clone();
+        let n = self.expect_index()?;
+        self.expect_sym("]")?;
+        if n != 64 {
+            return self.err(&wt, format!("`float[{n}]`: the only float width is 64"));
+        }
+        Ok(())
+    }
+
+    /// `name = expr;` for a declared variable, or `name[k] = expr;` for one bit of a
+    /// `uint` variable.
     fn assignment(&mut self, at: &Token) -> Result<(), ParseError> {
         let (name, nt) = self.expect_ident()?;
         let Some(var) = self.var_index(&name) else {
             return self.err(&nt, format!("`{name}` is not a variable"));
         };
+        let index = if self.is_sym("[") {
+            self.next();
+            let k = self.expression()?;
+            self.expect_sym("]")?;
+            Some(k)
+        } else {
+            None
+        };
         self.expect_sym("=")?;
         let value = self.expression()?;
         self.expect_sym(";")?;
-        self.assign_var(at, var, value, false);
+        match index {
+            Some(k) => {
+                let target = Target::Index(Var(var as u32), k);
+                self.ops
+                    .push((Op::Store { target, value }, at.line, at.col));
+            }
+            None => self.assign_var(at, var, value, false),
+        }
         Ok(())
     }
 
@@ -1577,6 +1662,7 @@ impl Parser {
         if let Expr::Literal { ty, value: v } = &value {
             let fits = match (info.ty, *ty) {
                 (ClassicalType::Bool, ClassicalType::Bool) => true,
+                (ClassicalType::Float, ClassicalType::Float) => true,
                 (ClassicalType::Uint(n), ClassicalType::Uint(m)) => m <= n,
                 _ => false,
             };
@@ -1592,8 +1678,8 @@ impl Parser {
             .push((Op::Store { target, value }, at.line, at.col));
     }
 
-    /// An expression with OpenQASM 3's precedence over clbits, registers, variables and
-    /// integer literals (no unary minus).
+    /// An expression with OpenQASM 3's precedence over clbits, registers, variables,
+    /// integer and float literals.
     fn expression(&mut self) -> Result<Expr, ParseError> {
         self.binary_expression(0)
     }
@@ -1628,7 +1714,18 @@ impl Parser {
                 self.next();
                 Ok(Expr::unary(UnaryOp::BitNot, self.unary_expression()?))
             }
-            Tok::Sym("-") => self.err(&t, "unary minus is not supported in a classical expression"),
+            Tok::Sym("-") => {
+                self.next();
+                // `-1.5` is the literal −1.5, as Qiskit writes a negative float value; any
+                // other operand is negated by `Negate`, which takes a float only.
+                Ok(match self.unary_expression()? {
+                    Expr::Literal {
+                        ty: ClassicalType::Float,
+                        value,
+                    } => Expr::float(-f64::from_bits(value)),
+                    operand => Expr::unary(UnaryOp::Negate, operand),
+                })
+            }
             _ => self.primary_expression(),
         }
     }
@@ -1642,13 +1739,19 @@ impl Parser {
                 self.expect_sym(")")?;
                 Ok(inner)
             }
-            Tok::Num(_) => match t.int {
+            Tok::Num(v) => match t.int {
                 Some(v) => Ok(Expr::uint(v)),
-                None => self.err(
-                    &t,
-                    "expected an integer that fits 64 bits; classical expressions have no floating-point values",
-                ),
+                None if t.integer => self.err(&t, "expected an integer that fits 64 bits"),
+                None if v.is_finite() => Ok(Expr::float(*v)),
+                None => self.err(&t, "a float literal must be finite"),
             },
+            Tok::Ident(w) if w == "float" => {
+                self.float_width(&t)?;
+                self.expect_sym("(")?;
+                let inner = self.expression()?;
+                self.expect_sym(")")?;
+                Ok(Expr::cast(ClassicalType::Float, inner))
+            }
             Tok::Ident(w) if w == "true" || w == "false" => Ok(Expr::bool(w == "true")),
             Tok::Ident(w) if w == "bool" => {
                 self.expect_sym("(")?;
@@ -1677,10 +1780,19 @@ impl Parser {
         }
     }
 
-    /// A variable, a clbit `c[i]` or a whole bit register `c` read in an expression.
+    /// A variable, a clbit `c[i]` or a whole bit register `c` read in an expression;
+    /// `v[k]` of a variable and `c[k]` with a computed `k` read one bit (`Index`).
     fn named_value(&mut self, at: &Token, name: &str) -> Result<Expr, ParseError> {
         if let Some(var) = self.var_index(name) {
-            return Ok(Expr::var(Var(var as u32)));
+            let var = Expr::var(Var(var as u32));
+            return Ok(if self.is_sym("[") {
+                self.next();
+                let k = self.expression()?;
+                self.expect_sym("]")?;
+                Expr::index(var, k)
+            } else {
+                var
+            });
         }
         let register = self
             .registers
@@ -1695,7 +1807,35 @@ impl Parser {
             };
             return self.err(at, message);
         };
-        if self.is_sym("[") {
+        // `c[3]` is the clbit; `c[k]` with any other index reads the register's bit `k`.
+        let constant_index = matches!(
+            (self.toks.get(self.pos + 1), self.toks.get(self.pos + 2)),
+            (
+                Some(Token {
+                    tok: Tok::Num(_),
+                    ..
+                }),
+                Some(Token {
+                    tok: Tok::Sym("]"),
+                    ..
+                })
+            )
+        );
+        if self.is_sym("[") && !constant_index {
+            self.next();
+            let k = self.expression()?;
+            self.expect_sym("]")?;
+            if size > 64 {
+                return self.err(
+                    at,
+                    format!("`{name}` has more than 64 bits; an expression reads at most 64"),
+                );
+            }
+            Ok(Expr::index(
+                Expr::register((start..start + size).collect()),
+                k,
+            ))
+        } else if self.is_sym("[") {
             self.next();
             let it = self.peek().clone();
             let i = self.expect_index()?;
@@ -1850,6 +1990,7 @@ impl Parser {
                     self.next();
                     self.expect_sym("(")?;
                     let vt = self.peek().clone();
+                    self.refuse_loop_vars_in_parentheses()?;
                     let v = self.expr()?;
                     if !(v.is_const()
                         && v.constant.fract() == 0.0
@@ -2088,7 +2229,7 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     const WORDS: &[&str] = &[
         "OPENQASM", "include", "qubit", "bit", "qreg", "creg", "input", "gate", "int", "bool",
         "uint", "true", "false", "measure", "reset", "delay", "barrier", "if", "else", "while",
-        "for", "switch", "case", "default", "break", "continue", "in", "c", "q",
+        "for", "switch", "case", "default", "break", "continue", "in", "c", "q", "float",
     ];
     let numbered = |prefix: &str| {
         name.strip_prefix(prefix)
@@ -2100,6 +2241,7 @@ pub(crate) fn is_reserved(name: &str) -> bool {
         || MODIFIERS.contains(&name)
         || UNSUPPORTED.contains(&name)
         || numbered("p")
+        || numbered("_loop_i_")
         || name == "switch_dummy"
         || name
             .strip_prefix("switch_dummy_")

@@ -13,7 +13,7 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
-use pyo3::types::{PyBool, PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyList};
 use qcore_ir::{
     Angle, BinaryOp, Case, Circuit, ClassicalType, Condition, Expr, Gate, IrError, LoopRange,
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
@@ -73,15 +73,90 @@ impl PyParam {
     }
 }
 
-/// A classical expression over clbits, registers, variables and integer literals, for
-/// `Circuit.store` and for `if_else` / `while_loop` conditions and `switch` values.
+/// A `for` loop's value in a gate angle: `offset + coeff × v`, `v` the current value of
+/// the loop `up` levels out from the gate (0 the innermost loop; `while` loops do not
+/// count). Build it like a `Param` (`0.1 + 0.3 * qcore.LoopVar()`) and give it to a
+/// gate in a loop body (`Circuit.loop_body`); the circuit that holds the loop refuses
+/// it with `ValueError` when no loop is that far out. Each iteration binds it to a
+/// number when the gate runs (one multiply, one add), so a run is the unrolled circuit.
+/// A sum of a loop variable and a `Param` is two gates (`rx(p)` then `rx(LoopVar())`).
+#[pyclass(name = "LoopVar", module = "qcore", frozen)]
+#[derive(Clone, Copy)]
+struct PyLoopVar {
+    /// How many `for` loops out the loop is (0 the innermost).
+    #[pyo3(get)]
+    up: u8,
+    /// The factor that multiplies the loop value.
+    #[pyo3(get)]
+    coeff: f64,
+    /// The constant added to the product.
+    #[pyo3(get)]
+    offset: f64,
+}
+
+#[pymethods]
+impl PyLoopVar {
+    #[new]
+    #[pyo3(signature = (up = 0, coeff = 1.0, offset = 0.0))]
+    fn new(up: u8, coeff: f64, offset: f64) -> Self {
+        Self { up, coeff, offset }
+    }
+
+    fn __mul__(&self, k: f64) -> Self {
+        Self {
+            up: self.up,
+            coeff: self.coeff * k,
+            offset: self.offset * k,
+        }
+    }
+
+    fn __rmul__(&self, k: f64) -> Self {
+        self.__mul__(k)
+    }
+
+    fn __add__(&self, k: f64) -> Self {
+        Self {
+            offset: self.offset + k,
+            ..*self
+        }
+    }
+
+    fn __radd__(&self, k: f64) -> Self {
+        self.__add__(k)
+    }
+
+    fn __sub__(&self, k: f64) -> Self {
+        self.__add__(-k)
+    }
+
+    fn __rsub__(&self, k: f64) -> Self {
+        self.__neg__().__add__(k)
+    }
+
+    fn __neg__(&self) -> Self {
+        self.__mul__(-1.0)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "LoopVar(up={}, coeff={}, offset={})",
+            self.up, self.coeff, self.offset
+        )
+    }
+}
+
+/// A classical expression over clbits, registers, variables, integer and float
+/// literals, for `Circuit.store` and for `if_else` / `while_loop` conditions and
+/// `switch` values.
 ///
 /// Build one with the Python operators on a `Var` or another `Expr` (`n + 1`,
-/// `a & b`, `~a`, `a << 1`, `n < 3`, `n == 3`; `//` is integer division) or with the
-/// Qiskit-named constructors, reached as `qcore.expr` (`expr.add(n, 1)`,
+/// `a & b`, `~a`, `-x`, `a << 1`, `n < 3`, `n == 3`, `u[k]` for bit `k` of a `uint`;
+/// `/` and `//` both divide: IEEE division on floats, integer division on `uint`s) or
+/// with the Qiskit-named constructors, reached as `qcore.expr` (`expr.add(n, 1)`,
 /// `expr.logic_and(a, b)`, `expr.equal(n, 3)`). An `int` in an expression is a literal
-/// of the narrowest `uint` that holds it; a clbit is `expr.clbit(i)` and a register
-/// `expr.register([i, j])`. Types are checked when the expression reaches the circuit
+/// of the narrowest `uint` that holds it and a `float` a `float[64]` literal (a float
+/// and a `uint` do not mix without `expr.cast`); a clbit is `expr.clbit(i)` and a
+/// register `expr.register([i, j])`. Types are checked when the expression reaches the circuit
 /// (`store`, `if_else`, `while_loop`, `switch`), which raises `ValueError` for what
 /// Qiskit refuses. Every comparison, `==` and `!=` included, builds an expression, so an
 /// `Expr` has no truth value and no hash: `and`, `or`, `not`, `if`, `in` and chained
@@ -93,15 +168,18 @@ struct PyExpr {
     inner: Expr,
 }
 
-/// Parses `"bool"` or `"uint[n]"` (n from 1 to 64).
+/// Parses `"bool"`, `"uint[n]"` (n from 1 to 64) or `"float"` (also `"float[64]"`).
 fn parse_type(text: &str) -> PyResult<ClassicalType> {
     let shape = || {
         value_error(format!(
-            "a classical type is \"bool\" or \"uint[n]\" with n from 1 to 64, got {text:?}"
+            "a classical type is \"bool\", \"uint[n]\" with n from 1 to 64, or \"float\", got {text:?}"
         ))
     };
     if text == "bool" {
         return Ok(ClassicalType::Bool);
+    }
+    if text == "float" || text == "float[64]" {
+        return Ok(ClassicalType::Float);
     }
     let width = text
         .strip_prefix("uint[")
@@ -116,7 +194,7 @@ fn parse_type(text: &str) -> PyResult<ClassicalType> {
     }
 }
 
-/// An expression from a `Var`, an `Expr`, a `bool` or a non-negative `int`.
+/// An expression from a `Var`, an `Expr`, a `bool`, a non-negative `int` or a `float`.
 fn to_expr(obj: &Bound<'_, PyAny>) -> PyResult<Expr> {
     if let Ok(e) = obj.extract::<PyRef<'_, PyExpr>>() {
         return Ok(e.inner.clone());
@@ -124,11 +202,14 @@ fn to_expr(obj: &Bound<'_, PyAny>) -> PyResult<Expr> {
     if let Ok(b) = obj.cast::<PyBool>() {
         return Ok(Expr::bool(b.is_true()));
     }
+    if let Ok(f) = obj.cast::<PyFloat>() {
+        return Ok(Expr::float(f.value()));
+    }
     if let Ok(v) = obj.extract::<u64>() {
         return Ok(Expr::uint(v));
     }
     Err(value_error(
-        "an expression operand must be a qcore.Expr or Var, a bool, or a non-negative int below 2**64",
+        "an expression operand must be a qcore.Expr or Var, a bool, a non-negative int below 2**64, or a float",
     ))
 }
 
@@ -213,8 +294,11 @@ impl PyExpr {
         }
     }
 
-    /// Converts to `ty` (`"bool"` or `"uint[n]"`): `uint` to `bool` is "non-zero",
-    /// `bool` to `uint` is 0 or 1, and a narrower `uint` keeps the low bits.
+    /// Converts to `ty` (`"bool"`, `"uint[n]"` or `"float"`): `uint` to `bool` is
+    /// "non-zero", `bool` to `uint` is 0 or 1, and a narrower `uint` keeps the low bits;
+    /// a float to `bool` is "not 0.0" (NaN is true), a float to `uint[n]` truncates
+    /// toward zero and fails the run with `ValueError` for NaN or a value that does not
+    /// fit, and a `bool` or `uint` to `"float"` rounds to the nearest float.
     #[staticmethod]
     fn cast(operand: &Bound<'_, PyAny>, ty: &str) -> PyResult<PyExpr> {
         Ok(PyExpr {
@@ -344,6 +428,25 @@ impl PyExpr {
         })
     }
 
+    /// `-x` of a float (a `bool` or `uint` cannot be negated).
+    #[staticmethod]
+    fn negate(operand: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        Ok(PyExpr {
+            inner: Expr::unary(UnaryOp::Negate, to_expr(operand)?),
+        })
+    }
+
+    /// Bit `index` (0 the least significant) of the `uint` `target`, a `bool`; `index` is
+    /// a `uint` expression. A literal index past the width is refused when the
+    /// expression reaches the circuit, a computed one fails the run with `ValueError`.
+    /// `target[index]` is the same. Bit `index` of a `Var` is also a store target.
+    #[staticmethod]
+    fn index(target: &Bound<'_, PyAny>, index: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        Ok(PyExpr {
+            inner: Expr::index(to_expr(target)?, to_expr(index)?),
+        })
+    }
+
     fn __and__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         operate(py, BinaryOp::BitAnd, &self.inner, other, false)
     }
@@ -416,10 +519,38 @@ impl PyExpr {
         operate(py, BinaryOp::Div, &self.inner, other, true)
     }
 
+    fn __truediv__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Div, &self.inner, other, false)
+    }
+
+    fn __rtruediv__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        operate(py, BinaryOp::Div, &self.inner, other, true)
+    }
+
     fn __invert__(&self) -> PyExpr {
         PyExpr {
             inner: Expr::unary(UnaryOp::BitNot, self.inner.clone()),
         }
+    }
+
+    fn __neg__(&self) -> PyExpr {
+        PyExpr {
+            inner: Expr::unary(UnaryOp::Negate, self.inner.clone()),
+        }
+    }
+
+    fn __getitem__(&self, index: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+        Ok(PyExpr {
+            inner: Expr::index(self.inner.clone(), to_expr(index)?),
+        })
+    }
+
+    /// An `Expr` is not a sequence: `u[k]` reads one bit, but it has no length to
+    /// iterate over.
+    fn __iter__(&self) -> PyResult<()> {
+        Err(PyTypeError::new_err(
+            "an Expr is not iterable: read one bit with u[k]",
+        ))
     }
 
     /// The comparison operators build `bool` expressions (`==` and `!=` too).
@@ -459,6 +590,10 @@ fn expr_text(expr: &Expr) -> String {
             ty: ClassicalType::Bool,
             value,
         } => (*value != 0).to_string(),
+        Expr::Literal {
+            ty: ClassicalType::Float,
+            value,
+        } => format!("{:?}", f64::from_bits(*value)),
         Expr::Literal { value, .. } => value.to_string(),
         Expr::Clbit(c) => format!("clbit{c}"),
         Expr::Register(clbits) => format!("register{clbits:?}"),
@@ -467,6 +602,7 @@ fn expr_text(expr: &Expr) -> String {
             let sign = match op {
                 UnaryOp::BitNot => "~",
                 UnaryOp::LogicNot => "!",
+                UnaryOp::Negate => "-",
             };
             format!("{sign}{}", expr_text(operand))
         }
@@ -493,12 +629,14 @@ fn expr_text(expr: &Expr) -> String {
             format!("({} {sign} {})", expr_text(lhs), expr_text(rhs))
         }
         Expr::Cast(ty, operand) => format!("{ty}({})", expr_text(operand)),
+        Expr::Index(target, index) => format!("{}[{}]", expr_text(target), expr_text(index)),
     }
 }
 
 /// A classical variable declared by `Circuit.var`: an `Expr` that reads it, and the
-/// target `Circuit.store` writes. `name`, `ty` (`"bool"` or `"uint[n]"`) and `init` (the
-/// value it holds when every run starts) describe the declaration.
+/// target `Circuit.store` writes (`v[k]` writes bit `k` of a `uint` one). `name`, `ty`
+/// (`"bool"`, `"uint[n]"` or `"float[64]"`) and `init` (the value it holds when every run
+/// starts) describe the declaration.
 #[pyclass(name = "Var", module = "qcore", frozen, extends = PyExpr)]
 struct PyVar {
     id: u32,
@@ -515,20 +653,50 @@ impl PyVar {
         self.name.clone()
     }
 
-    /// The variable's type, `"bool"` or `"uint[n]"`.
+    /// The variable's type, `"bool"`, `"uint[n]"` or `"float[64]"`.
     #[getter]
     fn ty(&self) -> String {
         self.ty.to_string()
     }
 
-    /// The value the variable holds when a run starts.
+    /// The value the variable holds when a run starts: an `int` (0 or 1 for a `bool`),
+    /// or a `float` for a float variable.
     #[getter]
-    fn init(&self) -> u64 {
-        self.init
+    fn init(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        classical_value(py, self.ty, self.init)
     }
 
     fn __repr__(&self) -> String {
-        format!("Var({:?}, {}, init={})", self.name, self.ty, self.init)
+        let init = match self.ty {
+            ClassicalType::Float => format!("{:?}", f64::from_bits(self.init)),
+            _ => self.init.to_string(),
+        };
+        format!("Var({:?}, {}, init={init})", self.name, self.ty)
+    }
+}
+
+/// A variable's stored bits as Python sees them: an `int`, or a `float` for a float.
+fn classical_value(py: Python<'_>, ty: ClassicalType, bits: u64) -> PyResult<Py<PyAny>> {
+    Ok(match ty {
+        ClassicalType::Float => f64::from_bits(bits).into_pyobject(py)?.into_any().unbind(),
+        _ => bits.into_pyobject(py)?.into_any().unbind(),
+    })
+}
+
+/// The bits a Python value stores into a variable of type `ty`: a number (`int` or
+/// `float`) for a float, a non-negative `int` (or `bool`) otherwise.
+fn classical_bits(ty: ClassicalType, value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    match ty {
+        ClassicalType::Float if !value.is_instance_of::<PyBool>() => value
+            .extract::<f64>()
+            .map(f64::to_bits)
+            .map_err(|_| value_error("a float variable takes a float")),
+        ClassicalType::Float => Err(value_error("a float variable takes a float")),
+        _ if value.is_instance_of::<PyFloat>() => Err(value_error(format!(
+            "a {ty} variable takes an int, not a float"
+        ))),
+        // A negative or too large int raises OverflowError, as a `u64` argument does.
+        _ => value.extract::<u64>(),
     }
 }
 
@@ -546,10 +714,24 @@ fn var_object(py: Python<'_>, id: usize, decl: &VarDecl) -> PyResult<Py<PyVar>> 
     Py::new(py, PyClassInitializer::from(base).add_subclass(var))
 }
 
-/// A store target: a `Var`, a clbit index, or a list of clbits (a register).
+/// A store target: a `Var`, bit `v[k]` of a `uint` `Var`, a clbit index, or a list of
+/// clbits (a register).
 fn to_target(obj: &Bound<'_, PyAny>) -> PyResult<Target> {
     if let Ok(v) = obj.extract::<PyRef<'_, PyVar>>() {
         return Ok(Target::Var(Var(v.id)));
+    }
+    if let Ok(e) = obj.extract::<PyRef<'_, PyExpr>>() {
+        return match &e.inner {
+            Expr::Index(target, k) => match **target {
+                Expr::Var(v) => Ok(Target::Index(v, (**k).clone())),
+                _ => Err(value_error(
+                    "a store into one bit needs a Var: v[k] with v from Circuit.var",
+                )),
+            },
+            _ => Err(value_error(
+                "a store target must be a qcore.Var, v[k] of a Var, a clbit index, or a list of clbits",
+            )),
+        };
     }
     if let Ok(clbit) = obj.extract::<usize>() {
         return Ok(Target::Clbit(clbit));
@@ -557,11 +739,13 @@ fn to_target(obj: &Bound<'_, PyAny>) -> PyResult<Target> {
     obj.extract::<Vec<usize>>()
         .map(Target::Register)
         .map_err(|_| {
-            value_error("a store target must be a qcore.Var, a clbit index, or a list of clbits")
+            value_error(
+                "a store target must be a qcore.Var, v[k] of a Var, a clbit index, or a list of clbits",
+            )
         })
 }
 
-/// Accepts a float or a `Param`.
+/// Accepts a float, a `Param` or a `LoopVar`.
 fn to_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
     if let Ok(p) = obj.extract::<PyRef<'_, PyParam>>() {
         return Ok(Angle::Param {
@@ -569,9 +753,16 @@ fn to_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
             coeff: p.coeff,
         });
     }
+    if let Ok(l) = obj.extract::<PyRef<'_, PyLoopVar>>() {
+        return Ok(Angle::Loop {
+            up: l.up,
+            coeff: l.coeff,
+            offset: l.offset,
+        });
+    }
     obj.extract::<f64>()
         .map(Angle::Value)
-        .map_err(|_| value_error("angle must be a float or a qcore.Param"))
+        .map_err(|_| value_error("angle must be a float, a qcore.Param or a qcore.LoopVar"))
 }
 
 /// Accepts `(clbit, value)` (`value` a bool, or 0 or 1) or `(clbits, value)` with an
@@ -700,14 +891,27 @@ impl PyCircuit {
         Ok(Self { inner })
     }
 
-    /// Declares a classical variable of type `ty` (`"bool"` or `"uint[n]"`, n from 1 to
-    /// 64) that holds `init` when every run (and every `Session.apply`, unless the session
-    /// shares it: `Session.share`) starts, and returns it. Names are distinct, and a variable belongs to the whole circuit.
+    /// Declares a classical variable of type `ty` (`"bool"`, `"uint[n]"` with n from 1 to
+    /// 64, or `"float"`, a 64-bit IEEE float) that holds `init` when every run (and every
+    /// `Session.apply`, unless the session shares it: `Session.share`) starts, and
+    /// returns it. `init` is an `int` for a `bool` or `uint` and a finite number for a
+    /// float. Names are distinct, and a variable belongs to the whole circuit.
     /// Declare it before building the ops that use it; bodies take it from
     /// `Circuit.body()`.
-    #[pyo3(signature = (name, ty, init = 0))]
-    fn var(&mut self, py: Python<'_>, name: String, ty: &str, init: u64) -> PyResult<Py<PyVar>> {
+    #[pyo3(signature = (name, ty, init = None))]
+    fn var(
+        &mut self,
+        py: Python<'_>,
+        name: String,
+        ty: &str,
+        init: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyVar>> {
         let ty = parse_type(ty)?;
+        let init = match init {
+            Some(value) => classical_bits(ty, value)?,
+            None if ty == ClassicalType::Float => 0.0f64.to_bits(),
+            None => 0,
+        };
         let id = self
             .inner
             .declare_var(name, ty, init)
@@ -726,8 +930,9 @@ impl PyCircuit {
             .collect()
     }
 
-    /// Evaluates `value` (an `Expr`, `Var`, `bool` or `int`) and writes it to `target`: a
-    /// `Var`, a clbit index (a `bool` value; a classical write, so no readout error
+    /// Evaluates `value` (an `Expr`, `Var`, `bool`, `int` or `float`) and writes it to
+    /// `target`: a `Var`, bit `v[k]` of a `uint` `Var` (a `bool` value; the other bits
+    /// stay), a clbit index (a `bool` value; a classical write, so no readout error
     /// applies to it) or a list of clbits (a `uint` value's low bits, bit `k` into
     /// `target[k]`). The value's type must fit the target's without a cast.
     fn store(&mut self, target: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -947,8 +1152,9 @@ impl PyCircuit {
     }
 
     /// Runs `body` once per value of `range` (a Python `range` or a `(start, stop, step)`
-    /// tuple; the loop variable is not available inside `body`). `body` has this circuit's
-    /// qubit and clbit counts and may hold `break_loop` and `continue_loop` (build it with
+    /// tuple). A gate angle in `body` reads the loop's value through `qcore.LoopVar`
+    /// (`body.ry(0.1 + 0.3 * qcore.LoopVar(), 0)`). `body` has this circuit's qubit and
+    /// clbit counts and may hold `break_loop` and `continue_loop` (build it with
     /// `Circuit.loop_body`).
     fn for_loop(&mut self, range: &Bound<'_, PyAny>, body: &PyCircuit) -> PyResult<()> {
         let range = to_loop_range(range)?;
@@ -2644,17 +2850,22 @@ impl PySession {
     }
 
     /// The current value of the shared variable `var` (from the template, `circuit()`
-    /// or a body of either); `ValueError` when the session shares no such variable.
-    fn value(&self, var: PyRef<'_, PyVar>) -> PyResult<u64> {
+    /// or a body of either), a `float` for a float variable and an `int` otherwise;
+    /// `ValueError` when the session shares no such variable.
+    fn value(&self, py: Python<'_>, var: PyRef<'_, PyVar>) -> PyResult<Py<PyAny>> {
+        let ty = var.ty;
         let var = self.shared_var(&var)?;
-        self.inner.value(var).map_err(value_error)
+        let bits = self.inner.value(var).map_err(value_error)?;
+        classical_value(py, ty, bits)
     }
 
-    /// Sets the shared variable `var` to `value`, which must fit its type (`ValueError`
-    /// otherwise, and when the session shares no such variable).
-    fn set_value(&mut self, var: PyRef<'_, PyVar>, value: u64) -> PyResult<()> {
+    /// Sets the shared variable `var` to `value`, which must fit its type: an `int` for a
+    /// `bool` or `uint`, a number for a float (`ValueError` otherwise, and when the
+    /// session shares no such variable).
+    fn set_value(&mut self, var: PyRef<'_, PyVar>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let bits = classical_bits(var.ty, value)?;
         let var = self.shared_var(&var)?;
-        self.inner.set_value(var, value).map_err(value_error)
+        self.inner.set_value(var, bits).map_err(value_error)
     }
 
     /// Measures `qubit` (collapses the state); returns the outcome.
@@ -2743,6 +2954,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySession>()?;
     m.add_class::<PyNoiseModel>()?;
     m.add_class::<PyParam>()?;
+    m.add_class::<PyLoopVar>()?;
     m.add_class::<PyExpr>()?;
     m.add_class::<PyVar>()?;
     m.add_class::<PyOptimizeResult>()?;
