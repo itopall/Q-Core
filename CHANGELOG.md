@@ -7,6 +7,62 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-16
+
+Milestones M18 to M20 ship together: the first game consumer (a Godot extension and a
+circuit puzzle), the quantum director, and a playable dungeon run by the director. No
+change to the IR, to any backend, to `run` or to the OpenQASM 3 subset; counts per seed
+of existing circuits are unchanged. Like 0.14.0, it ships as prebuilt wheels and the
+sdist attached to the GitHub release; nothing is published to crates.io or PyPI. The
+Godot extension (`bindings/godot`) is not part of the wheels: build it from the tag
+(see [docs/guide/godot.md](docs/guide/godot.md)).
+
+Milestone M20, a playable dungeon game run by the quantum director, designed in
+[docs/dungeon.md](docs/dungeon.md)
+([#287](https://github.com/itopall/Q-Core/issues/287),
+[#288](https://github.com/itopall/Q-Core/pull/288),
+[#289](https://github.com/itopall/Q-Core/issues/289),
+[#290](https://github.com/itopall/Q-Core/pull/290)): `examples/dungeon`, a small
+top-down 2D roguelike in Godot 4 whose enemies' intents, floor conditions and loot
+come from `qcore-director`, with a run file that replays and rejects a tampered log.
+
+### Added
+
+- **`QCoreDirector.stream_seed`**
+  ([#291](https://github.com/itopall/Q-Core/issues/291),
+  [#299](https://github.com/itopall/Q-Core/pull/299)): the keyed stream seed
+  derivation is exposed to GDScript.
+- **Dungeon skeleton** ([#292](https://github.com/itopall/Q-Core/issues/292),
+  [#300](https://github.com/itopall/Q-Core/pull/300)): project, map generator and
+  player.
+- **Enemies and director decisions**
+  ([#293](https://github.com/itopall/Q-Core/issues/293),
+  [#301](https://github.com/itopall/Q-Core/pull/301)): enemy types whose intent comes
+  from `decide` and `decide_pack`.
+- **Floors, world conditions, items and loot**
+  ([#294](https://github.com/itopall/Q-Core/issues/294),
+  [#302](https://github.com/itopall/Q-Core/pull/302)): `generate_world` per floor and
+  `roll_loot` with luck from the world.
+- **View, side panel and debug overlays**
+  ([#295](https://github.com/itopall/Q-Core/issues/295),
+  [#303](https://github.com/itopall/Q-Core/pull/303)).
+- **Run file, replay checks and tamper demo**
+  ([#296](https://github.com/itopall/Q-Core/issues/296),
+  [#304](https://github.com/itopall/Q-Core/pull/304)): a debug key replays the run's
+  log; a scripted headless run gives the same events and decisions for the same seed.
+- **Play-test and tuning** ([#297](https://github.com/itopall/Q-Core/issues/297),
+  [#305](https://github.com/itopall/Q-Core/pull/305)): four recorded runs; magnitudes
+  and pack strength tuned in the game, the crate's angle table and `LOOT_ANGLE` kept.
+- **Guide page and close-out** ([#298](https://github.com/itopall/Q-Core/issues/298),
+  [#306](https://github.com/itopall/Q-Core/pull/306)).
+
+### Known limitations
+
+- The dungeon was played by the owner on Linux only (four runs); no CI job runs its
+  headless check or builds the Godot binding; run files carry no game-rules version,
+  so a file saved before a tuning change fails replay without naming the cause (see
+  `docs/DESIGN.md`, known follow-ups).
+
 Milestone M19, the quantum director for games, designed in
 [docs/director.md](docs/director.md)
 ([#273](https://github.com/itopall/Q-Core/issues/273),
@@ -66,10 +122,10 @@ to the OpenQASM 3 subset; counts per seed of existing circuits are unchanged.
 
 ### Known limitations
 
-- The enemy event angle table in `intent.rs` and `LOOT_ANGLE` in `loot.rs` are untuned
-  starting values (tuning against real play is deferred to M20); replay logs are plain
-  text only; the Godot binding still has no CI job and only Linux has been built and
-  loaded (see `docs/DESIGN.md`, known follow-ups).
+- The enemy event angle table in `intent.rs` and `LOOT_ANGLE` in `loot.rs` started
+  untuned; M20's play kept them (see above); replay logs are plain text only; the Godot
+  binding still has no CI job and only Linux has been built and loaded (see
+  `docs/DESIGN.md`, known follow-ups).
 
 Milestone M18, the first game consumer, designed in
 [docs/godot-puzzle.md](docs/godot-puzzle.md)
@@ -1188,7 +1244,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/itopall/Q-Core/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/itopall/Q-Core/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/itopall/Q-Core/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/itopall/Q-Core/compare/v0.11.0...v0.12.0
