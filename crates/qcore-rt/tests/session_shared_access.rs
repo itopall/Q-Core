@@ -391,3 +391,60 @@ fn apply_on_reads_and_writes_shared_state() {
         assert_eq!(s.value(k).unwrap(), 3);
     }
 }
+
+/// M21 (`docs/classical-extensions.md` D3): a shared `Float` variable reads and writes
+/// as an `f64` (NaN and infinities included), keeps its bit pattern through `value`,
+/// and steers a later call; the `f64` accessors refuse a variable that is not a float.
+#[test]
+fn shared_float_variables_read_and_write_as_f64() {
+    let mut template = Circuit::new(1, 1);
+    let a = template.declare_var("a", U3, 0).unwrap();
+    let x = template.declare_float_var("x", 0.5).unwrap();
+    for mut s in engines(1, 7) {
+        s.share_classical_of(&template).unwrap();
+        assert_eq!(s.value_f64(x).unwrap(), 0.5);
+        assert_eq!(s.value(x).unwrap(), 0.5f64.to_bits());
+        for v in [-0.0, f64::INFINITY, 1e-310] {
+            s.set_value_f64(x, v).unwrap();
+            assert_eq!(s.value(x).unwrap(), v.to_bits());
+        }
+        s.set_value_f64(x, f64::NAN).unwrap();
+        assert!(s.value_f64(x).unwrap().is_nan());
+        assert_eq!(s.value_f64(a), Err(SimError::ClassicalStateMismatch));
+        assert_eq!(
+            s.set_value_f64(a, 1.0),
+            Err(SimError::ClassicalStateMismatch)
+        );
+        assert_eq!(s.value(a).unwrap(), 0);
+
+        // x = -x, then `x(0)` when x < -1.5 and bit 1 of `a` is set.
+        s.set_value_f64(x, 2.0).unwrap();
+        s.set_value(a, 0b010).unwrap();
+        let mut c = s.circuit();
+        c.push(Op::Store {
+            target: Target::Var(x),
+            value: Expr::unary(qcore_ir::UnaryOp::Negate, Expr::var(x)),
+        })
+        .unwrap();
+        c.push(Op::IfElse {
+            condition: Condition::expr(Expr::binary(
+                LogicAnd,
+                Expr::binary(Lt, Expr::var(x), Expr::float(-1.5)),
+                Expr::index(Expr::var(a), Expr::uint(1)),
+            )),
+            then_ops: vec![x_gate()],
+            else_ops: vec![],
+        })
+        .unwrap();
+        c.measure(0, 0).unwrap();
+        assert_eq!(s.apply(&c).unwrap(), [true]);
+        assert_eq!(s.value_f64(x).unwrap(), -2.0);
+    }
+}
+
+fn x_gate() -> Op {
+    Op::Gate {
+        gate: Gate::X,
+        target: 0,
+    }
+}

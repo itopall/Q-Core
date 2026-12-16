@@ -14,23 +14,30 @@ pub enum ClassicalType {
     Bool,
     /// An unsigned integer of 1 to 64 bits.
     Uint(u8),
+    /// An IEEE-754 binary64 number (OpenQASM `float[64]`). Its values travel as their
+    /// `f64::to_bits` pattern in the same `u64` slots as the other types
+    /// (`docs/classical-extensions.md`, D1).
+    Float,
 }
 
 impl ClassicalType {
-    /// The number of bits: 1 for `Bool`.
+    /// The number of bits: 1 for `Bool`, 64 for `Float` (its bit pattern).
     pub fn width(self) -> u8 {
         match self {
             ClassicalType::Bool => 1,
             ClassicalType::Uint(n) => n,
+            ClassicalType::Float => 64,
         }
     }
 
-    /// True for `Bool` and for a `Uint` of 1 to 64 bits.
+    /// True for `Bool`, `Float` and a `Uint` of 1 to 64 bits.
     pub fn is_valid(self) -> bool {
-        matches!(self, ClassicalType::Bool) || (1..=64).contains(&self.width())
+        matches!(self, ClassicalType::Bool | ClassicalType::Float)
+            || (1..=64).contains(&self.width())
     }
 
-    /// True when `value` is a value of this type (`Bool` holds 0 and 1).
+    /// True when `value` is a value of this type (`Bool` holds 0 and 1; every bit pattern
+    /// is a `Float`, NaN and the infinities included).
     pub fn fits(self, value: u64) -> bool {
         value & !self.mask() == 0
     }
@@ -46,6 +53,7 @@ impl fmt::Display for ClassicalType {
         match self {
             ClassicalType::Bool => write!(f, "bool"),
             ClassicalType::Uint(n) => write!(f, "uint[{n}]"),
+            ClassicalType::Float => write!(f, "float[64]"),
         }
     }
 }
@@ -77,6 +85,9 @@ pub enum UnaryOp {
     BitNot,
     /// True when the operand is zero (`Bool` result; a `Uint` counts as non-zero).
     LogicNot,
+    /// The negation of a `Float` (flips its sign bit); refused on every other type, as
+    /// Qiskit refuses `NEGATE` on `Uint`.
+    Negate,
 }
 
 /// A binary operator.
@@ -138,7 +149,12 @@ impl BinaryOp {
 /// - `LogicAnd` and `LogicOr` take any two operands (a `Uint` counts as non-zero) and
 ///   give `Bool`; `LogicNot` too; `BitNot` keeps its operand's type.
 /// - A [`Expr::Literal`] operand wider than the other (non-literal) operand is refused.
-/// - A cast changes between `Bool` and `Uint(n)` and between `Uint` widths.
+/// - A cast changes between `Bool` and `Uint(n)`, between `Uint` widths, and between
+///   `Float` and the others.
+/// - `Float` (M21, `docs/classical-extensions.md`): `Add`, `Sub`, `Mul`, `Div` and the
+///   comparisons on two `Float`s, `Negate` on a `Float` only; no bit, shift or logical
+///   operator, and no mixing with `Uint` or `Bool` without a cast.
+/// - `Index` takes a `Uint` and a `Uint` index and gives a `Bool`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
     /// A constant: `value` must fit `ty`.
@@ -154,6 +170,10 @@ pub enum Expr {
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Cast(ClassicalType, Box<Expr>),
+    /// Bit `index` of a `Uint` value (bit 0 the least significant), a `Bool`; `index` is a
+    /// `Uint` expression. Past the width it fails the run ([`EvalError::IndexOutOfRange`]);
+    /// a literal index past it is refused by `push`.
+    Index(Box<Expr>, Box<Expr>),
 }
 
 impl Expr {
@@ -173,6 +193,20 @@ impl Expr {
             ty: ClassicalType::Uint(width),
             value,
         }
+    }
+
+    /// A `Float` constant (`push` refuses a NaN or an infinity, which OpenQASM cannot
+    /// write as a literal).
+    pub fn float(value: f64) -> Self {
+        Expr::Literal {
+            ty: ClassicalType::Float,
+            value: value.to_bits(),
+        }
+    }
+
+    /// Bit `index` of the `Uint` value `target`.
+    pub fn index(target: Expr, index: Expr) -> Self {
+        Expr::Index(Box::new(target), Box::new(index))
     }
 
     /// An integer constant of the given `Uint` width (checked by `push`).
@@ -218,6 +252,12 @@ impl Expr {
                 if !ty.fits(*value) {
                     return Err(type_error(format!("literal {value} does not fit {ty}")));
                 }
+                if *ty == ClassicalType::Float && !f64::from_bits(*value).is_finite() {
+                    return Err(type_error(format!(
+                        "a float literal must be finite, got {}",
+                        f64::from_bits(*value)
+                    )));
+                }
                 Ok(*ty)
             }
             Expr::Clbit(c) => {
@@ -234,10 +274,17 @@ impl Expr {
                 .ok_or(IrError::UnknownVar { var: v.0 }),
             Expr::Unary(op, operand) => {
                 let ty = operand.ty(num_clbits, vars)?;
-                Ok(match op {
-                    UnaryOp::BitNot => ty,
-                    UnaryOp::LogicNot => ClassicalType::Bool,
-                })
+                match (op, ty) {
+                    (UnaryOp::Negate, ClassicalType::Float) => Ok(ty),
+                    (UnaryOp::Negate, _) => Err(type_error(format!(
+                        "negate({ty}): only a float can be negated"
+                    ))),
+                    (UnaryOp::BitNot | UnaryOp::LogicNot, ClassicalType::Float) => Err(type_error(
+                        format!("{op:?}({ty}): a float takes no bit or logical operator"),
+                    )),
+                    (UnaryOp::BitNot, _) => Ok(ty),
+                    (UnaryOp::LogicNot, _) => Ok(ClassicalType::Bool),
+                }
             }
             Expr::Binary(op, lhs, rhs) => {
                 let a = lhs.ty(num_clbits, vars)?;
@@ -248,6 +295,29 @@ impl Expr {
                 check_type(*ty)?;
                 operand.ty(num_clbits, vars)?;
                 Ok(*ty)
+            }
+            Expr::Index(target, index) => {
+                let width = match target.ty(num_clbits, vars)? {
+                    ClassicalType::Uint(n) => n,
+                    ty => {
+                        return Err(type_error(format!(
+                            "index({ty}, …): only a uint is indexed"
+                        )))
+                    }
+                };
+                match index.ty(num_clbits, vars)? {
+                    ClassicalType::Uint(_) => {}
+                    ty => return Err(type_error(format!("index(…, {ty}): an index is a uint"))),
+                }
+                if let Expr::Literal { value, .. } = **index {
+                    if value >= u64::from(width) {
+                        return Err(IrError::IndexOutOfRange {
+                            index: value,
+                            width,
+                        });
+                    }
+                }
+                Ok(ClassicalType::Bool)
             }
         }
     }
@@ -274,18 +344,51 @@ impl Expr {
                 match op {
                     UnaryOp::BitNot => (ty, !v & ty.mask()),
                     UnaryOp::LogicNot => (ClassicalType::Bool, u64::from(v == 0)),
+                    UnaryOp::Negate => (ty, (-f64::from_bits(v)).to_bits()),
                 }
             }
             Expr::Binary(op, lhs, rhs) => eval_binary(*op, lhs, rhs, env)?,
             Expr::Cast(ty, operand) => {
-                let (_, v) = operand.eval_typed(env)?;
-                match ty {
-                    ClassicalType::Bool => (*ty, u64::from(v != 0)),
-                    ClassicalType::Uint(_) => (*ty, v & ty.mask()),
+                let (from, v) = operand.eval_typed(env)?;
+                (*ty, cast(*ty, from, v)?)
+            }
+            Expr::Index(target, index) => {
+                let (ty, t) = target.eval_typed(env)?;
+                let (_, k) = index.eval_typed(env)?;
+                if k >= u64::from(ty.width()) {
+                    return Err(EvalError::IndexOutOfRange {
+                        index: k,
+                        width: ty.width(),
+                    });
                 }
+                (ClassicalType::Bool, t >> k & 1)
             }
         })
     }
+}
+
+/// The value `v` of type `from` cast to `to` (`docs/classical-extensions.md` D2 for the
+/// `Float` cases): `Uint`/`Bool` → `Float` rounds to nearest, `Float` → `Bool` is
+/// `x != 0.0` (NaN is true), `Float` → `Uint(n)` truncates toward zero and fails for NaN
+/// or a result outside `0 ..= 2^n − 1`.
+fn cast(to: ClassicalType, from: ClassicalType, v: u64) -> Result<u64, EvalError> {
+    use ClassicalType::{Bool, Float, Uint};
+    Ok(match (to, from) {
+        (Float, Float) => v,
+        (Float, _) => (v as f64).to_bits(),
+        (Bool, Float) => u64::from(f64::from_bits(v) != 0.0),
+        (Uint(n), Float) => {
+            let x = f64::from_bits(v).trunc();
+            // 2^n is exact in binary64 for n ≤ 64.
+            let limit = (1u128 << n) as f64;
+            if x.is_nan() || x < 0.0 || x >= limit {
+                return Err(EvalError::CastOutOfRange { bits: v, to });
+            }
+            x as u64
+        }
+        (Bool, _) => u64::from(v != 0),
+        (Uint(_), _) => v & to.mask(),
+    })
 }
 
 fn is_literal(e: &Expr) -> bool {
@@ -341,6 +444,18 @@ fn binary_type(
             b = b
         )))
     };
+    // `Float` takes `Float` only: arithmetic gives a `Float`, comparisons a `Bool`, and
+    // bit, shift and logical operators refuse it (docs/classical-extensions.md).
+    if a == ClassicalType::Float || b == ClassicalType::Float {
+        return match (op, a == b) {
+            (Add | Sub | Mul | Div, true) => Ok(ClassicalType::Float),
+            (Eq | Ne | Lt | Le | Gt | Ge, true) => Ok(Bool),
+            (Add | Sub | Mul | Div | Eq | Ne | Lt | Le | Gt | Ge, false) => {
+                refuse("a float takes a float operand (cast the other)")
+            }
+            _ => refuse("a float takes no bit, shift or logical operator"),
+        };
+    }
     match op {
         LogicAnd | LogicOr => return Ok(Bool),
         Shl | Shr => {
@@ -391,14 +506,25 @@ impl<'a> Env<'a> {
 /// A failure while evaluating an expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvalError {
-    /// A `Div` met a zero divisor.
+    /// A `Uint` `Div` met a zero divisor (a `Float` one gives ±inf or NaN).
     DivisionByZero,
+    /// A `Float` cast to a `Uint` was NaN or did not fit once truncated; `bits` is the
+    /// float's bit pattern (`f64::from_bits` reads it).
+    CastOutOfRange { bits: u64, to: ClassicalType },
+    /// An `Index` read or wrote a bit at or past the value's width.
+    IndexOutOfRange { index: u64, width: u8 },
 }
 
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EvalError::DivisionByZero => write!(f, "division by zero"),
+            EvalError::CastOutOfRange { bits, to } => {
+                write!(f, "{} does not fit {to}", f64::from_bits(*bits))
+            }
+            EvalError::IndexOutOfRange { index, width } => {
+                write!(f, "index {index} out of range for {width} bits")
+            }
         }
     }
 }
@@ -422,6 +548,9 @@ fn eval_binary(
         _ => {}
     }
     let (tb, b) = rhs.eval_typed(env)?;
+    if ta == ClassicalType::Float {
+        return Ok(eval_float(op, f64::from_bits(a), f64::from_bits(b)));
+    }
     let wide = Uint(ta.width().max(tb.width()));
     let m = wide.mask();
     Ok(match op {
@@ -463,6 +592,30 @@ fn eval_binary(
     })
 }
 
+/// A binary operator on two `Float`s, one IEEE-754 rounding each (no fused operations,
+/// so the result does not depend on the CPU); a division by zero gives ±inf or NaN.
+fn eval_float(op: BinaryOp, a: f64, b: f64) -> (ClassicalType, u64) {
+    use BinaryOp::*;
+    let float = |x: f64| (ClassicalType::Float, x.to_bits());
+    let bool = |x: bool| (ClassicalType::Bool, u64::from(x));
+    match op {
+        Add => float(a + b),
+        Sub => float(a - b),
+        Mul => float(a * b),
+        Div => float(a / b),
+        Eq => bool(a == b),
+        Ne => bool(a != b),
+        Lt => bool(a < b),
+        Le => bool(a <= b),
+        Gt => bool(a > b),
+        Ge => bool(a >= b),
+        // `push` refuses every other operator on a `Float`.
+        BitAnd | BitOr | BitXor | LogicAnd | LogicOr | Shl | Shr => {
+            unreachable!("typing refuses {op:?} on a float")
+        }
+    }
+}
+
 /// What a [`Op::Store`](crate::Op::Store) writes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -472,6 +625,9 @@ pub enum Target {
     /// A register of clbits, a `Uint` of its length: the value's low bits, bit `i` into
     /// `clbits[i]`.
     Register(Vec<Clbit>),
+    /// Bit `index` of a `Uint` variable, a `Bool`; the other bits keep their value. A
+    /// literal index past the width is refused by `push`, a computed one fails the run.
+    Index(Var, Expr),
 }
 
 impl Target {
@@ -490,7 +646,46 @@ impl Target {
                 check_clbits(clbits, num_clbits)?;
                 Ok(ClassicalType::Uint(clbits.len() as u8))
             }
+            Target::Index(var, index) => {
+                Expr::index(Expr::Var(*var), index.clone()).ty(num_clbits, vars)
+            }
         }
+    }
+
+    /// Writes `value` (already evaluated) into the target: a variable takes it, a clbit
+    /// its truth, a register its low bits, an `Index` one bit of its variable (the index
+    /// evaluated on the state before the write).
+    pub fn write(
+        &self,
+        value: u64,
+        register: &mut [bool],
+        decls: &[VarDecl],
+        values: &mut [u64],
+    ) -> Result<(), EvalError> {
+        match self {
+            Target::Var(var) => values[var.0 as usize] = value,
+            Target::Clbit(c) => register[*c] = value != 0,
+            Target::Register(clbits) => {
+                for (i, &c) in clbits.iter().enumerate() {
+                    register[c] = value >> i & 1 == 1;
+                }
+            }
+            Target::Index(var, index) => {
+                let env = Env {
+                    register,
+                    decls,
+                    values,
+                };
+                let k = index.eval(&env)?;
+                let width = decls[var.0 as usize].ty.width();
+                if k >= u64::from(width) {
+                    return Err(EvalError::IndexOutOfRange { index: k, width });
+                }
+                let slot = &mut values[var.0 as usize];
+                *slot = *slot & !(1 << k) | u64::from(value != 0) << k;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -500,6 +695,7 @@ pub(crate) fn store_accepts(target: ClassicalType, value: ClassicalType) -> bool
     match (target, value) {
         (ClassicalType::Bool, ClassicalType::Bool) => true,
         (ClassicalType::Uint(n), ClassicalType::Uint(m)) => m <= n,
+        (ClassicalType::Float, ClassicalType::Float) => true,
         _ => false,
     }
 }
@@ -521,7 +717,13 @@ impl Value {
                 check_clbits(clbits, num_clbits)?;
                 Ok(clbits.len() as u8)
             }
-            Value::Expr(e) => Ok(e.ty(num_clbits, vars)?.width()),
+            Value::Expr(e) => match e.ty(num_clbits, vars)? {
+                ClassicalType::Float => Err(type_error(
+                    "a switch value is a bool or a uint, got float[64] (cast it explicitly)"
+                        .to_string(),
+                )),
+                ty => Ok(ty.width()),
+            },
         }
     }
 

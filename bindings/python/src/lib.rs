@@ -459,6 +459,10 @@ fn expr_text(expr: &Expr) -> String {
             ty: ClassicalType::Bool,
             value,
         } => (*value != 0).to_string(),
+        Expr::Literal {
+            ty: ClassicalType::Float,
+            value,
+        } => format!("{:?}", f64::from_bits(*value)),
         Expr::Literal { value, .. } => value.to_string(),
         Expr::Clbit(c) => format!("clbit{c}"),
         Expr::Register(clbits) => format!("register{clbits:?}"),
@@ -467,6 +471,7 @@ fn expr_text(expr: &Expr) -> String {
             let sign = match op {
                 UnaryOp::BitNot => "~",
                 UnaryOp::LogicNot => "!",
+                UnaryOp::Negate => "-",
             };
             format!("{sign}{}", expr_text(operand))
         }
@@ -493,6 +498,7 @@ fn expr_text(expr: &Expr) -> String {
             format!("({} {sign} {})", expr_text(lhs), expr_text(rhs))
         }
         Expr::Cast(ty, operand) => format!("{ty}({})", expr_text(operand)),
+        Expr::Index(target, index) => format!("{}[{}]", expr_text(target), expr_text(index)),
     }
 }
 
