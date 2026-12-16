@@ -14,6 +14,7 @@ fn number(angle: Angle) -> String {
         Angle::Value(v) => format!("{v:?}"),
         Angle::Param { index, coeff: 1.0 } => format!("p{index}"),
         Angle::Param { index, coeff } => format!("{coeff:?}*p{index}"),
+        Angle::Loop { .. } => unreachable!("to_qasm3 refuses loop angles before it writes"),
     }
 }
 
@@ -83,11 +84,20 @@ fn gate_text(gate: Gate) -> String {
 /// identifier or is one the program already uses (`c`, `q`, `p<k>`, a gate or keyword).
 pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
     let mut switch_count = 0usize;
+    let mut loop_angle = false;
     circuit.visit_ops(&mut |op| {
         if matches!(op, Op::Switch { .. }) {
             switch_count += 1;
         }
+        loop_angle |= matches!(op.angle(), Some(Angle::Loop { .. }));
     });
+    if loop_angle {
+        return Err(ExportError {
+            message: "a gate angle that uses a for loop variable cannot be exported to \
+                      OpenQASM 3 yet"
+                .into(),
+        });
+    }
     let mut out = String::from("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n");
     // Writing to a String cannot fail.
     for k in 0..circuit.num_params() {

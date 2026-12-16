@@ -3,15 +3,17 @@
 //! `docs/control-flow.md`).
 
 use crate::SimError;
-use qcore_ir::{Condition, Env, Op, VarDecl};
+use qcore_ir::{Angle, Condition, Env, Op, VarDecl};
+use std::borrow::Cow;
 
 /// What an open body is, and what happens at its end.
 #[derive(Clone, Debug)]
 enum Kind<'c> {
     /// The circuit's own ops, or a body an `IfElse` or `Switch` selected: closes.
     Body,
-    /// A `For` body with this many iterations still to run after the current one.
-    For(u64),
+    /// A `For` body: `left` iterations still to run after the current one, whose loop
+    /// value is `value`; the next one's is `value + step`.
+    For { left: u64, value: i64, step: i64 },
     /// A `While` body: its condition is checked again; `iterations` counts the
     /// iterations of this entry so far.
     While {
@@ -98,7 +100,7 @@ impl<'c> Frames<'c> {
     /// the variables when its block is reached and carrying out each `Store` (which may
     /// write `register`); `None` at the end of the circuit. Fails when a
     /// `While` entry would start more than `max_while_iterations` iterations.
-    pub(crate) fn next(&mut self, register: &mut [bool]) -> Result<Option<&'c Op>, SimError> {
+    pub(crate) fn next(&mut self, register: &mut [bool]) -> Result<Option<Cow<'c, Op>>, SimError> {
         self.next_with(register, |_| Ok(()))
     }
 
@@ -112,7 +114,7 @@ impl<'c> Frames<'c> {
         &mut self,
         register: &mut [bool],
         mut before_read: impl FnMut(&mut [bool]) -> Result<(), SimError>,
-    ) -> Result<Option<&'c Op>, SimError> {
+    ) -> Result<Option<Cow<'c, Op>>, SimError> {
         loop {
             let Some(top) = self.stack.last_mut() else {
                 return Ok(None);
@@ -156,7 +158,14 @@ impl<'c> Frames<'c> {
                 Op::For { range, body } => {
                     let len = range.len();
                     if len > 0 {
-                        self.open(body, Kind::For(len - 1));
+                        self.open(
+                            body,
+                            Kind::For {
+                                left: len - 1,
+                                value: range.start,
+                                step: range.step,
+                            },
+                        );
                     }
                 }
                 Op::Switch {
@@ -187,9 +196,29 @@ impl<'c> Frames<'c> {
                         top.next = top.ops.len();
                     }
                 }
-                _ => return Ok(Some(op)),
+                _ => return self.bind_loop_angle(op).map(Some),
             }
         }
+    }
+
+    /// `op` as it runs here: a gate whose angle is an [`Angle::Loop`] becomes a copy with
+    /// the angle bound to the value of its `For` (`docs/classical-extensions.md`, D3), so
+    /// what follows sees numeric gates only; every other op is handed out as it is.
+    fn bind_loop_angle(&self, op: &'c Op) -> Result<Cow<'c, Op>, SimError> {
+        let Some(Angle::Loop { up, .. }) = op.angle() else {
+            return Ok(Cow::Borrowed(op));
+        };
+        let value = self
+            .stack
+            .iter()
+            .rev()
+            .filter_map(|f| match f.kind {
+                Kind::For { value, .. } => Some(value),
+                _ => None,
+            })
+            .nth(usize::from(up))
+            .ok_or(SimError::LoopVarOutOfScope { up })?;
+        Ok(Cow::Owned(op.bind_loop_angle(value)))
     }
 
     fn env<'a>(&'a self, register: &'a [bool]) -> Env<'a> {
@@ -227,8 +256,13 @@ impl<'c> Frames<'c> {
         };
         let top = self.stack.last_mut().expect("called with an open body");
         match top.kind {
-            Kind::For(left) if left > 0 => {
-                top.kind = Kind::For(left - 1);
+            Kind::For { left, value, step } if left > 0 => {
+                // Still inside the range: `value + step` is its next value, an `i64`.
+                top.kind = Kind::For {
+                    left: left - 1,
+                    value: value + step,
+                    step,
+                };
                 top.next = 0;
             }
             Kind::While {
@@ -301,7 +335,7 @@ mod tests {
             let mut f = Frames::new(c.ops(), u64::MAX, c.vars());
             let mut out = Vec::new();
             while let Some(op) = f.next(&mut register).unwrap() {
-                out.push(op.clone());
+                out.push(op.into_owned());
             }
             out
         };
@@ -327,7 +361,7 @@ mod tests {
         let mut f = Frames::new(c.ops(), 100, c.vars());
         let mut out = Vec::new();
         while let Some(op) = f.next(register)? {
-            out.push(op.clone());
+            out.push(op.into_owned());
         }
         Ok(out)
     }
@@ -410,8 +444,8 @@ mod tests {
         // The state belongs to the cursor: a clone carries its own copy.
         let mut a = Frames::new(c.ops(), 10, c.vars());
         let b = a.clone();
-        assert_eq!(a.next(&mut [false]).unwrap(), Some(&h(0)));
+        assert_eq!(a.next(&mut [false]).unwrap(), Some(Cow::Borrowed(&h(0))));
         let mut b = b;
-        assert_eq!(b.next(&mut [false]).unwrap(), Some(&h(0)));
+        assert_eq!(b.next(&mut [false]).unwrap(), Some(Cow::Borrowed(&h(0))));
     }
 }
