@@ -7,6 +7,28 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M23, second-order gradients and higher-accuracy time evolution, designed in
+[docs/variational-extensions.md](docs/variational-extensions.md)
+([#318](https://github.com/itopall/Q-Core/issues/318),
+[#321](https://github.com/itopall/Q-Core/pull/321)). Counts per seed of existing
+circuits are unchanged.
+
+### Added
+
+- **Hessians, metric tensor and natural gradient**
+  ([#331](https://github.com/itopall/Q-Core/issues/331)): `qcore_rt::hessian` (exact,
+  parameter-shift on the adjoint gradient, `StateVector::adjoint_hessian`),
+  `qcore_rt::parameter_shift_hessian` (second-order shift rule on the estimator, with
+  standard errors), `qcore_rt::metric_tensor` (Fubini–Study metric,
+  `StateVector::metric_tensor`) and `qcore_rt::natural_gradient` (Cholesky solve of
+  `(g + εI) x = ∇⟨O⟩`); results are bitwise independent of the thread count.
+
+### Changed
+
+- `SimError` gains `NotPositiveDefinite { pivot }` and `InvalidRegularization`
+  ([#331](https://github.com/itopall/Q-Core/issues/331)); an exhaustive `match` on
+  `SimError` needs the two new arms.
+
 Milestone M19, the quantum director for games, designed in
 [docs/director.md](docs/director.md)
 ([#273](https://github.com/itopall/Q-Core/issues/273),

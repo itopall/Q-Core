@@ -955,8 +955,10 @@ impl branch::Walker for Walker<'_> {
 }
 
 mod gradient;
+mod second_order;
 
 pub use gradient::Gradient;
+pub use second_order::Hessian;
 
 #[cfg(test)]
 mod dm_layout_bench;

@@ -23,7 +23,7 @@ pub use noise::{
 };
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
-pub use statevector::{Gradient, SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
+pub use statevector::{Gradient, Hessian, SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
 
 use qcore_ir::{Circuit, Op, Qubit};
 use std::fmt;
@@ -125,6 +125,14 @@ pub enum SimError {
         value: u64,
         ty: qcore_ir::ClassicalType,
     },
+    /// A natural-gradient solve met a matrix `g + εI` that is not positive definite:
+    /// the Cholesky pivot of row `pivot` was not above `1e-12` times the largest
+    /// diagonal entry (`docs/variational-extensions.md`, D3).
+    NotPositiveDefinite {
+        pivot: usize,
+    },
+    /// A natural-gradient regularisation `ε` that is negative or not finite.
+    InvalidRegularization,
 }
 
 /// Checks the classical state a carrying run entry is given against `circuit`: one
@@ -233,6 +241,13 @@ impl fmt::Display for SimError {
             ),
             SimError::ValueOutOfRange { value, ty } => {
                 write!(f, "value {value} does not fit the variable's type {ty}")
+            }
+            SimError::NotPositiveDefinite { pivot } => write!(
+                f,
+                "the regularised metric is not positive definite (pivot {pivot}); raise the regularization"
+            ),
+            SimError::InvalidRegularization => {
+                write!(f, "the regularization must be finite and at least 0")
             }
             SimError::LoopLimit { max } => {
                 write!(f, "a while loop ran more than {max} iterations in one entry")
