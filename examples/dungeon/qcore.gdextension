@@ -1,0 +1,12 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.1
+reloadable = true
+
+[libraries]
+linux.debug.x86_64 = "res://../../bindings/godot/target/debug/libqcore_godot.so"
+linux.release.x86_64 = "res://../../bindings/godot/target/release/libqcore_godot.so"
+macos.debug = "res://../../bindings/godot/target/debug/libqcore_godot.dylib"
+macos.release = "res://../../bindings/godot/target/release/libqcore_godot.dylib"
+windows.debug.x86_64 = "res://../../bindings/godot/target/debug/qcore_godot.dll"
+windows.release.x86_64 = "res://../../bindings/godot/target/release/qcore_godot.dll"
