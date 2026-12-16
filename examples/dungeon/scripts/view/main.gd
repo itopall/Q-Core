@@ -1,6 +1,6 @@
 extends Node2D
 
-# Minimal view of the run (slice 2): draws the floor and the player and maps the
+# Minimal view of the run (slices 2-3): draws the floor, enemies and the player and maps the
 # keyboard to run inputs. It holds no rule; the full view, side panel and debug
 # overlays come with slice 5 (docs/dungeon.md D5).
 #
@@ -16,6 +16,12 @@ const KEY_DIRS: Dictionary = {
 	KEY_RIGHT: "E", KEY_D: "E",
 	KEY_DOWN: "S", KEY_S: "S",
 	KEY_LEFT: "W", KEY_A: "W",
+}
+
+const ENEMY_COLORS: Dictionary = {
+	"rat": Color(0.65, 0.5, 0.35),
+	"guard": Color(0.85, 0.35, 0.3),
+	"brute": Color(0.7, 0.2, 0.6),
 }
 
 var state = null
@@ -43,6 +49,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if KEY_DIRS.has(key.keycode):
 		var dir: String = KEY_DIRS[key.keycode]
 		_last_events = state.attack(dir) if key.shift_pressed else state.move(dir)
+	elif key.keycode == KEY_ENTER and state.outcome != "":
+		new_run(int(Time.get_unix_time_from_system()))
+		return
 	elif key.keycode == KEY_SPACE:
 		_last_events = state.wait()
 	else:
@@ -54,9 +63,10 @@ func _refresh() -> void:
 	if state == null:
 		_status.text = "QCoreDirector unavailable: build bindings/godot first"
 		return
-	_status.text = "Seed %d   Floor %d   HP %d/%d   Turn %d   %s" % [
+	var over: String = "   YOU DIED (Enter: new run)" if state.outcome == "lost" else ""
+	_status.text = "Seed %d   Floor %d   HP %d/%d   Turn %d%s\n%s" % [
 		state.run_seed, state.floor_number, state.player_hp, RunState.PLAYER_MAX_HP,
-		state.turn, ", ".join(_last_events)
+		state.turn, over, ", ".join(_last_events)
 	]
 	queue_redraw()
 
@@ -76,5 +86,8 @@ func _draw() -> void:
 				_:
 					color = Color(0.07, 0.07, 0.08)
 			draw_rect(Rect2(ORIGIN + Vector2(x, y) * TILE, Vector2(TILE - 1, TILE - 1)), color)
+	for e in state.alive_enemies():
+		var ep: Vector2 = ORIGIN + Vector2(e.pos) * TILE
+		draw_rect(Rect2(ep + Vector2(3, 3), Vector2(TILE - 7, TILE - 7)), ENEMY_COLORS.get(e.kind, Color.RED))
 	var p: Vector2 = ORIGIN + Vector2(state.player_pos) * TILE
 	draw_rect(Rect2(p + Vector2(3, 3), Vector2(TILE - 7, TILE - 7)), Color(0.3, 0.7, 1.0))
