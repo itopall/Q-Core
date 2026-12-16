@@ -3,7 +3,7 @@
 //! `docs/control-flow.md`).
 
 use crate::SimError;
-use qcore_ir::{Angle, Condition, Env, Op, Target, VarDecl};
+use qcore_ir::{Angle, Condition, Env, Op, VarDecl};
 use std::borrow::Cow;
 
 /// What an open body is, and what happens at its end.
@@ -184,15 +184,7 @@ impl<'c> Frames<'c> {
                 Op::Store { target, value } => {
                     before_read(register)?;
                     let v = value.eval(&self.env(register))?;
-                    match target {
-                        Target::Var(var) => self.values[var.0 as usize] = v,
-                        Target::Clbit(c) => register[*c] = v != 0,
-                        Target::Register(clbits) => {
-                            for (i, &c) in clbits.iter().enumerate() {
-                                register[c] = v >> i & 1 == 1;
-                            }
-                        }
-                    }
+                    target.write(v, register, self.decls, &mut self.values)?;
                 }
                 Op::Break => {
                     self.unwind_to_loop()?;

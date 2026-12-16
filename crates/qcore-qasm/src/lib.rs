@@ -26,18 +26,23 @@
 //!   qubit declared so far without operands) becomes one `Op::Delay` per qubit;
 //!   `to_qasm3` writes it back as Qiskit does (`delay[100.0ns] q[0];`, `delay[20dt]`);
 //! - classical control flow as Qiskit writes it: `if … else`, `while`, `for int _ in
-//!   [a:b]` / `[a:s:b]` (inclusive end; the body may not use the loop variable),
+//!   [a:b]` / `[a:s:b]` (inclusive end; the loop variable may appear only in gate
+//!   angles, as an affine form `a*i + b` over the loop variables and parameters (M21)),
 //!   `break`, `continue`, and `int x;` … `x = c;` `switch (x) { case … default … }`;
 //! - classical variables and expressions (M15): `bool b;` and `uint[n] u;` (with an
 //!   initial value, or Qiskit's declare-then-assign form), assignments to a variable,
 //!   a clbit `c[i]` or a register `c`, expressions over clbits, registers, variables
 //!   and integer literals with OpenQASM's operator precedence (`! ~`, `* /`, `+ -`,
 //!   `<< >>`, `< <= > >=`, `== !=`, `&`, `^`, `|`, `&&`, `||`) and the casts `bool(e)`
-//!   and `uint[n](e)`, used as `if` / `while` conditions and `switch` values.
+//!   and `uint[n](e)`, used as `if` / `while` conditions and `switch` values;
+//! - float variables and bit access (M21, `docs/classical-extensions.md`): `float[64] x;`
+//!   with float literals as Python's `repr` writes them (`1.5`, `1e-05`), unary minus
+//!   on a float, the cast `float[64](e)`, and `u[k]` / `c[k]` reads and `u[k] = e;`
+//!   stores of one bit, `k` any `uint` expression.
 //!
-//! Everything else (`input` variables other than `float[64]`, floating-point and
-//! angle variables, `duration`/`stretch` values, non-integer powers) is rejected with
-//! a line and column.
+//! Everything else (`input` variables other than `float[64]`, angle variables,
+//! `duration`/`stretch` values, non-integer powers) is rejected with a line and
+//! column.
 
 mod export;
 mod lexer;
@@ -251,9 +256,9 @@ c[2] = measure b[0];
                 "unknown parameter or constant `theta`",
             ),
             (
-                "qubit[1] q;\nfloat[64] t = 0.5;",
+                "qubit[1] q;\nfloat[32] x = 0.5;",
                 2,
-                "`float` is not supported",
+                "the only float width is 64",
             ),
             ("qubit[1] q;\nx q[1];", 2, "out of range"),
             ("qubit[1] q;\nx r[0];", 2, "undeclared register"),

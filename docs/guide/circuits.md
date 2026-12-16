@@ -186,8 +186,8 @@ print([line for line in c.to_qasm3().splitlines() if line.startswith("if")])  # 
 
 ## Classical variables and expressions
 
-`c.var(name, ty, init=0)` declares a variable of type `"bool"` or `"uint[n]"` (n from 1
-to 64) and returns a `Var`. It holds `init` when every run, and every `Session.apply`,
+`c.var(name, ty, init=0)` declares a variable of type `"bool"`, `"uint[n]"` (n from 1
+to 64) or `"float"` and returns a `Var`. It holds `init` when every run, and every `Session.apply`,
 starts (unless the session [shares](sessions.md#keeping-a-score-classical-state-across-calls) it), and it is not
 part of the counts or the memory: it exists to steer the circuit.
 `c.store(target, value)` writes an expression to a `Var`, to one clbit (a `bool`) or to a
@@ -243,6 +243,53 @@ print([line for line in c.to_qasm3().splitlines() if "tries" in line])  # OpenQA
 `from_qasm3` reads them back, so a Qiskit circuit built with `add_var` and `store` runs
 here; an expression or store may name the whole register `c` or single clbits in the
 text, not a part of the register.
+
+### Floats, single bits and loop angles
+
+`c.var(name, "float", init)` declares a 64-bit IEEE float (`float[64]` in OpenQASM 3),
+and a Python `float` in an expression is a float literal. Floats take `+`, `-`, `*`,
+`/`, comparisons and unary minus (`-x`, also `expr.negate`); a float and a `uint` do not
+mix without `expr.cast`, which truncates a float toward zero and fails the run when the
+value does not fit. `u[k]` (or `expr.index(u, k)`) reads bit `k` of a `uint` as a `bool`,
+and `c.store(v[k], value)` writes one bit of a variable `v`.
+
+A gate in a `for_loop` body reads the loop's value through `qcore.LoopVar()`, built like
+a `Param`: `0.1 + 0.2 * qcore.LoopVar()` is the angle `0.1 + 0.2·i` in the iteration
+where the loop holds `i`. `qcore.LoopVar(1)` reads the loop one level further out.
+Each iteration binds the angle when the gate runs, so the loop gives what the unrolled
+circuit gives; the stabilizer backend refuses loop angles, as it refuses any angle it
+cannot check is Clifford.
+
+<!-- example: bindings/python/examples/loop_angles.py -->
+```python
+"""Loop angles, float variables and single bits of a uint."""
+
+import qcore
+
+c = qcore.Circuit(1, 2)  # clbit 0: the qubit; clbit 1: a flag computed from variables
+# Each iteration rotates by 0.1 + 0.2 * i, where i is the loop's value: 0, 1, 2, 3.
+body = c.body(loop_body=True)
+body.ry(0.1 + 0.2 * qcore.LoopVar(), 0)
+c.for_loop(range(4), body)
+c.measure(0, 0)
+
+total = c.var("total", "float", 0.1 * 4 + 0.2 * (0 + 1 + 2 + 3))  # the summed angle
+flags = c.var("flags", "uint[4]")
+c.store(flags[2], -total < -1.5)  # set bit 2 of flags: the sum exceeds 1.5
+c.store(1, flags[2])
+
+print(qcore.run(c, 1000, seed=5))  # keys: flag, then the qubit
+_, probabilities, _ = qcore.outcome_average(c)  # exact: sin(1.6 / 2) ** 2 for "1"
+print({k: round(p, 6) for k, p in probabilities.items()})
+print(c.to_qasm3().splitlines()[3:])  # OpenQASM 3
+```
+
+<!-- output: bindings/python/examples/loop_angles.py -->
+```text
+{'10': 474, '11': 526}
+{'10': 0.4854, '11': 0.5146}
+['qubit[1] q;', 'float[64] total;', 'uint[4] flags;', 'total = 1.6;', 'flags = 0;', 'for int _loop_i_0 in [0:3] {', '  ry(0.1 + 0.2*_loop_i_0) q[0];', '}', 'c[0] = measure q[0];', 'flags[2] = -total < -1.5;', 'c[1] = flags[2];']
+```
 
 ## Parameters
 
