@@ -114,6 +114,11 @@ pub enum SimError {
     /// A [`qcore_ir::Circuit::loop_body`] run on its own reached a top-level `Break` or
     /// `Continue`.
     JumpOutsideLoop,
+    /// A [`qcore_ir::Circuit::loop_body`] run on its own reached a gate whose
+    /// [`qcore_ir::Angle::Loop`] names a `For` that does not enclose it.
+    LoopVarOutOfScope {
+        up: u8,
+    },
     /// A `Div` met a zero divisor (`docs/classical-variables.md` D2).
     DivisionByZero,
     /// A circuit's clbits or variable declarations do not match the classical state it
@@ -233,6 +238,11 @@ impl fmt::Display for SimError {
             SimError::JumpOutsideLoop => write!(
                 f,
                 "a loop body circuit ran on its own reached `break` or `continue` outside any loop"
+            ),
+            SimError::LoopVarOutOfScope { up } => write!(
+                f,
+                "a loop body circuit ran on its own reached a loop angle of the for loop {up} \
+                 level(s) out, which does not enclose it"
             ),
             SimError::DivisionByZero => write!(f, "an expression divided by zero"),
             SimError::ClassicalStateMismatch => write!(
