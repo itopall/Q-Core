@@ -5,10 +5,10 @@ A small turn-based roguelike in which the quantum director
 player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 (M20).
 
-> **Status: slice 4 of 8.** The game plays from floor 1 to a win or a loss.
+> **Status: slice 5 of 8.** The game plays from floor 1 to a win or a loss.
 > Every enemy intent, each floor's conditions and every loot drop come from the
-> director. The full view, the run file and replay come in later slices
-> (#295, #296).
+> director, and the view has a side panel and debug overlays. The run file and
+> replay keys come in slice 6 (#296).
 
 ## Prerequisites and build
 
@@ -46,7 +46,13 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
   - **shield** (grey): blocks the next hit.
   - **whetstone** (green): +1 attack.
 - Grey crosses are spike traps. They deal 1 damage when you step on them.
-- Each run starts from the current time as its seed, which is shown at the top.
+- The new-run screen takes a seed (a whole number) to replay a run; empty picks
+  one from the clock. The side panel shows the seed, HP, attack, potions,
+  shields, gold, the turn and the last messages.
+- **F3** shows each enemy's current intent as a letter above it (P, C, F, A).
+  Hovering an enemy shows its exact intent distribution right now, from
+  `QCoreDirector.intent_distribution`. **F4** lists the floor's world factors.
+  Both are off by default; with them off, no qubit or probability appears.
 
 ## What the director decides
 
@@ -137,18 +143,25 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
   potion at 4 HP) wins on seed 12 through floors 1–3. Its event log matches a
   pinned md5, replaying its inputs rebuilds the run, its director log replays,
   and no input is accepted after the win.
-- `scenes/main.tscn` loads, runs a frame and turns a key press into a turn.
+- `scenes/main.tscn` loads and shows the new-run screen. Starting seed 42
+  hides it, and Space spends a turn. F3 and F4 turn on the overlays. P without
+  a potion says so and spends no turn. A won run shows the escape title, and
+  Enter reopens the new-run screen.
 
 ## Manual checklist (GUI)
 
-- [ ] The window opens at 1000x640. The map is drawn fully, with the status
-      line above it.
+- [ ] The window opens at 1000x640 on the new-run screen. A seed starts that
+      run, a non-number shows an error, and empty starts a random run.
+- [ ] The map, the floor title and the side panel (stats, F3/F4 state, world
+      list, messages) do not overlap or clip.
+- [ ] F3 puts intent letters over enemies, and hovering an enemy shows four
+      bars. F4 lists the world factors.
 - [ ] Arrow keys and WASD move the blue square. Walls block it and count as a
       turn (`bump`).
 - [ ] Shift+direction shows `attack:none`, and Space shows `wait`.
 - [ ] Stepping on the yellow tile shows `stairs`.
 - [ ] Chests, items and traps are drawn. Stepping on them opens, picks up or
-      hurts as described, and the status line counts potions, shields, gold and
+      hurts as described, and the side panel counts potions, shields, gold and
       attack. P drinks a potion.
 - [ ] The stairs lead to floors 2 and 3. The stairs of floor 3 show
       "YOU ESCAPED!".

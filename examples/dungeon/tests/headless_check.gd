@@ -454,18 +454,59 @@ func _check_main_scene_headless() -> void:
 	var instance: Node = (packed as PackedScene).instantiate()
 	root.add_child(instance)
 	await process_frame
+	var start_shown: bool = instance.get("_start").visible
+	_assert_cond(start_shown, "the new-run screen shows on start", "it is hidden")
+
 	instance.call("new_run", 42)
-	var key := InputEventKey.new()
-	key.keycode = KEY_SPACE
-	key.pressed = true
-	instance.call("_unhandled_key_input", key)
+	var start_hidden: bool = not instance.get("_start").visible
+	_press(instance, KEY_SPACE)
 	await process_frame
 	var turned: bool = instance.get("state").turn == 1
+	_assert_cond(
+		start_hidden and turned,
+		"starting seed 42 hides the screen and Space spends a turn",
+		"hidden=%s turned=%s" % [str(start_hidden), str(turned)]
+	)
+
+	_press(instance, KEY_F3)
+	_press(instance, KEY_F4)
+	await process_frame
+	var panel_text: String = instance.get("_panel").text
+	_assert_cond(
+		instance.get("show_intents") and instance.get("show_world") and panel_text.contains("World:"),
+		"F3 and F4 turn on the intent and world overlays",
+		"panel=%s" % panel_text
+	)
+	_press(instance, KEY_P)
+	var log_text: String = instance.get("_log").text
+	_assert_cond(
+		log_text.contains("no potion") and instance.get("state").turn == 1,
+		"P without a potion says so and spends no turn",
+		"log=%s" % log_text
+	)
+
+	# Drive the winning stairs run through the scene's state and check the end screen.
+	var won = _stairs_bot_run(WIN_SEED)
+	instance.set("state", won)
+	instance.call("_refresh")
+	_press(instance, KEY_ENTER)
+	await process_frame
+	var title: String = instance.get("_title").text
+	var reopened: bool = instance.get("_start").visible
+	var note: String = instance.get("_start_note").text
+	_assert_cond(
+		title.contains("ESCAPED") and reopened and note.contains("escaped"),
+		"a won run shows the escape title and Enter reopens the new-run screen",
+		"title=%s note=%s" % [title, note]
+	)
+
 	instance.queue_free()
 	await process_frame
-	_assert_cond(
-		turned,
-		"load and run scenes/main.tscn headless (frame + a key)",
-		"the Space key did not spend a turn"
-	)
 	_scene_check_finished = true
+
+
+func _press(instance: Node, keycode: Key) -> void:
+	var key := InputEventKey.new()
+	key.keycode = keycode
+	key.pressed = true
+	instance.call("_unhandled_key_input", key)
