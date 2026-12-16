@@ -5,11 +5,14 @@ extends Node2D
 #
 # Keys: arrows or WASD move (moving into an enemy attacks it); Shift+direction
 # attacks; Space waits; P drinks a potion; F3 shows enemy intents (hover an enemy
-# for its intent distribution); F4 shows the floor's world factors; Enter opens the
-# new-run screen once the run is over.
+# for its intent distribution); F4 shows the floor's world factors; F8 saves the run
+# file; F9 checks the run (director replay and full-run replay); F10 tampers with a
+# copy of the run and shows where the check rejects it; Enter opens the new-run
+# screen once the run is over (the run file is saved then too).
 
 const RunState = preload("res://scripts/game/run_state.gd")
 const DungeonMap = preload("res://scripts/game/dungeon_map.gd")
+const RunFile = preload("res://scripts/game/run_file.gd")
 
 const TILE: int = 20
 const ORIGIN: Vector2 = Vector2(10, 70)
@@ -161,8 +164,31 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			return
 	if state == null:
 		return
+	match key.keycode:
+		KEY_F8:
+			var path: String = RunFile.save(state)
+			_add_messages(["Run saved: %s" % ProjectSettings.globalize_path(path)] if path != "" else ["Saving failed."])
+			_refresh()
+			return
+		KEY_F9:
+			_add_messages([_check_message(RunFile.verify(RunFile.to_text(state)))])
+			_refresh()
+			return
+		KEY_F10:
+			var tampered: Dictionary = RunFile.tamper(RunFile.to_text(state))
+			if tampered.has("error"):
+				_add_messages(["Tamper demo: " + str(tampered["error"])])
+			else:
+				var res: Dictionary = RunFile.verify(tampered["text"])
+				_add_messages([
+					"Tamper demo: changed line %d." % tampered["line"],
+					_check_message(res),
+				])
+			_refresh()
+			return
 	if state.outcome != "":
 		if key.keycode == KEY_ENTER:
+			RunFile.save(state)
 			_show_start_screen("Last run: %s on floor %d after %d turns (seed %d)." % [
 				"escaped" if state.outcome == "won" else "died",
 				state.floor_number, state.turn, state.run_seed
@@ -227,6 +253,17 @@ func _describe(events: Array[String]) -> PackedStringArray:
 	return out
 
 
+func _check_message(res: Dictionary) -> String:
+	if res.has("error"):
+		return "Replay REJECTED at line %d: %s" % [int(res.get("line", 0)), str(res["error"])]
+	var text: String = "Replay OK: %d lines, %d decisions, %d turns." % [
+		int(res["lines"]), int(res["decisions"]), int(res["turns"])
+	]
+	if res.has("warning"):
+		text += " (" + str(res["warning"]) + ")"
+	return text
+
+
 func _enemy_name(tag: String) -> String:
 	var i: int = tag.trim_prefix("e").to_int()
 	if state != null and i >= 0 and i < state.enemies.size():
@@ -263,6 +300,7 @@ func _refresh() -> void:
 	var lines: PackedStringArray = PackedStringArray([
 		"F3  intents: %s" % ("on" if show_intents else "off"),
 		"F4  world: %s" % ("on" if show_world else "off"),
+		"F8 save  F9 check  F10 tamper",
 	])
 	if show_world:
 		lines.append("")
