@@ -163,3 +163,25 @@ fn apply_uc_ry(
 
     Ok(())
 }
+
+/// Appends a controlled `Ry(theta)` on `target` controlled by `control`,
+/// decomposed as `Ry(theta/2), CX(control, target), Ry(-theta/2), CX(control, target)`.
+///
+/// Leaves `target` unchanged when `control` is `|0⟩` and applies `Ry(theta)`
+/// when `control` is `|1⟩`. Emits no gates when `theta == 0.0`.
+pub(crate) fn append_controlled_ry(
+    circuit: &mut Circuit,
+    control: Qubit,
+    target: Qubit,
+    theta: f64,
+) -> Result<(), DirectorError> {
+    if theta == 0.0 {
+        return Ok(());
+    }
+    let half = 0.5 * theta;
+    circuit.ry(half, target)?;
+    circuit.cx(control, target)?;
+    circuit.ry(-half, target)?;
+    circuit.cx(control, target)?;
+    Ok(())
+}

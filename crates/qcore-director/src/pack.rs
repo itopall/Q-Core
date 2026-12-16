@@ -6,6 +6,7 @@ use qcore_ir::Circuit;
 use qcore_rt::Session;
 
 use crate::intent::{append_intent_ops, Disposition, Event, Intent, INTENT_QUBITS};
+use crate::prep::append_controlled_ry;
 use crate::{stream_seed, DirectorError};
 
 /// Maximum number of enemies in a single correlated pack (8 qubits total).
@@ -66,15 +67,11 @@ pub fn pack_circuit(
 
     let theta = strength * PI;
     if theta != 0.0 {
-        let half = 0.5 * theta;
         for follower in 1..members {
             for bit in 0..INTENT_QUBITS {
                 let control = bit;
                 let target = INTENT_QUBITS * follower + bit;
-                circuit.ry(half, target)?;
-                circuit.cx(control, target)?;
-                circuit.ry(-half, target)?;
-                circuit.cx(control, target)?;
+                append_controlled_ry(&mut circuit, control, target, theta)?;
             }
         }
     }

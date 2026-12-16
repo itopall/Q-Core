@@ -22,7 +22,7 @@ quantum advantage.
 | `crates/qcore-algo` | Reference algorithms; `tests/aer_*.rs` cross-check Aer |
 | `crates/qcore-qasm` | OpenQASM 3 subset `parse` / `to_qasm3`; `tests/qiskit_exports.rs` parses real Qiskit output |
 | `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check), four built-in levels |
-| `crates/qcore-director` | Quantum director for games: keyed seed streams and `prepare_distribution` (enemy intent, world, loot and replay follow) |
+| `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot (replay follows) |
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session` and `qcore-game`, plus the `QCoreSession` and `QCorePuzzle` classes |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |

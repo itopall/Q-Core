@@ -1,5 +1,5 @@
 //! Quantum director for games: keyed seed streams, state preparation, enemy
-//! intent and pack correlation.
+//! intent and packs, world model and loot.
 //!
 //! Outcome indices follow Q-Core's little-endian convention: qubit `q` is bit
 //! `q` of the basis-state index. All randomness is derived through
@@ -7,17 +7,26 @@
 //! panicking.
 
 mod intent;
+mod loot;
 mod pack;
 mod prep;
 mod seed;
+mod world;
 
 pub use intent::{
     decide_intent, event_pattern, intent_circuit, intent_distribution, Disposition, Event,
     EventKind, Intent, INTENT_QUBITS, MAX_EVENT_MAGNITUDE,
 };
+pub use loot::{
+    loot_circuit, loot_distribution, luck_with_world, roll_loot, LootItem, LootTable, LOOT_ANGLE,
+};
 pub use pack::{decide_pack, pack_circuit, pack_distribution, MAX_PACK_MEMBERS};
 pub use prep::{distribution_qubits, prepare_distribution, MAX_DISTRIBUTION_QUBITS};
 pub use seed::stream_seed;
+pub use world::{
+    generate_world, strength_for, world_circuit, world_distribution, Factor, Link, World,
+    WorldSpec, MAX_WORLD_FACTORS,
+};
 
 use std::fmt;
 
@@ -47,6 +56,34 @@ pub enum DirectorError {
     TooManyPackMembers { len: usize, max: usize },
     /// Pack `dispositions` and `events` slices had different lengths.
     PackLengthMismatch { dispositions: usize, events: usize },
+    /// A world specification was constructed with zero factors.
+    EmptyWorld,
+    /// A world specification exceeded [`MAX_WORLD_FACTORS`].
+    TooManyFactors { len: usize, max: usize },
+    /// A world factor had an empty name.
+    EmptyFactorName { index: usize },
+    /// Two world factors shared the same name.
+    DuplicateFactorName { name: String },
+    /// A factor prior probability was non-finite or outside `0.0..=1.0`.
+    InvalidPrior { value: f64 },
+    /// A world link referenced a factor index outside `0..len`.
+    LinkIndexOutOfRange {
+        link: usize,
+        index: usize,
+        len: usize,
+    },
+    /// A world link connected a factor to itself (`from == to`).
+    SelfLink { link: usize, factor: usize },
+    /// A world link strength was non-finite or outside `-1.0..=1.0`.
+    InvalidLinkStrength { value: f64 },
+    /// A requested world factor name was not present in the [`World`].
+    UnknownFactor { name: String },
+    /// A conditional probability passed to [`strength_for`] was non-finite or outside `0.0..=1.0`.
+    UnreachableConditionalProbability { value: f64 },
+    /// A loot table size was not a power of two in `2..=16`.
+    InvalidLootTableSize { len: usize },
+    /// A luck value was non-finite or outside `-1.0..=1.0` (or a luck bonus was non-finite).
+    InvalidLuck { value: f64 },
     /// Error returned by `qcore-ir` while building a circuit.
     Ir(IrError),
     /// Error returned by `qcore-sim` while simulating a circuit.
@@ -96,6 +133,58 @@ impl fmt::Display for DirectorError {
                     f,
                     "pack dispositions length ({dispositions}) does not match events length ({events})"
                 )
+            }
+            DirectorError::EmptyWorld => write!(f, "world must have at least one factor"),
+            DirectorError::TooManyFactors { len, max } => {
+                write!(f, "got {len} world factors, at most {max} are supported")
+            }
+            DirectorError::EmptyFactorName { index } => {
+                write!(f, "world factor name at index {index} must not be empty")
+            }
+            DirectorError::DuplicateFactorName { name } => {
+                write!(f, "duplicate world factor name {name:?}")
+            }
+            DirectorError::InvalidPrior { value } => {
+                write!(
+                    f,
+                    "factor prior must be finite and in 0.0..=1.0, got {value}"
+                )
+            }
+            DirectorError::LinkIndexOutOfRange { link, index, len } => {
+                write!(
+                    f,
+                    "world link {link} references factor index {index}, out of range for {len} factors"
+                )
+            }
+            DirectorError::SelfLink { link, factor } => {
+                write!(
+                    f,
+                    "world link {link} cannot connect factor {factor} to itself"
+                )
+            }
+            DirectorError::InvalidLinkStrength { value } => {
+                write!(
+                    f,
+                    "world link strength must be finite and in -1.0..=1.0, got {value}"
+                )
+            }
+            DirectorError::UnknownFactor { name } => {
+                write!(f, "unknown world factor {name:?}")
+            }
+            DirectorError::UnreachableConditionalProbability { value } => {
+                write!(
+                    f,
+                    "conditional probability must be finite and in 0.0..=1.0, got {value}"
+                )
+            }
+            DirectorError::InvalidLootTableSize { len } => {
+                write!(
+                    f,
+                    "loot table size must be a power of two in 2..=16, got {len}"
+                )
+            }
+            DirectorError::InvalidLuck { value } => {
+                write!(f, "luck must be finite and in -1.0..=1.0, got {value}")
             }
             DirectorError::Ir(err) => write!(f, "circuit error: {err}"),
             DirectorError::Sim(err) => write!(f, "simulation error: {err}"),

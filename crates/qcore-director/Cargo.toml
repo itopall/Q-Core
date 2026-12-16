@@ -1,6 +1,6 @@
 [package]
 name = "qcore-director"
-description = "Quantum director for games: keyed seed streams, state preparation, enemy intent and pack correlation."
+description = "Quantum director for games: keyed seed streams, state preparation, enemy intent and packs, world model and loot."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
