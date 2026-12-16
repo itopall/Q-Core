@@ -555,3 +555,43 @@ fn shots_match_aer_within_five_sigma() {
         }
     }
 }
+
+/// The OpenQASM 3 text Qiskit's `qasm3.dumps` wrote for each case, read by `parse`, is
+/// the circuit the Rust builder makes: it matches the reference like the builder's
+/// does, gives the same counts for a seed on every backend, and `to_qasm3` writes it
+/// back to text that parses to the same circuit.
+#[test]
+fn parsed_qiskit_text_matches_the_reference_and_the_builders() {
+    for case in cases() {
+        let name = case["name"].as_str().unwrap();
+        let parsed = qcore_qasm::parse(case["qasm"].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        check_outcome_average(name, &parsed, &case);
+        let built = build(name);
+        let mut backends: Vec<Box<dyn Backend>> = vec![
+            Box::new(StateVectorBackend::default()),
+            Box::new(MpsBackend::default()),
+            Box::new(DensityMatrixBackend::default()),
+        ];
+        if StabilizerState::check_clifford(&built).is_ok() {
+            backends.push(Box::new(StabilizerBackend::default()));
+        }
+        for backend in &backends {
+            let a = run_on(backend.as_ref(), &parsed, 500, 17).unwrap();
+            let b = run_on(backend.as_ref(), &built, 500, 17).unwrap();
+            assert_eq!(a, b, "{name} on {}", backend.name());
+        }
+        // `to_qasm3` writes one register `c` of every clbit, so a program that reads one
+        // of several registers whole (`u = c;` beside `k` and `out`) has no name for it.
+        let text = match qcore_qasm::to_qasm3(&parsed) {
+            Err(e) if name.starts_with("index_reads") => {
+                assert!(e.message.contains("whole register"), "{name}: {e}");
+                continue;
+            }
+            text => text.unwrap_or_else(|e| panic!("{name}: {e}")),
+        };
+        let again = qcore_qasm::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+        assert_eq!(qcore_qasm::to_qasm3(&again).unwrap(), text, "{name}");
+        check_outcome_average(name, &again, &case);
+    }
+}

@@ -233,11 +233,15 @@ fn build(case: &Json) -> Circuit {
         "loop_angle_break" | "loop_angle_break_damping_pauli" => loop_angle_break(),
         other => panic!("no builder for {other}"),
     };
-    let values: Vec<f64> = case["values"]
+    circuit.bind(&values(case)).unwrap()
+}
+
+/// The values the case binds its `input` parameters to.
+fn values(case: &Json) -> Vec<f64> {
+    case["values"]
         .as_array()
         .map(|v| v.iter().map(|x| x.as_f64().unwrap()).collect())
-        .unwrap_or_default();
-    circuit.bind(&values).unwrap()
+        .unwrap_or_default()
 }
 
 #[test]
@@ -389,8 +393,94 @@ fn shots_match_aer_within_five_sigma() {
     }
 }
 
+/// A loop whose value a gate angle reads is `_loop_i_<d>`, `d` its nesting depth; the
+/// angle reads `offset + coeff*_loop_i_<d>` (`docs/classical-extensions.md` D4).
 #[test]
-fn export_refuses_loop_angles_until_the_openqasm_slice() {
-    let err = to_qasm3(&loop_angles()).unwrap_err();
-    assert!(err.message.contains("for loop variable"), "{err}");
+fn export_names_each_loop_variable_by_its_depth() {
+    assert_eq!(
+        to_qasm3(&loop_angles()).unwrap(),
+        "OPENQASM 3.0;
+include \"stdgates.inc\";
+bit[2] c;
+qubit[2] q;
+h q[1];
+for int _loop_i_0 in [0:2] {
+  ry(0.1 + 0.3*_loop_i_0) q[0];
+  cp(-0.5 + 0.2*_loop_i_0) q[0], q[1];
+}
+for int _loop_i_0 in [1:2:5] {
+  rz(0.25*_loop_i_0) q[1];
+}
+h q[1];
+c[0] = measure q[0];
+c[1] = measure q[1];
+"
+    );
+    // Nested: the inner loop's value is `_loop_i_1`, the outer one's `_loop_i_0`; a loop
+    // whose value no angle reads stays `_`.
+    let text = to_qasm3(&nested_loop_angles()).unwrap();
+    assert!(
+        text.contains(
+            "for int _loop_i_0 in [0:1] {
+  for int _loop_i_1 in [1:2:3] {
+    rz(-1.0 + 0.5*_loop_i_0) q[0];
+    rz(0.25*_loop_i_1) q[0];
+    rz(_loop_i_1) q[0];
+    ry(_loop_i_0) q[0];
+"
+        ),
+        "{text}"
+    );
+    let mut c = Circuit::new(1, 0);
+    c.for_loop(
+        range(0, 2, 1),
+        vec![Op::For {
+            range: range(0, 3, 1),
+            body: vec![gate(Gate::Rx(lv(1, 2.0, 0.0)), 0)],
+        }],
+    )
+    .unwrap();
+    assert!(to_qasm3(&c).unwrap().contains(
+        "for int _loop_i_0 in [0:1] {\n  for int _ in [0:2] {\n    rx(2.0*_loop_i_0) q[0];"
+    ));
+    assert_eq!(qcore_qasm::parse(&to_qasm3(&c).unwrap()).unwrap(), c);
+}
+
+/// The OpenQASM 3 text Qiskit's `qasm3.dumps` wrote for each case, read by `parse`, is
+/// the circuit the Rust builder makes: it matches the reference like the builder's
+/// does, gives the same counts for a seed on every backend, and `to_qasm3` writes it
+/// back to text that parses to the same circuit.
+#[test]
+fn parsed_qiskit_text_matches_the_reference_and_the_builders() {
+    for case in cases() {
+        let name = case["name"].as_str().unwrap();
+        let parsed = qcore_qasm::parse(case["qasm"].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .bind(&values(&case))
+            .unwrap();
+        check_outcome_average(name, &parsed, &case);
+        let built = build(&case);
+        let backends: Vec<Box<dyn Backend>> = vec![
+            Box::new(StateVectorBackend::default()),
+            Box::new(MpsBackend::default()),
+            Box::new(DensityMatrixBackend::default()),
+        ];
+        for backend in &backends {
+            let a = run_on(backend.as_ref(), &parsed, 500, 17).unwrap();
+            let b = run_on(backend.as_ref(), &built, 500, 17).unwrap();
+            assert_eq!(a, b, "{name} on {}", backend.name());
+        }
+        let text = qcore_qasm::to_qasm3(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let again = qcore_qasm::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+        // The unbound text with its parameter writes back as it reads, too.
+        let unbound = qcore_qasm::parse(case["qasm"].as_str().unwrap()).unwrap();
+        let unbound_text = qcore_qasm::to_qasm3(&unbound).unwrap();
+        assert_eq!(
+            qcore_qasm::to_qasm3(&qcore_qasm::parse(&unbound_text).unwrap()).unwrap(),
+            unbound_text,
+            "{name}"
+        );
+        assert_eq!(qcore_qasm::to_qasm3(&again).unwrap(), text, "{name}");
+        check_outcome_average(name, &again, &case);
+    }
 }
