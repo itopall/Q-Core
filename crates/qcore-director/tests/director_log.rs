@@ -924,3 +924,60 @@ fn pack_counter_advances_and_matches_direct_calls() {
     );
     assert!(Director::replay(&log).is_ok());
 }
+
+#[test]
+fn disposition_accessor_returns_default_then_set_value() {
+    let mut dir = Director::new(11);
+    assert_eq!(dir.disposition("goblin"), Disposition::default());
+
+    let custom = Disposition::new([0.1, 0.5, 0.2, 0.2]).unwrap();
+    dir.set_disposition("goblin", custom).unwrap();
+    let log_before = dir.log();
+    assert_eq!(dir.disposition("goblin"), custom);
+    assert_eq!(dir.disposition("other"), Disposition::default());
+    assert_eq!(dir.log(), log_before);
+}
+
+#[test]
+fn pending_events_accessor_tracks_pushes_and_drains() {
+    let mut dir = Director::new(12);
+    assert!(dir.pending_events("scout").is_empty());
+
+    let e1 = Event::new(EventKind::NoiseHeard, 0.5).unwrap();
+    let e2 = Event::new(EventKind::PlayerNear, 1.0).unwrap();
+    dir.push_event("scout", e1).unwrap();
+    dir.push_event("scout", e2).unwrap();
+    assert_eq!(dir.pending_events("scout"), &[e1, e2]);
+    assert!(dir.pending_events("other").is_empty());
+
+    dir.decide("scout").unwrap();
+    assert!(dir.pending_events("scout").is_empty());
+}
+
+#[test]
+fn intent_distribution_accessor_matches_free_function_and_validates_key() {
+    let mut dir = Director::new(13);
+    let custom = Disposition::new([0.2, 0.4, 0.3, 0.1]).unwrap();
+    let ev = Event::new(EventKind::PlayerNear, 0.8).unwrap();
+
+    dir.set_disposition("guard", custom).unwrap();
+    dir.push_event("guard", ev).unwrap();
+    let log_before = dir.log();
+
+    let actual = dir.intent_distribution("guard").unwrap();
+    let expected = qcore_director::intent_distribution(&custom, &[ev]).unwrap();
+    for (a, e) in actual.iter().zip(expected.iter()) {
+        assert_eq!(a.to_bits(), e.to_bits());
+    }
+    // Calling intent_distribution must not drain events or mutate the log.
+    assert_eq!(dir.pending_events("guard"), &[ev]);
+    assert_eq!(dir.log(), log_before);
+
+    // Invalid keys are rejected.
+    assert_eq!(
+        dir.intent_distribution("bad key"),
+        Err(DirectorError::InvalidKey {
+            key: "bad key".to_owned(),
+        })
+    );
+}

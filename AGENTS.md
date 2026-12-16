@@ -24,7 +24,7 @@ quantum advantage.
 | `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check), four built-in levels |
 | `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot, and the `Director` with a replay log |
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
-| `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session` and `qcore-game`, plus the `QCoreSession` and `QCorePuzzle` classes |
+| `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`
