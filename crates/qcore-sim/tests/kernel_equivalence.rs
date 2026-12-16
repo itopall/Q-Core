@@ -662,6 +662,96 @@ fn carried_classical_state_runs_do_not_depend_on_the_execution_mode() {
     }
 }
 
+/// [`carried_state_circuit`] with a `Float` counter (`x < 4.0`, `x = x + 1.0`) in
+/// place of the `uint` one and the last condition read through `Index` (M21,
+/// `docs/classical-extensions.md`): it takes the same path, so the same ops.
+fn carried_float_state_circuit() -> Circuit {
+    let uint = carried_state_circuit();
+    let mut c = Circuit::new(8, 3);
+    let x = c.declare_float_var("x", 0.0).unwrap();
+    let mut replaced = 0;
+    for op in uint.ops() {
+        let op = match op {
+            Op::While { body, .. } => {
+                replaced += 1;
+                let mut body = body.clone();
+                body.pop();
+                body.push(Op::Store {
+                    target: Target::Var(x),
+                    value: Expr::binary(BinaryOp::Add, Expr::var(x), Expr::float(1.0)),
+                });
+                Op::While {
+                    condition: Condition::expr(Expr::binary(
+                        BinaryOp::Lt,
+                        Expr::var(x),
+                        Expr::float(4.0),
+                    )),
+                    body,
+                }
+            }
+            Op::IfElse {
+                condition: Condition::Register { clbits, .. },
+                then_ops,
+                else_ops,
+            } if clbits == &[2] => {
+                replaced += 1;
+                Op::IfElse {
+                    condition: Condition::expr(Expr::index(
+                        Expr::register(vec![0, 1, 2]),
+                        Expr::uint(2),
+                    )),
+                    then_ops: then_ops.clone(),
+                    else_ops: else_ops.clone(),
+                }
+            }
+            op => op.clone(),
+        };
+        c.push(op).unwrap();
+    }
+    assert_eq!(replaced, 2, "the loop and the c[2] condition");
+    c
+}
+
+#[test]
+fn float_and_index_runs_equal_the_uint_runs_in_every_execution_mode() {
+    // M21: a float counter and an `Index` condition steer the run exactly as the uint
+    // counter and the register condition do, so every mode gives the uint run's state
+    // and register bitwise, and the float ends at 4.0.
+    let (uint, float) = (carried_state_circuit(), carried_float_state_circuit());
+    let run = |circuit: &Circuit, options, threads: usize, seed, bits: [bool; 3], v: u64| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut sv = StateVector::zero_with(8, options).unwrap();
+                let (mut bits, mut values) = (bits.to_vec(), vec![v]);
+                sv.run_circuit_carrying(circuit, &mut SeededRng::new(seed), &mut bits, &mut values)
+                    .unwrap();
+                (sv, bits, values)
+            })
+    };
+    for (bits, n) in [([true, false, true], 1u64), ([false, true, false], 3)] {
+        for seed in 0..10 {
+            let want = run(&uint, FORCED_PARALLEL, 1, seed, bits, n);
+            for (options, threads) in [
+                (FORCED_PARALLEL, 1),
+                (FORCED_PARALLEL, 4),
+                (BLOCKED_PARALLEL, 4),
+                (BLOCKED_PARALLEL_NO_REMAP, 3),
+            ] {
+                let got = run(&float, options, threads, seed, bits, (n as f64).to_bits());
+                assert_eq!(
+                    (&got.0, &got.1),
+                    (&want.0, &want.1),
+                    "{bits:?}, n = {n}, seed {seed}, {options:?}, {threads} threads"
+                );
+                assert_eq!(got.2, [4.0f64.to_bits()]);
+            }
+        }
+    }
+}
+
 #[test]
 fn carried_classical_state_density_matrix_runs_do_not_depend_on_the_execution_mode() {
     // The density matrix runs its passes on a 2n-qubit vector with the same options,

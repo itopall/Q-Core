@@ -583,6 +583,11 @@ pub enum IrError {
     /// A `Store` value does not fit the target's type without a cast, or an `if` /
     /// `while` condition is not a `Bool`.
     StoreType(String),
+    /// A literal `Index` reaches at or past the width of the value it indexes.
+    IndexOutOfRange {
+        index: u64,
+        width: u8,
+    },
 }
 
 impl fmt::Display for IrError {
@@ -664,6 +669,9 @@ impl fmt::Display for IrError {
             }
             IrError::ExprType(message) => write!(f, "expression type error: {message}"),
             IrError::StoreType(message) => write!(f, "type error: {message}"),
+            IrError::IndexOutOfRange { index, width } => {
+                write!(f, "index {index} out of range for {width} bits")
+            }
         }
     }
 }
@@ -754,7 +762,8 @@ impl Circuit {
         init: u64,
     ) -> Result<Var, IrError> {
         let name = name.into();
-        if !ty.is_valid() || !ty.fits(init) {
+        let non_finite = ty == ClassicalType::Float && !f64::from_bits(init).is_finite();
+        if !ty.is_valid() || !ty.fits(init) || non_finite {
             return Err(IrError::InitOutOfRange { name, init });
         }
         if self.vars.iter().any(|d| d.name == name) {
@@ -763,6 +772,16 @@ impl Circuit {
         let var = Var(self.vars.len() as u32);
         self.vars.push(VarDecl { name, ty, init });
         Ok(var)
+    }
+
+    /// Declares a `Float` variable holding `init` (finite) when a run starts; the same as
+    /// `declare_var(name, ClassicalType::Float, init.to_bits())`.
+    pub fn declare_float_var(
+        &mut self,
+        name: impl Into<String>,
+        init: f64,
+    ) -> Result<Var, IrError> {
+        self.declare_var(name, ClassicalType::Float, init.to_bits())
     }
 
     /// True when the circuit contains a measurement, reset or conditional block.

@@ -116,6 +116,17 @@ pub enum SimError {
     JumpOutsideLoop,
     /// A `Div` met a zero divisor (`docs/classical-variables.md` D2).
     DivisionByZero,
+    /// A `Float` cast to `to` was NaN or did not fit once truncated
+    /// (`docs/classical-extensions.md` D2); `bits` is the float's bit pattern.
+    CastOutOfRange {
+        bits: u64,
+        to: qcore_ir::ClassicalType,
+    },
+    /// An `Index` read or wrote a bit at or past its value's width.
+    IndexOutOfRange {
+        index: u64,
+        width: u8,
+    },
     /// A circuit's clbits or variable declarations do not match the classical state it
     /// was given: a session's shared register and variables (`docs/session-state.md`,
     /// D2), a register of the wrong length, an unknown variable or invalid declarations.
@@ -154,6 +165,12 @@ impl From<qcore_ir::EvalError> for SimError {
     fn from(error: qcore_ir::EvalError) -> Self {
         match error {
             qcore_ir::EvalError::DivisionByZero => SimError::DivisionByZero,
+            qcore_ir::EvalError::CastOutOfRange { bits, to } => {
+                SimError::CastOutOfRange { bits, to }
+            }
+            qcore_ir::EvalError::IndexOutOfRange { index, width } => {
+                SimError::IndexOutOfRange { index, width }
+            }
         }
     }
 }
@@ -227,6 +244,14 @@ impl fmt::Display for SimError {
                 "a loop body circuit ran on its own reached `break` or `continue` outside any loop"
             ),
             SimError::DivisionByZero => write!(f, "an expression divided by zero"),
+            SimError::CastOutOfRange { bits, to } => write!(
+                f,
+                "the float {} does not fit {to} once truncated",
+                f64::from_bits(*bits)
+            ),
+            SimError::IndexOutOfRange { index, width } => {
+                write!(f, "index {index} out of range for a {width}-bit value")
+            }
             SimError::ClassicalStateMismatch => write!(
                 f,
                 "the circuit's clbits or variables do not match the classical state it was given"
