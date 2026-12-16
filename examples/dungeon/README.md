@@ -5,11 +5,12 @@ A small turn-based roguelike in which the quantum director
 player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 (M20).
 
-> **Status: slice 7 of 8.** The game plays from floor 1 to a win or a loss.
+> **Status: done (M20).** The game plays from floor 1 to a win or a loss.
 > Every enemy intent, each floor's conditions and every loot drop come from the
 > director. A run is saved as a text file that replays and rejects tampering.
-> The magnitudes, dispositions and pack strengths below were tuned after the
-> first play-test (#297; record in `docs/dungeon.md` D8). The guide page comes next (#298).
+> The magnitudes, dispositions and pack strengths below were tuned by play
+> (record in `docs/dungeon.md` D8). Guide page:
+> [A dungeon run by the director](../../docs/guide/dungeon.md).
 
 ## Prerequisites and build
 
@@ -28,7 +29,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 2. Open `examples/dungeon/project.godot` in **Godot 4.8** (or later) and run the
    main scene (`scenes/main.tscn`).
 
-## How to play (so far)
+## How to play
 
 - Arrows or WASD move one tile. Each key press is one turn.
 - Hold **Shift** with a direction to attack that tile.
