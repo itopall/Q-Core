@@ -138,8 +138,10 @@ the cost returns is ignored), SciPy's algorithm step for step:
   one call, so every trial costs one evaluation, where SciPy counts `φ` and `φ'`
   calls apart. The sequence of trial step lengths is the same, and `evaluations` grows
   by SciPy's `φ`-call count.
-- A search that ends without an acceptable step (SciPy returns `None`) stops the run
-  with `MaxIterations` and `converged = false`, like an exhausted Armijo search.
+- A search that ends without a step meeting both conditions stops the run with
+  `MaxIterations` and `converged = false`, like an exhausted Armijo search. In SciPy
+  that is an exhausted zoom (`None` step) or 10 bracketing steps without a
+  conclusion (a step with no derivative returned).
   `max_line_search_steps` applies to `Armijo` only.
 - With `Armijo` (the default) nothing changes.
 
@@ -178,9 +180,9 @@ values agree bit for bit:
   from `(−1.2, 1)`, a quadratic whose minimum lies outside a box, standard and
   adaptive coefficients, one with an `initial_simplex`): the options, the sequence of
   evaluated points and values (recorded by wrapping the cost), `nit`, `nfev`, `x`,
-  `fun` and the final simplex. The generator fails if any sort it reproduces meets a
-  tie, since NumPy's `argsort` is not stable and the order of tied vertices would
-  depend on NumPy's sort kernel.
+  `fun` and the final simplex. NumPy's `argsort` is not stable, so the generator runs
+  SciPy through an argsort that fails when NumPy's order of tied vertices differs from a
+  stable sort (Q-Core's); ties do occur once a simplex collapses.
 - **`wolfe.json`.** For fixed functions, points and directions (Rosenbrock, a
   quadratic, a direction too long for `α = 1`, one needing the zoom and the cubic step):
   the trial step lengths, the accepted `α`, `φ`-call count, and the cases where SciPy
