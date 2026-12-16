@@ -375,6 +375,16 @@ noise, so the remaining values stay as they are until more play.
 sight, because the coupling rotates instead of copying. A copying coupling for
 `decide_pack` belongs in its own crate issue (D8).
 
+**Copying coupling (#307).** `decide_pack` now copies the leader's intent with probability
+`strength` (`docs/DESIGN.md`, "Pack coupling"). Both pack strengths stay at 0.5. Exact
+agreement at 0.5 for guards that see the player (disposition `[0.55, 0.25, 0.05, 0.15]`,
+`PlayerNear` 0.9): two guards 0.68 → 0.75 and three guards 0.52 → 0.58. Agreement
+now keeps rising with strength, so a higher strength is the next thing to try in play.
+The agreement tables and bot figures above were measured with the rotating coupling. The
+headless check's pinned md5s for the seed-42 bot run and the seed-12 winning run were
+updated: the maps, the spawns, the bot outcomes and `WIN_SEED` are unchanged. Run files
+saved before #307 no longer verify.
+
 **Run files saved before this change** no longer verify: the same inputs now meet different
 enemies, and the replay rejects the first input that no longer applies.
 

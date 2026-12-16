@@ -53,6 +53,17 @@ to the OpenQASM 3 subset; counts per seed of existing circuits are unchanged.
   `tools/sync_guide.py`), indicative release timings in `docs/director.md`, and
   milestone close-out.
 
+### Changed
+
+- **Packs copy the leader's intent**
+  ([#307](https://github.com/itopall/Q-Core/issues/307)): above strength 0, each
+  follower in `decide_pack` copies the leader's intent with probability `strength` and
+  otherwise decides from its own disposition and events. The controlled
+  `Ry(strength · π)` layer is gone: at strength 1 it gave own XOR leader, so agreement
+  fell above about 0.4. Decisions per seed change for every strength above 0. Strength 0
+  and 1-member packs keep their decisions, and the change is recorded in
+  `docs/DESIGN.md`.
+
 ### Known limitations
 
 - The enemy event angle table in `intent.rs` and `LOOT_ANGLE` in `loot.rs` are untuned

@@ -1,12 +1,12 @@
 //! Correlated multi-enemy pack circuits, distributions and decisions.
 
-use std::f64::consts::PI;
-
 use qcore_ir::Circuit;
 use qcore_rt::Session;
 
-use crate::intent::{append_intent_ops, Disposition, Event, Intent, INTENT_QUBITS};
-use crate::prep::append_controlled_ry;
+use crate::intent::{
+    append_intent_ops, intent_distribution, Disposition, Event, Intent, INTENT_QUBITS,
+};
+use crate::prep::apply_uc_ry;
 use crate::{stream_seed, DirectorError};
 
 /// Maximum number of enemies in a single correlated pack (8 qubits total).
@@ -41,11 +41,23 @@ fn validate_pack_inputs(
 /// Builds a `2 * members`-qubit circuit for a correlated pack of `1..=MAX_PACK_MEMBERS`
 /// enemies.
 ///
-/// Member `i` occupies qubits `2*i` and `2*i + 1`. Each member prepares its
-/// disposition and applies its events; then for each follower `j >= 1` and each
-/// intent bit `b` in `0..2`, a controlled `Ry(strength * pi)` rotates follower
-/// qubit `2*j + b` when leader qubit `b` (member `0`) is `|1⟩`, decomposed as
-/// `Ry(theta/2), CX(control, target), Ry(-theta/2), CX(control, target)`.
+/// Member `i` occupies qubits `2*i` and `2*i + 1`; member `0` is the leader.
+/// The leader prepares its disposition and applies its events. Each follower
+/// `j >= 1` copies the leader's intent with probability `strength` and
+/// otherwise decides on its own: given the leader's intent `l`, the follower's
+/// intent follows
+///
+/// `Q_j(f | l) = (1 - strength) * P_j(f) + strength * [f == l]`,
+///
+/// where `P_j` is [`intent_distribution`] of the follower's disposition and
+/// events. Followers are independent of each other given the leader.
+///
+/// At `strength == 0.0` every member prepares its own disposition and applies
+/// its events, with no gate between members. Above `0.0` each follower is
+/// prepared by a two-qubit distribution preparation that is uniformly
+/// controlled by the leader's qubits `0` and `1` (`Ry` and `CX` gates only), so
+/// a follower's events enter through `P_j` rather than as `Ry` gates on its
+/// qubits.
 pub fn pack_circuit(
     dispositions: &[Disposition],
     events: &[Vec<Event>],
@@ -56,27 +68,69 @@ pub fn pack_circuit(
     let members = dispositions.len();
     let mut circuit = Circuit::new(INTENT_QUBITS * members, 0);
 
-    for (member, (disposition, member_events)) in dispositions.iter().zip(events).enumerate() {
-        append_intent_ops(
-            &mut circuit,
-            INTENT_QUBITS * member,
-            disposition,
-            member_events,
-        )?;
+    if strength == 0.0 {
+        for (member, (disposition, member_events)) in dispositions.iter().zip(events).enumerate() {
+            append_intent_ops(
+                &mut circuit,
+                INTENT_QUBITS * member,
+                disposition,
+                member_events,
+            )?;
+        }
+        return Ok(circuit);
     }
 
-    let theta = strength * PI;
-    if theta != 0.0 {
-        for follower in 1..members {
-            for bit in 0..INTENT_QUBITS {
-                let control = bit;
-                let target = INTENT_QUBITS * follower + bit;
-                append_controlled_ry(&mut circuit, control, target, theta)?;
-            }
-        }
+    append_intent_ops(&mut circuit, 0, &dispositions[0], &events[0])?;
+    for (member, (disposition, member_events)) in
+        dispositions.iter().zip(events).enumerate().skip(1)
+    {
+        let own = intent_distribution(disposition, member_events)?;
+        let branches: [[f64; 4]; 4] = std::array::from_fn(|leader| {
+            std::array::from_fn(|f| {
+                let copy = if f == leader { strength } else { 0.0 };
+                (1.0 - strength) * own[f] + copy
+            })
+        });
+        append_follower(&mut circuit, INTENT_QUBITS * member, &branches)?;
     }
 
     Ok(circuit)
+}
+
+/// Prepares `branches[l]` on the follower qubits `offset` (low bit) and
+/// `offset + 1` (high bit) when the leader qubits `0` and `1` hold intent `l`.
+///
+/// Each branch is a probability vector over the four intents that sums to `1`.
+/// The high bit is prepared first under the two leader controls, then the low
+/// bit under the leader controls and the high bit; bit `j` of a uniformly
+/// controlled angle index is the state of the `j`-th control.
+fn append_follower(
+    circuit: &mut Circuit,
+    offset: usize,
+    branches: &[[f64; 4]; 4],
+) -> Result<(), DirectorError> {
+    let angle = |p0: f64, p1: f64| {
+        if p0 + p1 == 0.0 {
+            0.0
+        } else {
+            2.0 * p1.sqrt().atan2(p0.sqrt())
+        }
+    };
+
+    let high: Vec<f64> = branches
+        .iter()
+        .map(|q| angle(q[0] + q[1], q[2] + q[3]))
+        .collect();
+    apply_uc_ry(circuit, &[0, 1], offset + 1, &high)?;
+
+    let mut low = Vec::with_capacity(8);
+    for h in 0..2 {
+        for q in branches {
+            low.push(angle(q[2 * h], q[2 * h + 1]));
+        }
+    }
+    apply_uc_ry(circuit, &[0, 1, offset + 1], offset, &low)?;
+    Ok(())
 }
 
 /// Computes the exact joint probability distribution over `4^members` pack
