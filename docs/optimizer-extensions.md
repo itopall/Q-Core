@@ -1,7 +1,8 @@
 # Optimizers beyond M14 (M22): design record
 
-**Status:** proposed (#317), waiting for the owner's answers to the open points at the
-end. Scope approved in #311 (2026-12-16).
+**Status:** approved by the owner (#317, PR #320) with the proposed answer to each
+open point (recorded at the end). Scope approved in #311 (2026-12-16). Not implemented
+yet.
 
 **Goal.** The M14 optimizers (`qcore_rt::optimize`, `docs/optimizers.md`) gain a
 derivative-free simplex method (Nelder–Mead), box bounds by projection, a strong-Wolfe
@@ -42,7 +43,7 @@ impl Bounds {
   quasi-Newton step is not a convergent method, and L-BFGS-B is a separate algorithm.
 - Checked before the first evaluation: `bounds.len() == start.len()`
   (`InvalidOptions` otherwise), and `start` inside the box (`InvalidOptions`
-  otherwise; SciPy clips with a warning, and Q-Core has no warnings, open point 5).
+  otherwise; SciPy clips with a warning, and Q-Core has no warnings, owner decision 5).
   `lower == upper` is allowed and fixes that parameter.
 - **Projection** is `x_i ← min(max(x_i, lower_i), upper_i)`, NumPy's `clip` in the
   same order.
@@ -55,7 +56,7 @@ impl Bounds {
   that returns a copy with `a` set and `calibration` cleared (D5).
 - `StopReason` gains `SimplexTolerance` (Nelder–Mead's `xatol`/`fatol` stop,
   `converged = true`) and `MaxEvaluations` (Nelder–Mead's evaluation limit,
-  `converged = false`) (open point 7).
+  `converged = false`) (owner decision 7).
 - New public fields and variants break struct literals without `..Default::default()`
   and exhaustive matches on `StopReason`; the crates are at 0.x, so this ships in a
   minor release and the changelog names it.
@@ -96,7 +97,7 @@ the cost returns is ignored), SciPy's algorithm step for step:
   vertices whose values are then stale. Q-Core stops before that evaluation and moves
   no vertex it has not evaluated, so the reported simplex is always consistent
   (`MaxEvaluations`). Runs that end on the tolerance or the iteration limit are
-  unaffected (open point 6).
+  unaffected (owner decision 6).
 - **Result.** `x = v_0`, `value = f_0`. `history` has one `Step` per iteration, the
   sorted initial simplex included, with `value = f_0` and `gradient_norm = None`.
 
@@ -108,7 +109,7 @@ the cost returns is ignored), SciPy's algorithm step for step:
 - **Adam.** `x' ← clip(x − η·m̂/(√ŝ + ε))`; the moments are unchanged.
 - **SPSA.** The iterate is clipped after its step. Each perturbed point `x ± c_kΔ` is
   also clipped, so the cost never sees a point outside the box; the gradient estimate
-  keeps the nominal `2c_k` denominator, which biases it next to a wall (open point 3).
+  keeps the nominal `2c_k` denominator, which biases it next to a wall (owner decision 3).
 - **Gradient tolerance.** With bounds the stop test and `history.gradient_norm` read
   the projected gradient: component `i` is `0` where `x_i = lower_i` and `g_i > 0`, or
   `x_i = upper_i` and `g_i < 0`, and `g_i` otherwise. At a box-constrained minimum it is
@@ -159,7 +160,7 @@ the cost returns is ignored), SciPy's algorithm step for step:
   step moves each parameter by about `target_magnitude`. A flat cost (`m̄ = 0`) is an
   `InvalidOptions` error naming the calibration. The `2·steps` evaluations count in
   `evaluations` and add no `history` entry.
-- The calibration stream is separate from the iteration stream (open point 4), so
+- The calibration stream is separate from the iteration stream (owner decision 4), so
   `minimize` with `calibration` set is exactly `calibrated()` followed by `minimize`,
   and the iteration draws do not depend on whether `a` was calibrated. Qiskit's
   `SPSA.calibrate` (in `qiskit-algorithms`, not in the fixture environment) is not
@@ -169,7 +170,7 @@ the cost returns is ignored), SciPy's algorithm step for step:
 
 A new generator, `tools/gen_scipy_fixtures.py`, writes `fixtures/scipy/*.json` from
 the same environment, with `scipy==1.15.3` and `numpy==2.2.6` pinned in
-`tools/requirements-fixtures.txt` (open point 1). The test functions are written as
+`tools/requirements-fixtures.txt` (owner decision 1). The test functions are written as
 scalar Python expressions in the order the Rust tests evaluate them, so that the cost
 values agree bit for bit:
 
@@ -269,30 +270,31 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 PRs 4, 5 and 6 touch separate parts of `optimize.rs` and can be drafted in parallel
 once their prerequisites land.
 
-## Open points for the owner
+## Owner decisions (2026-12-16)
 
-Each has a proposed answer; the first alternative is named.
+The owner took the proposed answer to each point; the first alternative not taken is
+named.
 
 1. **Fixture generator.** A new `tools/gen_scipy_fixtures.py` writing
-   `fixtures/scipy/`, with `scipy==1.15.3` and `numpy==2.2.6` pinned. (Alternative:
+   `fixtures/scipy/`, with `scipy==1.15.3` and `numpy==2.2.6` pinned. (Not taken:
    extend `tools/gen_aer_fixtures.py` and write into `fixtures/aer/`, which mixes
    sources under one name.)
 2. **Where bounds live.** One shared `Bounds` type and an `Option<Bounds>` field on
-   each optimizer that supports them. (Alternative: a `bounds` argument to
+   each optimizer that supports them. (Not taken: a `bounds` argument to
    `Optimizer::minimize`, which changes the trait for every optimizer and forces L-BFGS
    to reject it at run time anyway.)
 3. **SPSA perturbations next to a wall.** Clip them, so the cost never sees a point
-   outside the box, at the price of a biased estimate there. (Alternative: evaluate
+   outside the box, at the price of a biased estimate there. (Not taken: evaluate
    them where they land, which keeps the estimate unbiased but requires the cost to
    accept points up to `c_k` outside the box.)
-4. **Calibration stream.** Its own `SeededRng` with its own seed. (Alternative: draw
+4. **Calibration stream.** Its own `SeededRng` with its own seed. (Not taken: draw
    the calibration from the start of the iteration stream, as Qiskit does, so the
    iteration draws shift when calibration is switched on.)
-5. **A start outside the box.** An `InvalidOptions` error. (Alternative: clip it
+5. **A start outside the box.** An `InvalidOptions` error. (Not taken: clip it
    silently, as SciPy does with a warning.)
 6. **Nelder–Mead's evaluation limit.** Stop before an evaluation that would pass it,
-   leaving a consistent simplex (D2). (Alternative: reproduce SciPy's stale shrink
+   leaving a consistent simplex (D2). (Not taken: reproduce SciPy's stale shrink
    values for an exact match in that case too.)
 7. **Stop reasons.** New `SimplexTolerance` and `MaxEvaluations` variants.
-   (Alternative: reuse `ValueTolerance` and `MaxIterations`, which avoids a breaking
+   (Not taken: reuse `ValueTolerance` and `MaxIterations`, which avoids a breaking
    change but blurs what stopped the run.)
