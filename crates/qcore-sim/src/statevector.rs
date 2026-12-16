@@ -819,6 +819,7 @@ impl<'c> Cursor<'c> {
             return Ok(Point::Draw { p0: 1.0 - p, p1: p });
         }
         while let Some(op) = self.frames.next(register)? {
+            let op: &Op = &op;
             if matches!(op, Op::Delay { .. }) {
                 // The identity: it neither flushes fused work nor emits a kernel, so a
                 // circuit runs bitwise as without its delays.

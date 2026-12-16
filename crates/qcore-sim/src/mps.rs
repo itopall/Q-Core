@@ -1116,6 +1116,7 @@ impl MpsState {
         if noise.is_none() && self.options.fuse {
             let mut fuser = Fuser::new(self.num_qubits());
             while let Some(op) = frames.next(clbits)? {
+                let op: &Op = &op;
                 match *op {
                     Op::Measure { qubit, clbit } => {
                         fuser.flush_qubit(self, qubit)?;
@@ -1133,6 +1134,7 @@ impl MpsState {
             return Ok(());
         }
         while let Some(op) = frames.next(clbits)? {
+            let op: &Op = &op;
             if noise::is_before(op) {
                 self.apply_errors(op, noise, rng)?;
             }
