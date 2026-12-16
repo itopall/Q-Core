@@ -3,14 +3,17 @@ extends RefCounted
 # The run file (docs/dungeon.md D6): a small hand-written text file that holds
 # everything needed to rebuild and check a run. No new dependency.
 #
-#   dungeon-run 1
+#   dungeon-run 2
+#   rules <game-rules version, RunState.RULES_VERSION>
 #   godot <Godot version string>
 #   seed <run seed>
 #   inputs <token token ...>        (or "inputs -" when there are none)
 #   director
 #   <the director log, verbatim, to the end of the file>
 #
-# Two checks read it:
+# The rules version is checked first: a file saved under other rules (or in the
+# format before the rules line, "dungeon-run 1") is rejected with that cause, since
+# its inputs would no longer replay. Then two checks read it:
 #   - QCoreDirector.replay on the director log (the director's own replay and cheat
 #     check: each decision is rebuilt from the seed and the logged events);
 #   - the full-run replay: the inputs are re-played from the seed in a fresh
@@ -19,9 +22,14 @@ extends RefCounted
 
 const RunState = preload("res://scripts/game/run_state.gd")
 
-const HEADER: String = "dungeon-run 1"
-# Line number (1-based) of the first director-log line in a run file.
-const DIRECTOR_FIRST_LINE: int = 6
+const HEADER: String = "dungeon-run 2"
+# The header of the format before the rules line (no rules version recorded).
+const HEADER_V1: String = "dungeon-run 1"
+# Line numbers (1-based) of the rules line, the inputs line and the first
+# director-log line in a run file.
+const RULES_LINE: int = 2
+const INPUTS_LINE: int = 5
+const DIRECTOR_FIRST_LINE: int = 7
 
 
 static func godot_version() -> String:
@@ -32,6 +40,7 @@ static func to_text(state) -> String:
 	var tokens: String = state.inputs_text()
 	return "\n".join([
 		HEADER,
+		"rules %d" % RunState.RULES_VERSION,
 		"godot " + godot_version(),
 		"seed %d" % state.run_seed,
 		"inputs " + (tokens if tokens != "" else "-"),
@@ -39,24 +48,32 @@ static func to_text(state) -> String:
 	]) + "\n" + state.director.log()
 
 
-# Returns {seed, inputs, godot, director_log} or {error, line}.
+# Returns {rules, seed, inputs, godot, director_log} or {error, line}.
 static func parse(text: String) -> Dictionary:
 	var lines: PackedStringArray = text.split("\n")
+	if lines.size() > 0 and lines[0] == HEADER_V1:
+		return {
+			"error": "run file has no rules version (saved before rules versions were recorded), this build uses %d" % RunState.RULES_VERSION,
+			"line": 1,
+		}
 	if lines.size() < DIRECTOR_FIRST_LINE or lines[0] != HEADER:
 		return {"error": "not a dungeon run file (expected '%s')" % HEADER, "line": 1}
-	if not lines[1].begins_with("godot "):
-		return {"error": "expected 'godot <version>'", "line": 2}
-	if not lines[2].begins_with("seed ") or not lines[2].substr(5).is_valid_int():
-		return {"error": "expected 'seed <integer>'", "line": 3}
-	if not lines[3].begins_with("inputs "):
-		return {"error": "expected 'inputs <tokens>'", "line": 4}
-	if lines[4] != "director":
-		return {"error": "expected 'director'", "line": 5}
-	var inputs: String = lines[3].substr(7)
+	if not lines[1].begins_with("rules ") or not lines[1].substr(6).is_valid_int():
+		return {"error": "expected 'rules <integer>'", "line": RULES_LINE}
+	if not lines[2].begins_with("godot "):
+		return {"error": "expected 'godot <version>'", "line": 3}
+	if not lines[3].begins_with("seed ") or not lines[3].substr(5).is_valid_int():
+		return {"error": "expected 'seed <integer>'", "line": 4}
+	if not lines[4].begins_with("inputs "):
+		return {"error": "expected 'inputs <tokens>'", "line": INPUTS_LINE}
+	if lines[5] != "director":
+		return {"error": "expected 'director'", "line": 6}
+	var inputs: String = lines[4].substr(7)
 	var director_lines: PackedStringArray = lines.slice(DIRECTOR_FIRST_LINE - 1)
 	return {
-		"godot": lines[1].substr(6),
-		"seed": lines[2].substr(5).to_int(),
+		"rules": lines[1].substr(6).to_int(),
+		"godot": lines[2].substr(6),
+		"seed": lines[3].substr(5).to_int(),
 		"inputs": "" if inputs == "-" else inputs,
 		"director_log": "\n".join(director_lines),
 	}
@@ -70,6 +87,11 @@ static func verify(text: String) -> Dictionary:
 	var run: Dictionary = parse(text)
 	if run.has("error"):
 		return run
+	if int(run["rules"]) != RunState.RULES_VERSION:
+		return {
+			"error": "run file was saved with rules version %d, this build uses %d" % [int(run["rules"]), RunState.RULES_VERSION],
+			"line": RULES_LINE,
+		}
 	var replay: Dictionary = QCoreDirector.replay(run["director_log"])
 	if replay.has("error"):
 		var line: int = int(replay.get("line", 0))
@@ -81,7 +103,7 @@ static func verify(text: String) -> Dictionary:
 	if state == null:
 		return {"error": "QCoreDirector unavailable", "line": 0}
 	if not state.apply_inputs(run["inputs"]):
-		return {"error": "an input was rejected while re-playing", "line": 4}
+		return {"error": "an input was rejected while re-playing", "line": INPUTS_LINE}
 	var rebuilt: PackedStringArray = state.director.log().split("\n")
 	var stored: PackedStringArray = str(run["director_log"]).split("\n")
 	for i in range(maxi(rebuilt.size(), stored.size())):
