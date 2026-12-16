@@ -1,7 +1,7 @@
 # Float variables, `Index` and loop-variable angles (M21): design record
 
-**Status:** proposed (#319); the open points at the end wait for the owner's decision.
-Scope approved in #313 (PR #316). Builds on M12 (`docs/control-flow.md`), M15
+**Status:** approved by the owner (#319, PR #322) with the proposed answer to each open
+point (recorded at the end). Scope approved in #313 (PR #316). Builds on M12 (`docs/control-flow.md`), M15
 (`docs/classical-variables.md`) and M16 (`docs/session-state.md`): the `Frames` cursor,
 the outcome tree, `outcome_average`, the M15 typing and evaluation rules and the M16
 shared session state carry over.
@@ -273,31 +273,32 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 PR 4 changes `Angle`, which `qcore-rt`'s gradient code matches on; M23 (gradients and
 algorithms) edits the same crate, so the later of the two rebases onto the other.
 
-## Open points
+## Owner decisions (2026-12-16)
 
-Each has a proposed answer; the first alternative is the one not proposed.
+The owner took the proposed answer to each point; the alternative not taken is named.
+The references to "open point N" above are to these decisions.
 
-1. **How a float is stored.** Proposed: its bit pattern in the existing `u64` slots (D1),
+1. **How a float is stored.** Taken: its bit pattern in the existing `u64` slots (D1),
    so `Env`, the cursors, `VarDecl` and the M16 session state keep their shape and
-   `Expr` keeps `Eq`. (Alternative: a `ClassicalValue { Bits(u64), Float(f64) }` enum,
+   `Expr` keeps `Eq`. (Not taken: a `ClassicalValue { Bits(u64), Float(f64) }` enum,
    typed but touching every classical slot and losing `Eq` on `Expr`.)
-2. **Float division by zero and non-finite values.** Proposed: IEEE results (±∞, NaN)
+2. **Float division by zero and non-finite values.** Taken: IEEE results (±∞, NaN)
    that flow on, as OpenQASM 3's binary64 says; only literals and initial values must
-   be finite. (Alternative: `SimError::DivisionByZero` as for `Uint`, which treats one
+   be finite. (Not taken: `SimError::DivisionByZero` as for `Uint`, which treats one
    type's rule as another's and still leaves NaN from `0.0 * inf`.)
-3. **A `float` → `uint[n]` cast that does not fit.** Proposed: truncate toward zero, and
+3. **A `float` → `uint[n]` cast that does not fit.** Taken: truncate toward zero, and
    fail the run with `SimError::CastOutOfRange` for NaN or a result outside the type, as
-   Q-Core fails rather than approximating. (Alternatives: saturate as Rust's `as` does,
+   Q-Core fails rather than approximating. (Not taken: saturate as Rust's `as` does,
    which turns NaN into 0 silently; or wrap modulo 2^n, which C leaves undefined.)
-4. **`Index` out of range.** Proposed: refuse a literal index at `push`, fail the run
-   with `SimError::IndexOutOfRange` for a computed one. (Alternative: read 0 past the
+4. **`Index` out of range.** Taken: refuse a literal index at `push`, fail the run
+   with `SimError::IndexOutOfRange` for a computed one. (Not taken: read 0 past the
    width, which accepts every Qiskit export but hides a decoder bug.)
-5. **How the loop variable reaches an angle.** Proposed: `Angle::Loop { up, coeff,
+5. **How the loop variable reaches an angle.** Taken: `Angle::Loop { up, coeff,
    offset }`, bound by the cursor per iteration (D3), so the loop stays a loop in the IR,
-   in memory and in `to_qasm3`. (Alternative: unroll the `For` into numeric copies at
+   in memory and in `to_qasm3`. (Not taken: unroll the `For` into numeric copies at
    `push`, with no `Angle` change but up to `MAX_FOR_ITERATIONS` copies of the body and
    an export that no longer shows the loop.)
-6. **Loop angles on the stabilizer.** Proposed: `NotClifford` at compile time for any
+6. **Loop angles on the stabilizer.** Taken: `NotClifford` at compile time for any
    gate with an `Angle::Loop`, so the stabilizer keeps its rule of refusing before the
-   state is touched. (Alternative: check every iteration's angle when compiling, which
+   state is touched. (Not taken: check every iteration's angle when compiling, which
    accepts `rz(pi/2*i)` but costs one check per gate per iteration, up to 2^32.)
