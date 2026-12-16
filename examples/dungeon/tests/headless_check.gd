@@ -11,6 +11,12 @@ const DungeonMap = preload("res://scripts/game/dungeon_map.gd")
 # change to the generator or the seed derivation) that gives another map fails.
 const MAP_42_F1_MD5: String = "7b3102ec15b668aea15057fe3a2858a1"
 
+# md5 of the bot run's event log and director log for seed 42 (see _bot_run).
+# Pinned so a change to enemy order, spawns, events or decisions fails.
+const BOT_42_EVENTS_MD5: String = "a0728ad91b21f364a4cba0bd64dbaf8b"
+const BOT_42_DIRECTOR_MD5: String = "f99af05b9bd4f308484fccfe74bc625a"
+const BOT_MAX_TURNS: int = 400
+
 const SCRIPTED_INPUTS: String = "m:N m:N m:E m:E a:S w m:W m:S m:S m:E m:E m:E w a:N m:N m:W"
 
 var _failures: int = 0
@@ -69,6 +75,7 @@ func _check_state() -> void:
 
 	_check_maps(a, b)
 	_check_inputs()
+	_check_enemies()
 	_state_check_finished = true
 
 
@@ -159,7 +166,7 @@ func _check_inputs() -> void:
 	var turn_before: int = w.turn
 	var bump: Array[String] = w.move("N")
 	_assert_cond(
-		bump == ["bump"] and w.player_pos == before and w.turn == turn_before + 1,
+		bump.size() >= 1 and bump[0] == "bump" and w.player_pos == before and w.turn == turn_before + 1,
 		"moving into a wall bumps, keeps the position and spends the turn",
 		"events=%s" % str(bump)
 	)
@@ -170,11 +177,139 @@ func _check_inputs() -> void:
 		"events=%s" % str(bad)
 	)
 
-	# The director log is untouched by map seeding: only the header lines.
+	# Map seeding (stream_seed) writes nothing to the director log.
+	var log_before: String = r1.director.log()
+	r1.build_map(2)
+	r1.build_map(3)
 	_assert_cond(
-		r1.director.log().split("\n", false).size() == 3,
+		r1.director.log() == log_before,
 		"map seeding writes nothing to the director log",
-		"log=%s" % r1.director.log()
+		"the log changed"
+	)
+
+
+# A deterministic bot: when an enemy is next to the player it waits (so chasing and
+# ambushing enemies hit it), otherwise it walks toward the nearest living enemy by
+# walking distance. It stops when the run is over or after BOT_MAX_TURNS turns.
+func _bot_run(seed_value: int):
+	var r = RunState.create(seed_value)
+	while r.outcome == "" and r.turn < BOT_MAX_TURNS:
+		var dist: Dictionary = r.map.distances_from(r.player_pos)
+		var target = null
+		var best: int = 1 << 30
+		for e in r.alive_enemies():
+			var d: int = int(dist.get(e.pos, 1 << 30))
+			if d < best:
+				best = d
+				target = e
+		if target == null or best <= 1:
+			r.wait()
+			continue
+		var back: Dictionary = r.map.distances_from(target.pos)
+		var moved: bool = false
+		for dir in ["N", "E", "S", "W"]:
+			var q: Vector2i = r.player_pos + RunState.DIRECTIONS[dir]
+			if back.has(q) and int(back[q]) < int(back[r.player_pos]) and r.enemy_at(q) == null:
+				r.move(dir)
+				moved = true
+				break
+		if not moved:
+			r.wait()
+	return r
+
+
+func _check_enemies() -> void:
+	var r = RunState.create(42)
+	var kinds: Dictionary = {}
+	var packs: Dictionary = {}
+	for e in r.enemies:
+		kinds[e.kind] = true
+		if e.pack_key != "":
+			packs[e.pack_key] = int(packs.get(e.pack_key, 0)) + 1
+	print("INFO: seed 42 floor 1 enemies = %d, kinds = %s, packs = %s" % [
+		r.enemies.size(), str(kinds.keys()), str(packs)
+	])
+	_assert_cond(
+		r.enemies.size() > 0 and r.enemy_at(r.player_pos) == null,
+		"enemies spawn away from the player",
+		"enemies=%d" % r.enemies.size()
+	)
+
+	# Spawn statistics over many seeds: every kind and packs of two appear.
+	var seen: Dictionary = {}
+	var pack_sizes_ok: bool = true
+	for seed_value in range(1, 31):
+		var s = RunState.create(seed_value)
+		var sizes: Dictionary = {}
+		for e in s.enemies:
+			seen[e.kind] = true
+			if e.pack_key != "":
+				sizes[e.pack_key] = int(sizes.get(e.pack_key, 0)) + 1
+		for k in sizes:
+			if int(sizes[k]) != 2:
+				pack_sizes_ok = false
+	_assert_cond(
+		seen.has("rat") and seen.has("guard") and seen.has("brute") and pack_sizes_ok,
+		"seeds 1-30 spawn rats, guard packs of two and brutes",
+		"seen=%s packs_ok=%s" % [str(seen.keys()), str(pack_sizes_ok)]
+	)
+
+	var b1 = _bot_run(42)
+	var b2 = _bot_run(42)
+	var events_md5: String = b1.event_log_text().md5_text()
+	var director_md5: String = b1.director.log().md5_text()
+	print("INFO: bot seed 42: outcome=%s turns=%d hp=%d events md5=%s director md5=%s" % [
+		b1.outcome, b1.turn, b1.player_hp, events_md5, director_md5
+	])
+	_assert_cond(
+		b1.event_log_text() == b2.event_log_text() and b1.director.log() == b2.director.log(),
+		"same seed and inputs give the same event log and director log",
+		"runs differ"
+	)
+	_assert_cond(
+		events_md5 == BOT_42_EVENTS_MD5 and director_md5 == BOT_42_DIRECTOR_MD5,
+		"the seed-42 bot run matches the pinned event and director logs",
+		"events=%s director=%s" % [events_md5, director_md5]
+	)
+	_assert_cond(
+		b1.outcome == "lost" and b1.player_hp == 0,
+		"the scripted bot run reaches a loss",
+		"outcome=%s turns=%d hp=%d" % [b1.outcome, b1.turn, b1.player_hp]
+	)
+	var log_text: String = b1.event_log_text()
+	var intents_ok: bool = log_text.contains(":intent:") and log_text.contains(":sees")
+	_assert_cond(
+		intents_ok and log_text.contains(":attack:"),
+		"enemies see the player, decide intents through the director and attack",
+		"missing intent, sight or attack events"
+	)
+
+	var replay: Dictionary = QCoreDirector.replay(b1.director.log())
+	_assert_cond(
+		not replay.has("error") and int(replay.get("decisions", 0)) > 0,
+		"QCoreDirector.replay accepts the bot run's director log",
+		str(replay)
+	)
+
+	# Replaying the recorded inputs from the seed rebuilds both logs.
+	var again = RunState.create(42)
+	var accepted: bool = again.apply_inputs(b1.inputs_text())
+	_assert_cond(
+		accepted and again.event_log_text() == log_text and again.director.log() == b1.director.log(),
+		"replaying the bot's inputs rebuilds the event and director logs",
+		"accepted=%s" % str(accepted)
+	)
+	_assert_cond(
+		again.apply_input("w") == ["error:w"],
+		"no input is accepted after the run is lost",
+		"an input was accepted"
+	)
+
+	var other = _bot_run(7)
+	_assert_cond(
+		other.director.log() != b1.director.log(),
+		"a different seed gives a different director log",
+		"seed 7 repeats seed 42"
 	)
 
 
