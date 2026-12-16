@@ -87,10 +87,12 @@ together on one shared `Session` with `decide_pack(pack_key, member_keys,
 strength)`.
 
 Each member prepares its own disposition and pending events on its two qubits.
-When `strength > 0.0` (range `0.0..=1.0`), each follower's two qubits receive
-controlled `Ry(strength * π)` rotations from the leader's (member `0`'s)
-corresponding qubits: `strength = 0.0` leaves members independent, and higher
-values pull followers toward correlated outcomes. `Director::decide_pack`
+`strength` (range `0.0..=1.0`) is the chance that a follower copies the leader's
+(member `0`'s) intent. Otherwise the follower decides from its own disposition and
+events: given the leader's intent `l`, follower `j` draws from
+`(1 − strength)·P_j + strength·[f = l]`, where `P_j` is its `intent_distribution`.
+`strength = 0.0` leaves members independent, `1.0` makes the whole pack act together,
+and the chance that all members agree rises steadily in between. `Director::decide_pack`
 drains every member's pending events and advances `pack_key`'s counter, leaving
 each member's individual counter untouched.
 

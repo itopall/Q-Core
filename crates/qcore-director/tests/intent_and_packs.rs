@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::f64::consts::PI;
 
 use qcore_director::{
     decide_intent, decide_pack, event_pattern, intent_circuit, intent_distribution, pack_circuit,
@@ -40,34 +39,32 @@ fn closed_form_intent_distribution(weights: [f64; 4], events: &[Event]) -> [f64;
     amps.map(|a| a * a)
 }
 
-fn closed_form_two_member_pack(
-    leader_w: [f64; 4],
-    leader_events: &[Event],
-    follower_w: [f64; 4],
-    follower_events: &[Event],
-    strength: f64,
-) -> Vec<f64> {
-    let a_l = closed_form_intent_amplitudes(leader_w, leader_events);
-    let a_f = closed_form_intent_amplitudes(follower_w, follower_events);
-    let theta = strength * PI;
-
-    let mut probs = vec![0.0_f64; 16];
-    for (l, &al) in a_l.iter().enumerate() {
-        let mut f_state = a_f;
-        // Controlled-Ry(theta) from leader bit b to follower bit b:
-        // identity when leader bit b is 0, Ry(theta) when leader bit b is 1.
-        for b in 0..INTENT_QUBITS {
-            if ((l >> b) & 1) == 1 {
-                apply_ry_to_state(&mut f_state, b, theta);
-            }
+/// Closed form of the copy-mixture coupling: the leader draws from its own
+/// distribution and each follower `j` draws from
+/// `(1 - strength) * P_j + strength * [f == l]` given the leader's intent `l`.
+fn closed_form_pack(own: &[[f64; 4]], strength: f64) -> Vec<f64> {
+    let members = own.len();
+    let mut probs = vec![0.0_f64; 1 << (INTENT_QUBITS * members)];
+    for (idx, slot) in probs.iter_mut().enumerate() {
+        let leader = idx & 0b11;
+        let mut p = own[0][leader];
+        for (member, dist) in own.iter().enumerate().skip(1) {
+            let f = (idx >> (INTENT_QUBITS * member)) & 0b11;
+            let copy = if f == leader { strength } else { 0.0 };
+            p *= (1.0 - strength) * dist[f] + copy;
         }
-        for (f, &af) in f_state.iter().enumerate() {
-            let idx = l | (f << 2);
-            let amp = al * af;
-            probs[idx] = amp * amp;
-        }
+        *slot = p;
     }
     probs
+}
+
+fn all_agree(probs: &[f64], members: usize) -> f64 {
+    (0..4usize)
+        .map(|intent| {
+            let idx = (0..members).fold(0, |acc, m| acc | (intent << (INTENT_QUBITS * m)));
+            probs[idx]
+        })
+        .sum()
 }
 
 fn assert_probs_close(got: &[f64], expected: &[f64], tol: f64, ctx: &str) {
@@ -349,82 +346,101 @@ fn event_acceptance_directions_on_default_disposition() {
 
 #[test]
 fn pack_distribution_matches_closed_form_across_strengths() {
-    let leader_d = Disposition::new([0.5, 0.25, 0.15, 0.10]).expect("valid");
-    let follower_d = Disposition::new([0.2, 0.4, 0.3, 0.1]).expect("valid");
-    let third_d = Disposition::new([0.1, 0.1, 0.5, 0.3]).expect("valid");
+    let dispositions = [
+        Disposition::new([0.5, 0.25, 0.15, 0.10]).expect("valid"),
+        Disposition::new([0.2, 0.4, 0.3, 0.1]).expect("valid"),
+        Disposition::new([0.1, 0.1, 0.5, 0.3]).expect("valid"),
+    ];
+    let events = vec![
+        vec![Event::new(EventKind::PlayerNear, 0.8).expect("valid")],
+        vec![Event::new(EventKind::NoiseHeard, 0.6).expect("valid")],
+        vec![Event::new(EventKind::Damaged, 0.5).expect("valid")],
+    ];
+    let own: Vec<[f64; 4]> = dispositions
+        .iter()
+        .zip(&events)
+        .map(|(d, e)| intent_distribution(d, e).expect("member dist"))
+        .collect();
 
-    let leader_ev = vec![Event::new(EventKind::PlayerNear, 0.8).expect("valid")];
-    let follower_ev = vec![Event::new(EventKind::NoiseHeard, 0.6).expect("valid")];
-    let third_ev = vec![Event::new(EventKind::Damaged, 0.5).expect("valid")];
-
-    // Strength 0: product of individual distributions (2 members and 3 members).
-    let p_l = intent_distribution(&leader_d, &leader_ev).expect("leader");
-    let p_f = intent_distribution(&follower_d, &follower_ev).expect("follower");
-    let p_t = intent_distribution(&third_d, &third_ev).expect("third");
-
-    let got_s0_2 = pack_distribution(
-        &[leader_d, follower_d],
-        &[leader_ev.clone(), follower_ev.clone()],
-        0.0,
-    )
-    .expect("pack s=0 (2)");
-    let mut expected_s0_2 = vec![0.0_f64; 16];
-    for l in 0..4 {
-        for f in 0..4 {
-            expected_s0_2[l | (f << 2)] = p_l[l] * p_f[f];
+    for members in 1..=3 {
+        for strength in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+            let got = pack_distribution(&dispositions[..members], &events[..members], strength)
+                .expect("pack distribution");
+            let expected = closed_form_pack(&own[..members], strength);
+            assert_probs_close(
+                &got,
+                &expected,
+                1e-12,
+                &format!("pack members={members} strength={strength}"),
+            );
         }
     }
-    assert_probs_close(&got_s0_2, &expected_s0_2, 1e-12, "pack strength 0 (2)");
 
-    let got_s0_3 = pack_distribution(
-        &[leader_d, follower_d, third_d],
-        &[leader_ev.clone(), follower_ev.clone(), third_ev.clone()],
-        0.0,
-    )
-    .expect("pack s=0 (3)");
-    let mut expected_s0_3 = vec![0.0_f64; 64];
-    for l in 0..4 {
-        for f in 0..4 {
-            for t in 0..4 {
-                expected_s0_3[l | (f << 2) | (t << 4)] = p_l[l] * p_f[f] * p_t[t];
+    // Strength 0 is the product of the members' own distributions.
+    let got_s0 = pack_distribution(&dispositions, &events, 0.0).expect("pack s=0");
+    for (idx, &got) in got_s0.iter().enumerate() {
+        let expected = own[0][idx & 0b11] * own[1][(idx >> 2) & 0b11] * own[2][(idx >> 4) & 0b11];
+        assert!((got - expected).abs() < 1e-12, "s=0 idx={idx}");
+    }
+
+    // Strength 1: every follower copies the leader, whose own distribution is kept.
+    let got_s1 = pack_distribution(&dispositions, &events, 1.0).expect("pack s=1");
+    assert!((all_agree(&got_s1, 3) - 1.0).abs() < 1e-12);
+    for (intent, &p) in own[0].iter().enumerate() {
+        let idx = intent | (intent << 2) | (intent << 4);
+        assert!((got_s1[idx] - p).abs() < 1e-12, "s=1 intent={intent}");
+    }
+}
+
+#[test]
+fn pack_agreement_rises_monotonically_with_strength() {
+    let disposition = Disposition::new([0.55, 0.25, 0.05, 0.15]).expect("valid");
+    let near = Event::new(EventKind::PlayerNear, 0.9).expect("valid");
+    for member_events in [vec![], vec![near]] {
+        let own = intent_distribution(&disposition, &member_events).expect("own dist");
+        for members in 2..=MAX_PACK_MEMBERS {
+            let dispositions = vec![disposition; members];
+            let events = vec![member_events.clone(); members];
+            let mut previous = 0.0;
+            for step in 0..=20 {
+                let strength = f64::from(step) / 20.0;
+                let probs =
+                    pack_distribution(&dispositions, &events, strength).expect("pack distribution");
+                let agree = all_agree(&probs, members);
+                assert!(
+                    agree > previous,
+                    "members={members} strength={strength}: agreement {agree} did not rise above {previous}"
+                );
+                previous = agree;
+
+                // Members with the same disposition and events keep their own mix.
+                for member in 1..members {
+                    let mut marginal = [0.0_f64; 4];
+                    for (idx, &p) in probs.iter().enumerate() {
+                        marginal[(idx >> (INTENT_QUBITS * member)) & 0b11] += p;
+                    }
+                    assert_probs_close(
+                        &marginal,
+                        &own,
+                        1e-12,
+                        &format!("marginal members={members} member={member} strength={strength}"),
+                    );
+                }
             }
+            assert!(
+                (previous - 1.0).abs() < 1e-12,
+                "members={members}: s=1 must agree"
+            );
         }
     }
-    assert_probs_close(&got_s0_3, &expected_s0_3, 1e-12, "pack strength 0 (3)");
 
-    // Intermediate strengths: verify exact controlled-Ry(strength * pi) closed form
-    // (identity on control 0, Ry(theta) on control 1).
-    for strength in [0.25, 0.5, 0.75] {
-        let got = pack_distribution(
-            &[leader_d, follower_d],
-            &[leader_ev.clone(), follower_ev.clone()],
-            strength,
-        )
-        .expect("pack intermediate");
-        let expected = closed_form_two_member_pack(
-            *leader_d.weights(),
-            &leader_ev,
-            *follower_d.weights(),
-            &follower_ev,
-            strength,
-        );
-        assert_probs_close(&got, &expected, 1e-12, &format!("pack strength={strength}"));
-    }
-
-    // Strength 1 with two members: P(L = l, F' = f) = P_L(l) * P_F(f XOR l).
-    let got_s1 = pack_distribution(
-        &[leader_d, follower_d],
-        &[leader_ev.clone(), follower_ev.clone()],
-        1.0,
-    )
-    .expect("pack s=1");
-    let mut expected_s1 = vec![0.0_f64; 16];
-    for l in 0..4 {
-        for f in 0..4 {
-            expected_s1[l | (f << 2)] = p_l[l] * p_f[f ^ l];
-        }
-    }
-    assert_probs_close(&got_s1, &expected_s1, 1e-12, "pack strength 1 XOR");
+    // Three guards that see the player, the case play-tested in M20.
+    let dispositions = vec![disposition; 3];
+    let events = vec![vec![near]; 3];
+    let agree = |s: f64| all_agree(&pack_distribution(&dispositions, &events, s).unwrap(), 3);
+    assert!((agree(0.0) - 0.3013).abs() < 1e-4);
+    assert!((agree(0.5) - 0.5762).abs() < 1e-4);
+    assert!((agree(0.8) - 0.8126).abs() < 1e-4);
 }
 
 #[test]
@@ -447,33 +463,127 @@ fn pack_of_four_members_runs_and_matches_closed_form() {
     assert_eq!(circuit.num_qubits(), 8);
     assert_eq!(circuit.num_clbits(), 0);
 
-    let probs = pack_distribution(&dispositions, &events, 0.6).expect("4-member pack dist");
-    assert_eq!(probs.len(), 256);
-    let total: f64 = probs.iter().sum();
-    assert!((total - 1.0).abs() < 1e-12, "probabilities must sum to 1");
-
-    // Strength 1 on 4 members: P(l, f1, f2, f3) = P_0(l) * P_1(f1^l) * P_2(f2^l) * P_3(f3^l).
-    let p_m: Vec<[f64; 4]> = dispositions
+    let own: Vec<[f64; 4]> = dispositions
         .iter()
         .zip(&events)
         .map(|(d, e)| intent_distribution(d, e).expect("member dist"))
         .collect();
-    let probs_s1 = pack_distribution(&dispositions, &events, 1.0).expect("4-member s=1");
-    for (idx, &got) in probs_s1.iter().enumerate() {
-        let l = idx & 0b11;
-        let f1 = (idx >> 2) & 0b11;
-        let f2 = (idx >> 4) & 0b11;
-        let f3 = (idx >> 6) & 0b11;
-        let expected = p_m[0][l] * p_m[1][f1 ^ l] * p_m[2][f2 ^ l] * p_m[3][f3 ^ l];
-        assert!(
-            (got - expected).abs() < 1e-12,
-            "4-member s=1 idx={idx}: got {got}, expected {expected}"
+    for strength in [0.0, 0.6, 1.0] {
+        let probs = pack_distribution(&dispositions, &events, strength).expect("4-member dist");
+        assert_eq!(probs.len(), 256);
+        let total: f64 = probs.iter().sum();
+        assert!((total - 1.0).abs() < 1e-12, "probabilities must sum to 1");
+        assert_probs_close(
+            &probs,
+            &closed_form_pack(&own, strength),
+            1e-12,
+            &format!("4-member strength={strength}"),
         );
     }
 
     let decided =
         decide_pack(2026, "pack:squad-4", 7, &dispositions, &events, 0.6).expect("decide 4-pack");
     assert_eq!(decided.len(), 4);
+}
+
+#[test]
+fn strength_zero_pack_decisions_match_earlier_versions() {
+    // Recorded with qcore-director 0.14.0 before the copy-mixture coupling
+    // (origin/main 3be1547): strength 0 must keep giving the same decisions.
+    const RECORDED: [[Intent; 3]; 16] = {
+        use Intent::{Ambush as A, Chase as C, Flee as F, Patrol as P};
+        [
+            [C, P, F],
+            [F, F, C],
+            [F, P, F],
+            [A, F, F],
+            [P, P, A],
+            [C, F, A],
+            [F, F, A],
+            [C, F, C],
+            [A, F, C],
+            [P, F, F],
+            [P, P, A],
+            [C, P, C],
+            [A, F, C],
+            [P, A, C],
+            [A, A, A],
+            [P, F, A],
+        ]
+    };
+    let dispositions = [
+        Disposition::new([0.4, 0.3, 0.2, 0.1]).expect("valid"),
+        Disposition::default(),
+        Disposition::new([0.1, 0.2, 0.6, 0.1]).expect("valid"),
+    ];
+    let events = vec![
+        vec![Event::new(EventKind::NoiseHeard, 0.8).expect("valid")],
+        vec![Event::new(EventKind::Damaged, 0.7).expect("valid")],
+        vec![
+            Event::new(EventKind::PlayerNear, 0.9).expect("valid"),
+            Event::new(EventKind::AllyDown, 0.5).expect("valid"),
+        ],
+    ];
+    // The strength-0 circuit is exactly the members' own intent circuits, side by side.
+    let mut expected_ops = Vec::new();
+    for (member, (d, e)) in dispositions.iter().zip(&events).enumerate() {
+        let offset = INTENT_QUBITS * member;
+        for op in intent_circuit(d, e).expect("intent circuit").ops() {
+            expected_ops.push(match *op {
+                Op::Gate { gate, target } => Op::Gate {
+                    gate,
+                    target: target + offset,
+                },
+                Op::Cx { control, target } => Op::Cx {
+                    control: control + offset,
+                    target: target + offset,
+                },
+                ref other => panic!("unexpected intent op {other:?}"),
+            });
+        }
+    }
+    let circuit = pack_circuit(&dispositions, &events, 0.0).expect("pack circuit");
+    assert_eq!(circuit.ops(), expected_ops.as_slice());
+
+    for (counter, expected) in RECORDED.iter().enumerate() {
+        let got = decide_pack(
+            2026,
+            "pack:pinned",
+            counter as u64,
+            &dispositions,
+            &events,
+            0.0,
+        )
+        .expect("decide pack");
+        assert_eq!(got, expected.to_vec(), "counter {counter}");
+    }
+}
+
+#[test]
+fn decide_pack_frequencies_within_five_sigma() {
+    let disposition = Disposition::new([0.55, 0.25, 0.05, 0.15]).expect("valid");
+    let near = Event::new(EventKind::PlayerNear, 0.9).expect("valid");
+    let dispositions = vec![disposition; 3];
+    let events = vec![vec![near]; 3];
+    let exact = all_agree(
+        &pack_distribution(&dispositions, &events, 0.5).expect("exact"),
+        3,
+    );
+
+    const N: u64 = 20_000;
+    let agreed = (0..N)
+        .filter(|&counter| {
+            let intents = decide_pack(7, "pack:stats", counter, &dispositions, &events, 0.5)
+                .expect("decide pack");
+            intents.iter().all(|&i| i == intents[0])
+        })
+        .count();
+    let freq = agreed as f64 / N as f64;
+    let sigma = (exact * (1.0 - exact) / N as f64).sqrt();
+    assert!(
+        (freq - exact).abs() <= 5.0 * sigma,
+        "observed agreement {freq} differs from exact {exact} by more than 5 sigma"
+    );
 }
 
 #[test]
@@ -500,6 +610,20 @@ fn decide_intent_and_decide_pack_determinism_and_order_independence() {
     )
     .expect("solo pack");
     assert_eq!(solo_pack, vec![first]);
+
+    // A 1-member pack has no follower, so every strength matches decide_intent.
+    for strength in [0.3, 1.0] {
+        let solo = decide_pack(
+            42,
+            "enemy:scout-1",
+            3,
+            &[disp],
+            std::slice::from_ref(&events),
+            strength,
+        )
+        .expect("solo pack");
+        assert_eq!(solo, vec![first], "solo pack strength={strength}");
+    }
 
     // Deciding 100 keys forward and in reverse order gives identical results.
     let keys: Vec<String> = (0..100).map(|i| format!("enemy:unit-{i}")).collect();
