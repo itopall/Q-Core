@@ -12,7 +12,7 @@
 
 use crate::controlled::append_controlled;
 use crate::{check_register, AlgoError};
-use qcore_ir::{Circuit, Op, Qubit};
+use qcore_ir::{Angle, Circuit, Condition, Gate, Op, Qubit};
 use std::f64::consts::PI;
 
 /// The phase-estimation circuit for `unitary` with `num_evaluation` evaluation qubits:
@@ -56,21 +56,8 @@ pub fn phase_estimation_powers(
     num_evaluation: usize,
     powers: &[Circuit],
 ) -> Result<Circuit, AlgoError> {
-    check_register(num_evaluation)?;
     let m = num_evaluation;
-    if powers.len() != m {
-        return Err(AlgoError::RegisterMismatch {
-            expected: m,
-            got: powers.len(),
-        });
-    }
-    let width = powers[0].num_qubits();
-    if let Some(p) = powers.iter().find(|p| p.num_qubits() != width) {
-        return Err(AlgoError::RegisterMismatch {
-            expected: width,
-            got: p.num_qubits(),
-        });
-    }
+    let width = check_powers(m, powers)?;
     let mut c = Circuit::new(m + width, m);
     let targets: Vec<Qubit> = (m..m + width).collect();
     for q in 0..m {
@@ -98,20 +85,7 @@ pub fn phase_estimation_powers_from(
     prep: &Circuit,
     powers: &[Circuit],
 ) -> Result<Circuit, AlgoError> {
-    check_register(m)?;
-    if powers.len() != m {
-        return Err(AlgoError::RegisterMismatch {
-            expected: m,
-            got: powers.len(),
-        });
-    }
-    let width = powers[0].num_qubits();
-    if let Some(p) = powers.iter().find(|p| p.num_qubits() != width) {
-        return Err(AlgoError::RegisterMismatch {
-            expected: width,
-            got: p.num_qubits(),
-        });
-    }
+    let width = check_powers(m, powers)?;
     if prep.num_qubits() != width {
         return Err(AlgoError::RegisterMismatch {
             expected: width,
@@ -131,6 +105,70 @@ pub fn phase_estimation_powers_from(
     Ok(c)
 }
 
+/// Iterative phase estimation (`docs/variational-extensions.md`, D6): the bits of
+/// `φ = 0.b_1 b_2 … b_m` (`m = num_bits`) read one at a time through a single ancilla,
+/// with `powers[j]` the caller's circuit for `U^{2^j}` as in [`phase_estimation_powers`].
+///
+/// Qubit 0 is the ancilla, the target register is qubits `1..1 + width`, and the circuit
+/// has `m` classical bits. Iteration `i = m, m − 1, …, 1` applies `h` to the ancilla, the
+/// controlled `powers[i − 1]`, then for every bit `l > i` already measured a
+/// `Phase(−2π / 2^{l−i+1})` on the ancilla conditioned on clbit `l − 1` being 1, then `h`,
+/// measures the ancilla into clbit `i − 1` and resets it (except after the last
+/// iteration). Clbit `j` thus holds `b_{j+1}`: the count keys equal those of
+/// [`phase_estimation`] for the same `U`, the distribution is the same key for key, and
+/// [`phase_from_bits`] decodes both.
+///
+/// The target register starts in `|0…0⟩`; [`iterative_phase_estimation_from`] prepares
+/// another state.
+///
+/// Fails as [`phase_estimation_powers`].
+pub fn iterative_phase_estimation(
+    num_bits: usize,
+    powers: &[Circuit],
+) -> Result<Circuit, AlgoError> {
+    let width = check_powers(num_bits, powers)?;
+    iterative_phase_estimation_from(num_bits, &Circuit::new(width, 0), powers)
+}
+
+/// As [`iterative_phase_estimation`], with `prep` applied to the target register first.
+///
+/// Fails as [`phase_estimation_powers_from`].
+pub fn iterative_phase_estimation_from(
+    num_bits: usize,
+    prep: &Circuit,
+    powers: &[Circuit],
+) -> Result<Circuit, AlgoError> {
+    let m = num_bits;
+    let width = check_powers(m, powers)?;
+    if prep.num_qubits() != width {
+        return Err(AlgoError::RegisterMismatch {
+            expected: width,
+            got: prep.num_qubits(),
+        });
+    }
+    const ANCILLA: Qubit = 0;
+    let mut c = Circuit::new(1 + width, m);
+    let targets: Vec<Qubit> = (1..1 + width).collect();
+    append_remapped(&mut c, prep, &targets)?;
+    for i in (1..=m).rev() {
+        c.h(ANCILLA)?;
+        append_controlled(&mut c, &powers[i - 1], ANCILLA, &targets)?;
+        for l in i + 1..=m {
+            let correction = Op::Gate {
+                gate: Gate::Phase(Angle::from(-2.0 * PI / 2f64.powi((l - i + 1) as i32))),
+                target: ANCILLA,
+            };
+            c.if_else(Condition::bit(l - 1, true), vec![correction], Vec::new())?;
+        }
+        c.h(ANCILLA)?;
+        c.measure(ANCILLA, i - 1)?;
+        if i > 1 {
+            c.reset(ANCILLA)?;
+        }
+    }
+    Ok(c)
+}
+
 /// The phase `k / 2^m` that the evaluation register value `bits` stands for (bit `j` of
 /// `bits` is clbit `j`, i.e. evaluation qubit `j`; `m = num_evaluation`). Evaluation
 /// qubit 0 is the most significant bit of `k`, so a count key such as `"110"` (clbit 2
@@ -143,6 +181,26 @@ pub fn phase_from_bits(bits: u64, num_evaluation: usize) -> Result<f64, AlgoErro
     crate::error::check_mask(bits, num_evaluation)?;
     let k = bits.reverse_bits() >> (64 - num_evaluation);
     Ok(k as f64 / 2f64.powi(num_evaluation as i32))
+}
+
+/// Checks `1 ≤ m ≤ 63`, that `powers` holds `m` circuits and that their widths agree;
+/// returns that width.
+fn check_powers(m: usize, powers: &[Circuit]) -> Result<usize, AlgoError> {
+    check_register(m)?;
+    if powers.len() != m {
+        return Err(AlgoError::RegisterMismatch {
+            expected: m,
+            got: powers.len(),
+        });
+    }
+    let width = powers[0].num_qubits();
+    if let Some(p) = powers.iter().find(|p| p.num_qubits() != width) {
+        return Err(AlgoError::RegisterMismatch {
+            expected: width,
+            got: p.num_qubits(),
+        });
+    }
+    Ok(width)
 }
 
 /// Qiskit's inverse QFT followed by its reversal of the qubits `0..m`: the gates of
