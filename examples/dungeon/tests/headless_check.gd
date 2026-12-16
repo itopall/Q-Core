@@ -14,13 +14,13 @@ const MAP_42_F1_MD5: String = "7b3102ec15b668aea15057fe3a2858a1"
 
 # md5 of the bot run's event log and director log for seed 42 (see _bot_run).
 # Pinned so a change to enemy order, spawns, events or decisions fails.
-const BOT_42_EVENTS_MD5: String = "e922542f63991f4bd28603fbc6d9c63e"
-const BOT_42_DIRECTOR_MD5: String = "463d55125fd8bb97598f1aaa74306fdb"
+const BOT_42_EVENTS_MD5: String = "0fc7d6d7e763e71fd8f4fbf8fd4a5ad6"
+const BOT_42_DIRECTOR_MD5: String = "61393d5943964f77d4489fb16a5b45ac"
 const BOT_MAX_TURNS: int = 400
 
 # A seed on which the stairs bot (_stairs_bot_run) wins, and the md5 of its event log.
 const WIN_SEED: int = 12
-const WIN_EVENTS_MD5: String = "05a6550d8fb3cdda411135ba8cc2c47e"
+const WIN_EVENTS_MD5: String = "ef79612fcfa3700bd0804dde1804f089"
 
 const SCRIPTED_INPUTS: String = "m:N m:N m:E m:E a:S w m:W m:S m:S m:E m:E m:E w a:N m:N m:W"
 

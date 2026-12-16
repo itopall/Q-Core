@@ -126,7 +126,7 @@ pub fn prepare_distribution(weights: &[f64]) -> Result<Circuit, DirectorError> {
 /// `a_j = (th_j + th_{j + half}) / 2` and `b_j = (th_j - th_{j + half}) / 2`.
 /// Because `X · Ry(phi) · X = Ry(-phi)`, control `0` accumulates `a + b = th_j`
 /// and control `1` accumulates `a - b = th_{j + half}`.
-fn apply_uc_ry(
+pub(crate) fn apply_uc_ry(
     circuit: &mut Circuit,
     controls: &[Qubit],
     target: Qubit,

@@ -85,10 +85,19 @@ independent rotations.
   distribution before measuring is available (`intent_distribution`) for debugging and
   for a game that wants to show a "mood".
 - **Packs.** Enemies in a pack (at most four, open point O4) decide on one shared
-  `Session` of two qubits per member (at most eight qubits). A tunable entangling layer
-  (`CX`, or controlled `Ry` for partial strength) couples the members' intent qubits, so
-  a pack tends to all-chase or all-flee with a strength the designer sets between
-  independent (0) and fully correlated (1). The pack's stream key is the pack id.
+  `Session` of two qubits per member (at most eight qubits). The leader (member 0)
+  decides from its own disposition and events. Each follower copies the leader's
+  intent with probability `strength` and otherwise decides on its own: given the
+  leader's intent `l`, follower `j` draws from `(1 − strength)·P_j + strength·[f = l]`,
+  where `P_j` is its own `intent_distribution`. Strength runs from independent (0) to
+  unanimous (1). The pack's stream key is the pack id.
+- **As built (#307).** The first build (#277) coupled the members with a controlled
+  `Ry(strength · π)` per intent bit. At strength 1 that makes a follower's bit its own
+  bit XOR the leader's, so agreement peaked (three members that see the player: 0.57
+  at strength 0.37) and then fell to 0.21 at 0.8. Above strength 0, each follower is now
+  prepared by a two-qubit distribution preparation that is uniformly controlled by the
+  leader's qubits, so its events enter through `P_j`. Strength 0 keeps the independent
+  circuit op for op (`docs/DESIGN.md`, "Pack coupling").
 - Alternative dropped: re-measuring the same collapsed state each tick (it would freeze
   the enemy after its first decision); a decision always starts from a fresh preparation.
 
@@ -152,6 +161,12 @@ load; median of 5 runs):**
 | `Director::decide` | 1 intent (2 qubits) | 10 000 | 1.99 |
 | `Director::roll_loot` | 16 items (4 qubits) | 10 000 | 11.04 |
 | `Director::decide_pack` | 4 members (8 qubits) | 10 000 | 19.77 |
+
+After the copying coupling (#307), measured interleaved with the earlier build
+(release, `nproc = 20`, load about 2, 2026-12-16, median of 5 runs, 10 000 calls,
+4 members, no events): `decide_pack` takes 10.5 µs at strength 0 (11.1 before, the same
+circuit) and 39.8 µs at strength 0.8 (18.3 before). The follower preparation has 83 ops
+for 4 members, against 44 for the rotating coupling.
 | `Director::generate_world` | 16 factors, 8 links (16 qubits) | 1 000 | 2666.06 |
 
 ## D8. The GDScript surface

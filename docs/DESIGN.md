@@ -580,6 +580,23 @@ matched several errors, Python models that call an `add_*` twice without
 each spec on Aer call by call; every backend matches it within 5σ and the density
 matrix within 1e-10 where the reference is Aer's own density matrix.
 
+Pack coupling (#307): `decide_pack` couples followers to the leader by copying,
+not by rotating. M19 applied a controlled `Ry(strength · π)` per intent bit, which at
+strength 1 makes a follower's bit its own bit XOR the leader's. Agreement therefore
+peaked and then fell: three members that see the player (disposition
+`[0.55, 0.25, 0.05, 0.15]`, `PlayerNear` 0.9) agreed at most 0.57 (strength 0.37),
+and 0.21 at strength 0.8, below independent members (0.30). Given the leader's
+intent `l`, each follower now draws from `(1 − s)·P_j + s·[f = l]`, where `P_j` is its own
+`intent_distribution`. The follower is prepared by a leader-controlled two-qubit
+preparation (uniformly controlled `Ry` and `CX`, no extra qubits). Agreement rises
+monotonically to 1, and members with the same disposition and events keep their own
+mix. Decisions per seed change for every strength above 0, so replay logs written
+with an earlier build stop matching at their first `pack` line. Strength 0 keeps the
+M19 circuit op for op, and a 1-member pack still equals `decide_intent`, so both keep
+their decisions per seed. `qcore-director` has not been released yet (it is under
+`[Unreleased]` in `CHANGELOG.md`), so no released log is affected. A 4-member pack
+above strength 0 costs about twice as much (`docs/director.md`, D7).
+
 Known follow-ups:
 
 - After M20 (`docs/dungeon.md`, D8): `decide_pack`'s coupling rotates rather than copies, so a pack of three that sees the player agrees only about half the time at any strength (peak near 0.5); a copying coupling needs its own crate issue with measured reasons. Run files carry no game-rules version, so a file saved before a tuning change fails F9 with "an input was rejected" instead of naming the cause. The dungeon was played by the owner on Linux only (four runs); at attack 1 a fight against a Brute (8 HP, 3 damage) is rarely winnable, which more play should confirm or change. No CI job runs its headless check.
