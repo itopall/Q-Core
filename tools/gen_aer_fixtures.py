@@ -133,6 +133,7 @@ OUT_M11 = FIXTURES / "m11_feed_forward.json"
 OUT_M12 = FIXTURES / "m12_control_flow.json"
 OUT_M13 = FIXTURES / "m13_variational.json"
 OUT_M15 = FIXTURES / "m15_classical_variables.json"
+OUT_M21 = FIXTURES / "m21_classical_extensions.json"
 OUT_M17_SHOR = FIXTURES / "m17_shor.json"
 
 GENERATOR = {
@@ -265,6 +266,7 @@ def main():
     write_m12()
     write_m13()
     write_m15()
+    write_m21()
     write_m23()
     write_m17_amplitude()
     write_m17_shor()
@@ -2432,13 +2434,25 @@ def evaluate_expr(e, block, cmap, cbits, slots):
     Div rounds toward zero, comparisons are unsigned, BitNot flips the n bits, a cast to
     a narrower Uint keeps the low bits, Uint -> Bool is non-zero. `block` and `cmap` map
     the clbits of the block holding the instruction to the circuit's; `slots` maps each
-    declared variable to its place in `cbits` after the circuit's clbits."""
+    declared variable to its place in `cbits` after the circuit's clbits.
+
+    M21 (docs/classical-extensions.md D2) adds Float values as Python floats (IEEE
+    binary64, one rounding per operator; a division by zero gives ±inf or NaN), NEGATE,
+    the casts to and from Float (Float -> Uint truncates toward zero and must fit, NaN
+    included; Float -> Bool is x != 0.0) and Index (bit k of a Uint, bit 0 the least
+    significant, k below the width)."""
     from qiskit.circuit import Clbit, ClassicalRegister
     from qiskit.circuit.classical import expr, types
 
     def go(node):
         if isinstance(node, expr.Value):
+            if isinstance(node.type, types.Float):
+                return float(node.value)
             return int(node.value)
+        if isinstance(node, expr.Index):
+            target, k = go(node.target), go(node.index)
+            assert k < node.target.type.width, f"index {k} out of range"
+            return (target >> k) & 1
         if isinstance(node, expr.Var):
             var = node.var
             if isinstance(var, Clbit):
@@ -2448,11 +2462,21 @@ def evaluate_expr(e, block, cmap, cbits, slots):
             return cbits[slots[var]]
         if isinstance(node, expr.Cast):
             v = go(node.operand)
+            if isinstance(node.type, types.Float):
+                return float(v)          # int -> float rounds to nearest even
             if isinstance(node.type, types.Bool):
                 return int(v != 0)
+            if isinstance(node.operand.type, types.Float):
+                assert v == v, "cast of NaN to uint"
+                t = int(v)               # truncates toward zero
+                assert 0 <= t <= _expr_mask(node.type.width), f"cast of {v} out of range"
+                return t
             return v & _expr_mask(node.type.width)
         if isinstance(node, expr.Unary):
             v = go(node.operand)
+            if node.op == expr.Unary.Op.NEGATE:
+                assert isinstance(node.type, types.Float), node.type
+                return -v
             if node.op == expr.Unary.Op.LOGIC_NOT:
                 return int(v == 0)
             assert node.op == expr.Unary.Op.BIT_NOT, node.op
@@ -2461,6 +2485,8 @@ def evaluate_expr(e, block, cmap, cbits, slots):
             return ~v & _expr_mask(node.type.width)
         assert isinstance(node, expr.Binary), type(node)
         a, b, op = go(node.left), go(node.right), node.op
+        if isinstance(node.left.type, types.Float):
+            return _float_binary(op, a, b)
         width = node.type.width if isinstance(node.type, types.Uint) else 1
         if op == expr.Binary.Op.BIT_AND:
             return a & b
@@ -2501,6 +2527,31 @@ def evaluate_expr(e, block, cmap, cbits, slots):
     return go(e)
 
 
+def _float_binary(op, a, b):
+    """A Binary op on two Python floats by IEEE binary64 (docs/classical-extensions.md D2)."""
+    from qiskit.circuit.classical import expr
+
+    if op == expr.Binary.Op.ADD:
+        return a + b
+    if op == expr.Binary.Op.SUB:
+        return a - b
+    if op == expr.Binary.Op.MUL:
+        return a * b
+    if op == expr.Binary.Op.DIV:
+        if b == 0.0:             # Python raises; IEEE gives NaN or a signed infinity
+            if a == 0.0 or a != a:
+                return math.nan
+            return math.copysign(math.inf, a) * math.copysign(1.0, b)
+        return a / b
+    comparisons = {
+        expr.Binary.Op.EQUAL: lambda: a == b, expr.Binary.Op.NOT_EQUAL: lambda: a != b,
+        expr.Binary.Op.LESS: lambda: a < b, expr.Binary.Op.LESS_EQUAL: lambda: a <= b,
+        expr.Binary.Op.GREATER: lambda: a > b, expr.Binary.Op.GREATER_EQUAL: lambda: a >= b,
+    }
+    assert op in comparisons, f"{op} on Float"
+    return int(comparisons[op]())
+
+
 def _condition_value(condition, block, cmap, cbits, slots):
     """Whether an `if` / `while` condition holds: a legacy (clbit or register, value)
     tuple or an `expr` tree."""
@@ -2534,7 +2585,7 @@ def control_flow_tree(qc, spec, nm):
     from qiskit.circuit import (CASE_DEFAULT, BreakLoopOp, Clbit, ClassicalRegister,
                                 ContinueLoopOp, ForLoopOp, IfElseOp, Store, SwitchCaseOp,
                                 WhileLoopOp)
-    from qiskit.circuit.classical import types
+    from qiskit.circuit.classical import expr, types
     from qiskit.quantum_info import DensityMatrix
     from qiskit_aer.library import SetDensityMatrix
 
@@ -2562,15 +2613,17 @@ def control_flow_tree(qc, spec, nm):
         return np.asarray(sim.run(seg).result().data()["density_matrix"])
 
     # A frame: (block, qubit map, clbit map, next index, kind, loop data), kind one of
-    # "body", "for" (loop data: iterations left after this one) or "while" (loop data:
-    # the resolved condition). Frames are tuples so paths share them safely.
+    # "body", "for" (loop data: iterations left after this one), "forv" (a `for` whose
+    # body uses its loop parameter; loop data: (range values, position, unbound body,
+    # parameter), the block being the body bound to values[position]) or "while" (loop
+    # data: the resolved condition). Frames are tuples so paths share them safely.
     def child_maps(frame, inst):
         block, qmap, cmap = frame[0], frame[1], frame[2]
         return ([qmap[block.find_bit(x).index] for x in inst.qubits],
                 [cmap[block.find_bit(x).index] for x in inst.clbits])
 
     def unwind_to_loop(frames):
-        while frames[-1][4] not in ("for", "while"):
+        while frames[-1][4] not in ("for", "forv", "while"):
             frames = frames[:-1]
         return frames
 
@@ -2584,6 +2637,10 @@ def control_flow_tree(qc, spec, nm):
                 rest = frames[:-1]
                 if kind == "for" and data > 0:
                     frames = rest + ((block, qmap, cmap, 0, "for", data - 1),)
+                elif kind == "forv" and data[1] + 1 < len(data[0]):
+                    values, position, raw, parameter = data
+                    bound = raw.assign_parameters({parameter: values[position + 1]})
+                    frames = rest + ((bound, qmap, cmap, 0, "forv", (values, position + 1, raw, parameter)),)
                 elif kind == "while" and _condition_value(data[0], data[1], data[2], cbits, slots):
                     frames = rest + ((block, qmap, cmap, 0, "while", data),)
                 else:
@@ -2623,10 +2680,15 @@ def control_flow_tree(qc, spec, nm):
                         frames = frames + ((op.blocks[0], qsub, csub, 0, "while", (op.condition, block, cmap)),)
                 elif isinstance(op, ForLoopOp):
                     indexset, loop_parameter, body = op.params
-                    assert loop_parameter is None, "M12 fixtures use no loop variable (design #163, decision 1)"
                     count = len(indexset)
-                    if count > 0:
+                    if count > 0 and loop_parameter is None:
                         frames = frames + ((body, qsub, csub, 0, "for", count - 1),)
+                    elif count > 0:
+                        # M21: the loop parameter takes the range's values (not the
+                        # iteration count); the body is bound afresh per iteration.
+                        values = tuple(indexset)
+                        bound = body.assign_parameters({loop_parameter: values[0]})
+                        frames = frames + ((bound, qsub, csub, 0, "forv", (values, 0, body, loop_parameter)),)
                 else:
                     value = _switch_value(op.target, block, cmap, cbits, slots)
                     for values, body in op.cases_specifier():
@@ -2638,12 +2700,24 @@ def control_flow_tree(qc, spec, nm):
                 value = evaluate_expr(op.rvalue, block, cmap, cbits, slots)
                 cbits = list(cbits)
                 target = op.lvalue
+                if isinstance(target, expr.Index):
+                    # M21: one bit of a register or a uint variable.
+                    k = evaluate_expr(target.index, block, cmap, cbits, slots)
+                    assert k < target.target.type.width, f"store index {k} out of range"
+                    var = target.target.var
+                    if isinstance(var, ClassicalRegister):
+                        cbits[cmap[block.find_bit(var[k]).index]] = int(value != 0)
+                    else:
+                        cbits[slots[var]] = cbits[slots[var]] & ~(1 << k) | (int(value != 0) << k)
+                    continue
                 var = target.var
                 if isinstance(var, Clbit):
                     cbits[cmap[block.find_bit(var).index]] = int(value != 0)
                 elif isinstance(var, ClassicalRegister):
                     for k, b in enumerate(var):
                         cbits[cmap[block.find_bit(b).index]] = (value >> k) & 1
+                elif isinstance(target.type, types.Float):
+                    cbits[slots[var]] = float(value)
                 else:
                     cbits[slots[var]] = int(value != 0) if isinstance(target.type, types.Bool) else value
                 continue
@@ -3102,6 +3176,451 @@ def write_m15():
                                        "against closed forms, M12's register-based twins or hand constants")
     OUT_M15.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
     print(f"wrote {len(cases)} classical-variable cases to {OUT_M15}")
+
+
+# ---------------------------------------------------------------- M21: float variables, Index and loop angles
+# Design #319, docs/classical-extensions.md. Aer 0.17.2 runs loop-parameter angles (cases with
+# 'aer': true, also checked against the unrolled circuit) but neither Float variables nor
+# Index, so those cases rest on the outcome tree with the evaluator's M21 rules and on
+# closed forms, M15's and M12's twins, or hand-computed constants.
+#
+# Loop parameters are named explicitly: Qiskit names an unnamed one `_loop_i_<k>` from a
+# process-wide counter, so its text would depend on what ran before. Every range has a
+# positive step: Qiskit 2.6.2 writes the inclusive end of `range(a, b, s)` as `b - 1`
+# for any step, which is right for s > 0 but wrong for s < 0 (`range(4, 0, -2)` becomes
+# `[4:-2:-1]`, which is 4, 2, 0), so text with a negative step does not mean the circuit.
+
+M21_INPUT_VALUE = 0.37
+M21_BREAK_ANGLES = [0.4 + 0.3 * i for i in range(4)]
+M21_MEAN_WEIGHTS = [0.5, 0.25, 0.125]
+
+
+def loop_angles_n2():
+    """Loop-parameter angles in `ry` and `cp`, and a second loop with a step of 2."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(2, "c")
+    qc = QuantumCircuit(q, c)
+    qc.h(1)
+    with qc.for_loop(range(3), Parameter("i")) as i:
+        qc.ry(0.1 + 0.3 * i, 0)
+        qc.cp(0.2 * i - 0.5, 0, 1)
+    with qc.for_loop(range(1, 6, 2), Parameter("j")) as j:
+        qc.rz(0.25 * j, 1)
+    qc.h(1)
+    qc.measure([0, 1], [0, 1])
+    return qc
+
+
+def nested_loop_angles_n2():
+    """Two nested loops; one angle uses both loop parameters, `u` takes one per slot."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(2, "c")
+    qc = QuantumCircuit(q, c)
+    qc.h(0)
+    with qc.for_loop(range(2), Parameter("i")) as i:
+        with qc.for_loop(range(1, 4, 2), Parameter("j")) as j:
+            qc.rz(0.5 * i + 0.25 * j - 1, 0)
+            qc.u(i, 0.1, j, 0)
+            qc.cx(0, 1)
+    qc.measure([0, 1], [0, 1])
+    return qc
+
+
+def loop_angle_input(bound):
+    """A loop angle summed with an `input` parameter (`rx(th + 2*i)`), bound to
+    M21_INPUT_VALUE when `bound`."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(1, "q"), ClassicalRegister(1, "c")
+    qc = QuantumCircuit(q, c)
+    th = Parameter("th")
+    qc.h(0)
+    with qc.for_loop(range(2), Parameter("i")) as i:
+        qc.rx(th + 2 * i, 0)
+        qc.rz(0.7 * i, 0)
+    qc.measure(0, 0)
+    return qc.assign_parameters({th: M21_INPUT_VALUE}) if bound else qc
+
+
+def loop_angle_break():
+    """Up to four attempts with the angle growing by the loop parameter; a 1 breaks out.
+    A failure (c[0] still 0) turns q1."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(2, "c")
+    qc = QuantumCircuit(q, c)
+    with qc.for_loop(range(4), Parameter("i")) as i:
+        qc.reset(0)
+        qc.ry(0.4 + 0.3 * i, 0)
+        qc.measure(0, c[0])
+        with qc.if_test((c[0], 1)):
+            qc.break_loop()
+    with qc.if_test((c[0], 0)):
+        qc.rx(0.8, 1)
+    qc.measure(1, c[1])
+    return qc
+
+
+def float_running_mean():
+    """A float accumulator of weighted measured bits steers two `if`s, one through `-acc`."""
+    from qiskit import ClassicalRegister, QuantumRegister
+    from qiskit.circuit.classical import expr, types
+
+    q, c, out = QuantumRegister(4, "q"), ClassicalRegister(3, "c"), ClassicalRegister(1, "out")
+    qc = QuantumCircuit(q, c, out)
+    acc = qc.add_var("acc", expr.lift(0.0))
+    for i, (angle, w) in enumerate(zip(M15_PARITY_ANGLES, M21_MEAN_WEIGHTS)):
+        qc.ry(angle, i)
+        qc.measure(i, c[i])
+        qc.store(acc, expr.add(acc, expr.mul(expr.cast(c[i], types.Float()), expr.lift(w))))
+    neg = qc.add_var("neg", expr.lift(0.0))
+    qc.store(neg, expr.negate(acc))
+    with qc.if_test(expr.greater(acc, expr.lift(0.3))):
+        qc.ry(1.2, 3)
+    with qc.if_test(expr.less(neg, expr.lift(-0.6))):
+        qc.rx(0.7, 3)
+    qc.measure(3, out[0])
+    return qc
+
+
+def float_while():
+    """M15's `counter_while` with a float that grows by 2.5 per attempt instead of a counter:
+    x < 10.0 allows three attempts and x > 15.0 marks the third, so the twin is exact."""
+    from qiskit import ClassicalRegister, QuantumRegister
+    from qiskit.circuit.classical import expr
+
+    q, c = QuantumRegister(2, "q"), ClassicalRegister(2, "c")
+    qc = QuantumCircuit(q, c)
+    x = qc.add_var("x", expr.lift(1.0))
+    with qc.while_loop(expr.logic_and(expr.less(x, expr.lift(10.0)), expr.logic_not(c[0]))):
+        qc.reset(0)
+        qc.ry(M15_ATTEMPT_ANGLE, 0)
+        qc.measure(0, c[0])
+        qc.store(x, expr.mul(x, expr.lift(2.5)))
+    with qc.if_test(expr.greater(x, expr.lift(15.0))):
+        qc.rx(0.8, 1)
+    qc.measure(1, c[1])
+    return qc
+
+
+def _float_checks(qc):
+    """(label, condition) pairs for `float_semantics`; each is true by IEEE binary64 and
+    docs/classical-extensions.md D2, so the final register is all ones."""
+    from qiskit.circuit.classical import expr, types
+
+    f = types.Float()
+    x1 = qc.add_var("x1", expr.lift(0.1))
+    x2 = qc.add_var("x2", expr.lift(0.2))
+    three = qc.add_var("three", expr.lift(3.0))
+    zero = qc.add_var("zero", expr.lift(0.0))
+    big = qc.add_var("big", expr.lift(1e308))
+    nan = qc.add_var("nan", expr.lift(0.0))
+    qc.store(nan, expr.div(zero, zero))
+    trunc = qc.add_var("trunc", expr.lift(2.9))
+    flag = qc.add_var("flag", expr.lift(True))
+    u8 = qc.add_var("u8", expr.lift(200, types.Uint(8)))
+    return [
+        ("0.1 + 0.2 != 0.3", expr.not_equal(expr.add(x1, x2), expr.lift(0.3))),
+        ("0.1 + 0.2 == 0.30000000000000004", expr.equal(expr.add(x1, x2), expr.lift(0.30000000000000004))),
+        ("(1 / 3) * 3 == 1", expr.equal(expr.mul(expr.div(expr.lift(1.0), three), three), expr.lift(1.0))),
+        ("0.2 - 0.1 == 0.1", expr.equal(expr.sub(x2, x1), x1)),
+        ("negate: -0.1 < 0", expr.less(expr.negate(x1), zero)),
+        ("-0.0 == 0.0", expr.equal(expr.negate(zero), zero)),
+        ("1 / 0 is +inf", expr.greater(expr.div(expr.lift(1.0), zero), big)),
+        ("-1 / 0 is -inf", expr.less(expr.div(expr.lift(-1.0), zero), expr.negate(big))),
+        ("1 / -0.0 is -inf", expr.less(expr.div(expr.lift(1.0), expr.negate(zero)), expr.negate(big))),
+        ("0 / 0 is NaN: nan != nan", expr.not_equal(nan, nan)),
+        ("NaN is not equal to itself", expr.logic_not(expr.equal(nan, nan))),
+        ("NaN orders false", expr.logic_not(expr.logic_or(expr.less(nan, big), expr.greater_equal(nan, big)))),
+        ("1e308 * 10 overflows to inf", expr.greater(expr.mul(big, expr.lift(10.0)), big)),
+        ("a subnormal is above 0", expr.greater(expr.mul(expr.lift(2.5e-300), expr.lift(1e-10)), zero)),
+        ("underflow to 0", expr.equal(expr.div(expr.lift(1e-320), expr.lift(1e10)), zero)),
+        ("bool(NaN) is true", expr.cast(nan, types.Bool())),
+        ("bool(-0.0) is false", expr.logic_not(expr.cast(expr.negate(zero), types.Bool()))),
+        ("bool(0.1) is true", expr.cast(x1, types.Bool())),
+        ("uint[4](2.9) == 2", expr.equal(expr.cast(trunc, types.Uint(4)), 2)),
+        ("uint[4](15.99) == 15", expr.equal(expr.cast(expr.lift(15.99), types.Uint(4)), 15)),
+        ("uint[4](-0.5) == 0", expr.equal(expr.cast(expr.lift(-0.5), types.Uint(4)), 0)),
+        ("uint[8](float(200)) == 200", expr.equal(expr.cast(expr.cast(u8, f), types.Uint(8)), u8)),
+        ("float(2^53 + 1) rounds to 2^53",
+         expr.equal(expr.cast(expr.lift(2**53 + 1, types.Uint(54)), f), expr.lift(9007199254740992.0))),
+        ("float(true) == 1.0", expr.equal(expr.cast(flag, f), expr.lift(1.0))),
+        ("float(uint 200) / 8 == 25", expr.equal(expr.div(expr.cast(u8, f), expr.lift(8.0)), expr.lift(25.0))),
+    ], x1
+
+
+def float_semantics():
+    """Every check of `_float_checks`; each turns q0, measures it into its own clbit and
+    resets it. A last `store` negates a variable and reads it back."""
+    from qiskit import ClassicalRegister, QuantumRegister
+    from qiskit.circuit.classical import expr
+
+    scratch = QuantumCircuit()
+    names, _ = _float_checks(scratch)
+    q, c = QuantumRegister(1, "q"), ClassicalRegister(len(names) + 1, "c")
+    qc = QuantumCircuit(q, c)
+    checks, x1 = _float_checks(qc)
+    for k, (_, condition) in enumerate(checks):
+        with qc.if_test(condition):
+            qc.x(0)
+        qc.measure(0, c[k])
+        qc.reset(0)
+    qc.store(x1, expr.negate(x1))
+    with qc.if_test(expr.equal(x1, expr.lift(-0.1))):
+        qc.x(0)
+    qc.measure(0, c[len(checks)])
+    return qc
+
+
+M21_INDEX_ANGLES = [0.9, 1.7, 2.4, 1.1]
+
+
+def index_reads():
+    """`Index` reads of a register and a uint variable with constant and measured indices,
+    and `Index` stores into the variable and the register."""
+    from qiskit import ClassicalRegister, QuantumRegister
+    from qiskit.circuit.classical import expr, types
+
+    q, c, k, out = (QuantumRegister(5, "q"), ClassicalRegister(3, "c"), ClassicalRegister(1, "k"),
+                    ClassicalRegister(1, "out"))
+    qc = QuantumCircuit(q, c, k, out)
+    for i, angle in enumerate(M21_INDEX_ANGLES):
+        qc.ry(angle, i)
+    qc.measure([0, 1, 2], [0, 1, 2])
+    qc.measure(3, k[0])
+    u = qc.add_var("u", expr.lift(0, types.Uint(3)))
+    qc.store(u, c)
+    qc.store(expr.index(u, 0), expr.logic_not(expr.index(u, 0)))
+    at = expr.add(expr.cast(k, types.Uint(2)), 1)        # 1 or 2
+    qc.store(expr.index(u, at), expr.lift(True))
+    with qc.if_test(expr.index(c, at)):
+        qc.ry(0.9, 4)
+    with qc.if_test(expr.index(u, 2)):
+        qc.rx(0.6, 4)
+    with qc.if_test(expr.equal(u, 7)):
+        qc.rz(0.5, 4)
+        qc.h(4)
+    qc.store(expr.index(c, 0), expr.index(u, 1))
+    qc.measure(4, out[0])
+    return qc
+
+
+def index_decoder():
+    """M12's switch decoder with each case as an `if` on `Index` reads of the syndrome."""
+    from qiskit import ClassicalRegister, QuantumRegister
+    from qiskit.circuit.classical import expr
+
+    q, syn = QuantumRegister(5, "q"), ClassicalRegister(2, "syn")
+    qc = QuantumCircuit(q, syn)
+    _encode(qc)
+    qc.rx(1.2, 1)
+    _syndrome(qc, syn)
+    s0, s1 = expr.index(syn, 0), expr.index(syn, 1)
+    with qc.if_test(expr.logic_and(s0, expr.logic_not(s1))):
+        qc.x(0)
+    with qc.if_test(expr.logic_and(s0, s1)):
+        qc.x(1)
+    with qc.if_test(expr.logic_and(expr.logic_not(s0), s1)):
+        qc.x(2)
+    return qc
+
+
+def m21_cases():
+    """(name, circuit run, circuit written as QASM, parameter values or None, noise spec or
+    None, whether Aer runs the circuit itself)."""
+    def same(name, qc, spec, on_aer):
+        return (name, qc, qc, None, spec, on_aer)
+
+    return [
+        same("loop_angles", loop_angles_n2(), None, True),
+        same("loop_angles_depolarizing", loop_angles_n2(), M12_NOISE_CODE, True),
+        same("nested_loop_angles", nested_loop_angles_n2(), None, True),
+        ("loop_angle_input", loop_angle_input(True), loop_angle_input(False), [M21_INPUT_VALUE], None, True),
+        same("loop_angle_break", loop_angle_break(), None, True),
+        same("loop_angle_break_damping_pauli", loop_angle_break(), M12_NOISE_RUS, True),
+        same("float_running_mean", float_running_mean(), None, False),
+        same("float_running_mean_readout_depolarizing", float_running_mean(),
+             dict(M12_NOISE_CODE, readout=[0.08, 0.12]), False),
+        same("float_while", float_while(), None, False),
+        same("float_while_damping_pauli", float_while(), M12_NOISE_RUS, False),
+        same("float_semantics", float_semantics(), None, False),
+        same("index_reads", index_reads(), None, False),
+        same("index_reads_depolarizing", index_reads(), M12_NOISE_CODE, False),
+        same("index_decoder", index_decoder(), None, False),
+        same("index_decoder_depolarizing", index_decoder(), M12_NOISE_CODE, False),
+    ]
+
+
+def _unrolled(qc):
+    """`qc` with every `for_loop` unrolled into bound copies of its body (loops of the
+    noiseless loop cases hold gates only), as an independent twin of the tree's binding."""
+    from qiskit.circuit import ForLoopOp
+
+    out = qc.copy_empty_like()
+    for inst in qc.data:
+        op = inst.operation
+        if isinstance(op, ForLoopOp):
+            indexset, parameter, body = op.params
+            for value in indexset:
+                bound = _unrolled(body.assign_parameters({parameter: value}) if parameter is not None else body)
+                out.compose(bound, qubits=inst.qubits, clbits=inst.clbits, inplace=True)
+        else:
+            out.append(inst)
+    return out
+
+
+def _ry1(theta):
+    import numpy as np
+    return np.array([[math.cos(theta / 2), -math.sin(theta / 2)], [math.sin(theta / 2), math.cos(theta / 2)]])
+
+
+def _rx1(theta):
+    import numpy as np
+    return np.array([[math.cos(theta / 2), -1j * math.sin(theta / 2)], [-1j * math.sin(theta / 2), math.cos(theta / 2)]])
+
+
+def check_m21_closed_forms(name, qc, finals):
+    """Closed-form, twin and unrolled checks for the noiseless M21 cases."""
+    import itertools
+
+    import numpy as np
+
+    if name in ("loop_angles", "nested_loop_angles", "loop_angle_input"):
+        twin = _unrolled(qc)
+        assert not any(inst.operation.name == "for_loop" for inst in twin.data)
+        twin_finals, _, _ = control_flow_tree(twin, None, None)
+        assert set(twin_finals) == set(finals), f"{name}: outcomes differ from the unrolled circuit"
+        for key, e in finals.items():
+            assert abs(e[0] - twin_finals[key][0]) < 1e-12, f"{name}: {key} differs from the unrolled circuit"
+            assert float(np.max(np.abs(e[1] - twin_finals[key][1]))) < 1e-12, f"{name}: state differs"
+        if name == "loop_angle_input":
+            # rx(th)·rz(0)·rx(th + 2)·rz(0.7) on H|0⟩, by hand.
+            plus = np.array([1, 1]) / math.sqrt(2)
+            rz = lambda t: np.diag([np.exp(-0.5j * t), np.exp(0.5j * t)])
+            psi = rz(0.7) @ _rx1(M21_INPUT_VALUE + 2) @ rz(0.0) @ _rx1(M21_INPUT_VALUE) @ plus
+            assert abs(finals.get("1", [0.0])[0] - abs(psi[1]) ** 2) < 1e-12, f"{name}: P(1)"
+    elif name == "loop_angle_break":
+        fail = float(np.prod([1 - math.sin(a / 2) ** 2 for a in M21_BREAK_ANGLES]))
+        assert abs(_marginal(finals, lambda k: k[1] == "1") - (1 - fail)) < 1e-12, f"{name}: P(success)"
+        assert abs(_marginal(finals, lambda k: k[0] == "1") - fail * math.sin(0.4) ** 2) < 1e-12, f"{name}: P(q1)"
+    elif name == "float_running_mean":
+        expected = 0.0
+        for bits in itertools.product((0, 1), repeat=3):
+            p = float(np.prod([math.sin(a / 2) ** 2 if b else math.cos(a / 2) ** 2
+                               for a, b in zip(M15_PARITY_ANGLES, bits)]))
+            acc = sum(b * w for b, w in zip(bits, M21_MEAN_WEIGHTS))
+            psi = np.array([1.0, 0.0], dtype=complex)
+            if acc > 0.3:
+                psi = _ry1(1.2) @ psi
+            if -acc < -0.6:
+                psi = _rx1(0.7) @ psi
+            expected += p * abs(psi[1]) ** 2
+        assert abs(_marginal(finals, lambda k: k[0] == "1") - expected) < 1e-12, f"{name}: P(out = 1)"
+    elif name in ("float_while", "index_decoder"):
+        twin = counter_while() if name == "float_while" else switch_decoder()
+        twin_finals, _, _ = control_flow_tree(twin, None, None)
+        assert set(twin_finals) == set(finals), f"{name}: outcomes differ from its twin"
+        for key, e in finals.items():
+            assert abs(e[0] - twin_finals[key][0]) < 1e-12, f"{name}: {key} differs from its twin"
+            assert float(np.max(np.abs(e[1] - twin_finals[key][1]))) < 1e-10, f"{name}: state differs"
+    elif name == "index_reads":
+        # By hand: u = c with bit 0 flipped, then bit (k + 1) set; c[0] := u[1] at the end.
+        expected = {}
+        for bits in itertools.product((0, 1), repeat=4):
+            p = float(np.prod([math.sin(a / 2) ** 2 if b else math.cos(a / 2) ** 2
+                               for a, b in zip(M21_INDEX_ANGLES, bits)]))
+            c = bits[0] | bits[1] << 1 | bits[2] << 2
+            k = bits[3]
+            u = (c ^ 1) | 1 << (k + 1)
+            psi = np.array([1.0, 0.0], dtype=complex)
+            if (c >> (k + 1)) & 1:
+                psi = _ry1(0.9) @ psi
+            if (u >> 2) & 1:
+                psi = _rx1(0.6) @ psi
+            if u == 7:
+                psi = np.array([[1, 1], [1, -1]]) / math.sqrt(2) @ np.diag([np.exp(-0.25j), np.exp(0.25j)]) @ psi
+            c_final = (c & ~1) | ((u >> 1) & 1)
+            for out in (0, 1):
+                key = f"{out}{k}{c_final:03b}"
+                expected[key] = expected.get(key, 0.0) + p * abs(psi[out]) ** 2
+        expected = {k: v for k, v in expected.items() if v > 1e-15}
+        assert set(expected) == set(finals), f"{name}: outcomes {sorted(finals)} vs {sorted(expected)}"
+        for key, v in expected.items():
+            assert abs(finals[key][0] - v) < 1e-12, f"{name}: {key} {finals[key][0]} vs {v}"
+    elif name == "float_semantics":
+        ones = "1" * len(next(iter(finals)))
+        assert set(finals) == {ones} and abs(finals[ones][0] - 1.0) < 1e-12, \
+            f"{name}: expected every check true, got {sorted(finals)}"
+
+
+def _assert_in_m21_basis(qc):
+    """`_assert_in_basis`, plus `u`, which Q-Core's parser lowers (decision 10)."""
+    for inst in qc.data:
+        name = inst.operation.name
+        if name != "u":
+            flow = {"measure", "reset", "if_else", "while_loop", "for_loop", "switch_case",
+                    "break_loop", "continue_loop", "store"}
+            assert name in QCORE_BASIS or name in flow, f"{name} is not in Q-Core's basis"
+        for block in getattr(inst.operation, "blocks", ()):
+            _assert_in_m21_basis(block)
+
+
+def write_m21():
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+
+    def pairs(rho):
+        return [[float(z.real), float(z.imag)] for z in np.asarray(rho).reshape(-1)]
+
+    rng = np.random.default_rng(21)
+    cases = []
+    for name, qc, written, values, spec, on_aer in m21_cases():
+        _assert_in_m21_basis(qc)
+        nm = rules_noise_model(spec) if spec is not None else None
+        finals, dropped, paths = control_flow_tree(qc, spec, nm)
+        if on_aer:
+            fixed = check_control_flow_against_aer(name, qc, nm, finals)
+            note = f"Aer run: {fixed} shot states checked to 1e-10"
+        else:
+            note = "not runnable on Aer"
+        if spec is None:
+            check_m21_closed_forms(name, qc, finals)
+        average = sum(e[1] for e in finals.values())
+        n = qc.num_qubits
+        expectations = [{"label": label, "value": float(np.real(np.trace(average @ Pauli(label).to_matrix())))}
+                        for label in density_matrix_labels(n, rng)]
+        cases.append({
+            "name": name, "num_qubits": n, "num_clbits": qc.num_clbits,
+            "qasm": qasm3.dumps(written), "values": values, "noise": spec, "aer": on_aer,
+            "probabilities": {k: float(e[0]) for k, e in sorted(finals.items())},
+            "dropped": float(dropped), "paths": paths,
+            "density_matrix": pairs(average), "expectations": expectations,
+        })
+        print(f"  {name}: {paths} paths, dropped {dropped:.2e}, {note}")
+    generator = dict(GENERATOR, method="outcome tree as M15's: gate segments (resets included) run on "
+                                       "AerSimulator(method='density_matrix') from set_density_matrix, "
+                                       "each measurement split into its outcomes and, with a readout error, "
+                                       "its recorded values; a for_loop with a loop parameter runs its body "
+                                       "bound to each value of its range in turn; the classical state is "
+                                       "tracked by the independent Python evaluator with the rules of "
+                                       "docs/classical-extensions.md D2 (Float as IEEE binary64, a division "
+                                       "by zero giving +-inf or NaN, Float -> Uint truncating toward zero, "
+                                       "Index reading bit k from the least significant); paths at absolute "
+                                       f"probability <= {M12_NEGLIGIBLE_PATH} dropped, their total in "
+                                       "'dropped'. probabilities of the final clbit string (highest clbit "
+                                       "first), density_matrix the outcome-averaged state, row-major as "
+                                       "[re, im] pairs, expectations Tr(rho P) of it. 'qasm' is the circuit "
+                                       "as written (with its input parameters), 'values' the inputs bound "
+                                       "for the run in declaration order. Cases with 'aer': true are also "
+                                       f"run on Aer ({M12_SHOTS} shots: counts 5 sigma, mean shot state "
+                                       "0.02, per-shot and conditional=True states 1e-10); the others use "
+                                       "Float or Index, which Aer 0.17.2 cannot run, and are checked against "
+                                       "closed forms, M15's and M12's twins or hand constants; the noiseless "
+                                       "loop cases also against their unrolled circuits")
+    OUT_M21.write_text(json.dumps({"generator": generator, "cases": cases}, indent=1) + "\n")
+    print(f"wrote {len(cases)} M21 cases to {OUT_M21}")
 
 
 # ---------------------------------------------------------------- M13: variational, Trotter and QPE
