@@ -1,6 +1,7 @@
 # A dungeon game run by the quantum director (M20): design record
 
-**Status:** design — proposal #287 (PR #288), design #289. Builds on the quantum director
+**Status:** design — proposal #287 (PR #288), design #289 (PR #290, approved by the
+owner with the proposed answer to each open point at the end of this file). Builds on the quantum director
 of M19 (`docs/director.md`, `QCoreDirector`) and the Godot project layout of M18
 (`docs/godot-puzzle.md`, `examples/godot-puzzle`).
 
