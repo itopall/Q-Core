@@ -16,7 +16,8 @@ circuits are unchanged.
 ### Added
 
 - **Hessians, metric tensor and natural gradient**
-  ([#331](https://github.com/itopall/Q-Core/issues/331)): `qcore_rt::hessian` (exact,
+  ([#331](https://github.com/itopall/Q-Core/issues/331),
+  [#335](https://github.com/itopall/Q-Core/pull/335)): `qcore_rt::hessian` (exact,
   parameter-shift on the adjoint gradient, `StateVector::adjoint_hessian`),
   `qcore_rt::parameter_shift_hessian` (second-order shift rule on the estimator, with
   standard errors), `qcore_rt::metric_tensor` (Fubini–Study metric,
