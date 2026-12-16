@@ -132,12 +132,14 @@ pub fn to_qasm3(circuit: &Circuit) -> Result<String, ExportError> {
             ClassicalType::Uint(n) => {
                 let _ = writeln!(out, "uint[{n}] {name};");
             }
+            ClassicalType::Float => return Err(not_yet("a float[64] variable")),
         }
     }
     for decl in circuit.vars() {
         let init = match decl.ty {
             ClassicalType::Bool => (decl.init != 0).to_string(),
             ClassicalType::Uint(_) => decl.init.to_string(),
+            ClassicalType::Float => return Err(not_yet("a float[64] variable")),
         };
         let _ = writeln!(out, "{} = {init};", decl.name);
     }
@@ -259,6 +261,7 @@ fn write_ops(
                     Target::Var(v) => circuit.vars()[v.0 as usize].name.clone(),
                     Target::Clbit(c) => format!("c[{c}]"),
                     Target::Register(clbits) => whole_register(clbits, circuit.num_clbits())?,
+                    Target::Index(..) => return Err(not_yet("a store into one bit of a variable")),
                 };
                 format!("{target} = {};", expr_text(value, circuit, 0)?)
             }
@@ -386,6 +389,7 @@ fn expr_text(expr: &Expr, circuit: &Circuit, min: u8) -> Result<String, ExportEr
             let sign = match op {
                 UnaryOp::BitNot => "~",
                 UnaryOp::LogicNot => "!",
+                UnaryOp::Negate => return Err(not_yet("unary minus")),
             };
             format!("{sign}{}", expr_text(operand, circuit, UNARY)?)
         }
@@ -409,7 +413,21 @@ fn expr_text(expr: &Expr, circuit: &Circuit, min: u8) -> Result<String, ExportEr
         Expr::Cast(ClassicalType::Uint(n), operand) => {
             format!("uint[{n}]({})", expr_text(operand, circuit, 0)?)
         }
+        Expr::Literal {
+            ty: ClassicalType::Float,
+            ..
+        }
+        | Expr::Cast(ClassicalType::Float, _) => return Err(not_yet("a float[64] value")),
+        Expr::Index(..) => return Err(not_yet("an index expression")),
     })
+}
+
+/// The M21 forms (`docs/classical-extensions.md`) that `to_qasm3` writes only from the
+/// OpenQASM slice of the milestone on.
+fn not_yet(what: &str) -> ExportError {
+    ExportError {
+        message: format!("{what} cannot be exported to OpenQASM 3 yet"),
+    }
 }
 
 /// The `(clbit, required value)` pairs of an expression made only of the M11 condition
