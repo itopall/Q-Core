@@ -333,6 +333,12 @@ impl DirectorCore {
         self.inner.log()
     }
 
+    /// Returns the seed of stream `key` for this director's run seed
+    /// ([`qcore_director::stream_seed`]); read-only, it writes no log line.
+    pub fn stream_seed(&self, key: &str) -> u64 {
+        qcore_director::stream_seed(self.inner.run_seed(), key)
+    }
+
     /// Sets the base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`.
     pub fn set_disposition(&mut self, key: &str, weights: [f64; 4]) -> Result<(), String> {
         let disposition = Disposition::new(weights).map_err(|e| e.to_string())?;
