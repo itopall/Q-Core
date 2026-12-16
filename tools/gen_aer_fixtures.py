@@ -81,6 +81,14 @@ simulated with AerSimulator(method="statevector"), and written to:
   explicit product formula and distinguished from the exact exponential), and
   phase_estimation exact evaluation-register probabilities and 4096-shot counts (checked
   within 5σ).
+- fixtures/aer/m23_variational_extensions.json — M23 references: exact Hessians from the
+  second-order parameter-shift rule on AerSimulator(method="statevector") expectation values
+  (checked against four-point finite differences), Fubini-Study metric tensors from derivative
+  states built with qiskit.quantum_info.Statevector (checked against the fidelity Hessian)
+  with a regularised natural-gradient direction, SuzukiTrotter(order=4|6) state vectors
+  (checked against Suzuki's recursion), and iterative phase estimation with if_test, measure
+  and reset: exact clbit probabilities from the deferred-measurement twin on the
+  density_matrix method (equal to phase_estimation's marginals) and 4096-shot counts.
 - fixtures/aer/m17_shor.json — Shor order-finding reference for a=7, n=15, m=8 (M17):
   exact evaluation-register probabilities from qiskit.circuit.library.phase_estimation
   with a UnitaryGate permutation, and an independent Gray-code controlled-multiplication
@@ -257,6 +265,7 @@ def main():
     write_m12()
     write_m13()
     write_m15()
+    write_m23()
     write_m17_amplitude()
     write_m17_shor()
     write_m17_simon()
@@ -3507,6 +3516,464 @@ def write_m13():
     print(
         f"wrote {len(gradients)} gradient, {len(trotter)} Trotter and "
         f"{len(qpe)} QPE cases to {OUT_M13}"
+    )
+
+
+# ---------------------------------------------------------------- M23: second order, Suzuki, IPE
+
+OUT_M23 = FIXTURES / "m23_variational_extensions.json"
+M23_SHOTS = 4096
+M23_SEED = 2323
+# Regularisation of the stored natural-gradient direction, (g + εI) x = ∇⟨O⟩.
+M23_REGULARIZATION = 1e-3
+
+
+def _m23_param_order(name, qc):
+    """Parameter names in the order of Qiskit's qasm3 `input` declarations (Q-Core's
+    parameter indices when it parses the text)."""
+    qasm = qasm3.dumps(qc)
+    names = re.findall(
+        r"^input\s+float\[64\]\s+([A-Za-z_][A-Za-z0-9_]*)\s*;", qasm, flags=re.MULTILINE
+    )
+    assert len(names) == qc.num_parameters and set(names) == {p.name for p in qc.parameters}, (
+        name, names
+    )
+    return qasm, names
+
+
+def _m23_occurrences(name, qc, bound):
+    """Every parametric op of `qc` as (data index, bound angle, {parameter name: coeff})."""
+    from qiskit.circuit import ParameterExpression
+
+    occurrences = []
+    for k, inst in enumerate(qc.data):
+        if not inst.operation.params:
+            continue
+        assert len(inst.operation.params) == 1, f"{name}: multi-angle op {inst.operation.name}"
+        expr = inst.operation.params[0]
+        if not isinstance(expr, ParameterExpression) or not expr.parameters:
+            continue
+        coeffs = {}
+        for param in expr.parameters:
+            d = expr.gradient(param)
+            assert not (isinstance(d, ParameterExpression) and d.parameters), (name, expr, param)
+            coeffs[param.name] = float(d)
+        occurrences.append((k, float(bound.data[k].operation.params[0]), coeffs))
+    return occurrences
+
+
+def _m23_shifted(bound, shifts):
+    """`bound` with the angle of op `k` moved by `delta`, for every (k, delta) in `shifts`."""
+    qc = bound.copy()
+    for k, delta in shifts:
+        op = qc.data[k].operation.copy()
+        op.params = [float(op.params[0]) + delta]
+        qc.data[k] = qc.data[k].replace(operation=op)
+    return qc
+
+
+def _m23_hessian_cases():
+    """The M13 gradient circuits plus one parameter used three times with different
+    coefficients (Ry, Rz and a controlled phase)."""
+    cases = list(_m13_gradient_cases())
+    a, b = Parameter("a"), Parameter("b")
+    qc = QuantumCircuit(2)
+    qc.ry(a, 0)
+    qc.h(1)
+    qc.cx(0, 1)
+    qc.rz(-0.5 * a, 1)
+    qc.rx(b, 0)
+    qc.cp(2 * a, 0, 1)
+    qc.ry(0.3, 1)
+    cases.append((
+        "triple_use_n2",
+        qc,
+        {"a": 0.58, "b": -0.27},
+        [("ZX", 0.75), ("YI", -0.4), ("IZ", 0.55)],
+    ))
+    return cases
+
+
+def _m23_generator(op_name, angle_qubits):
+    """The generator G of a parametric op, U(θ) = e^{-iθG}, as a matrix on its qubits
+    (docs/variational.md, D1)."""
+    import numpy as np
+
+    if op_name == "rx":
+        return np.array([[0, 1], [1, 0]], dtype=complex) / 2.0
+    if op_name == "ry":
+        return np.array([[0, -1j], [1j, 0]], dtype=complex) / 2.0
+    if op_name == "rz":
+        return np.array([[1, 0], [0, -1]], dtype=complex) / 2.0
+    if op_name in ("p", "cp", "mcphase"):
+        dim = 2 ** angle_qubits
+        g = np.zeros((dim, dim), dtype=complex)
+        g[dim - 1, dim - 1] = -1.0
+        return g
+    raise ValueError(f"no generator for {op_name}")
+
+
+def _m23_derivative_state(bound, k):
+    """∂ψ/∂θ_k for op `k` of `bound`: the prefix up to and including op k, then −iG_k,
+    then the rest of the circuit, all with Qiskit's Statevector (no Aer, no Q-Core)."""
+    from qiskit.quantum_info import Operator
+
+    n = bound.num_qubits
+    prefix = QuantumCircuit(n)
+    suffix = QuantumCircuit(n)
+    for i, inst in enumerate(bound.data):
+        (prefix if i <= k else suffix).append(inst)
+    inst = bound.data[k]
+    qargs = [bound.find_bit(q).index for q in inst.qubits]
+    g = _m23_generator(inst.operation.name, len(qargs))
+    psi = Statevector(prefix).evolve(Operator(-1j * g), qargs)
+    return psi.evolve(suffix).data
+
+
+def _m23_suzuki_state(psi0, terms, time, steps, order):
+    """Apply Suzuki's recursion (order 2k from 2k−2, weights u = 1/(4 − 4^{1/(2k−1)})) over
+    M13's second-order step, terms in operator order, global phase included."""
+    import numpy as np
+    from qiskit.quantum_info import Pauli
+    from scipy.linalg import expm
+
+    mats = [(c, Pauli(label).to_matrix()) for label, c in terms]
+
+    def s2(tau):
+        u = np.eye(len(psi0), dtype=complex)
+        seq = [(c, m, tau / 2.0) for c, m in mats[:-1]]
+        seq += [(mats[-1][0], mats[-1][1], tau)]
+        seq += [(c, m, tau / 2.0) for c, m in reversed(mats[:-1])]
+        for c, m, t in seq:
+            u = expm(-1j * c * m * t) @ u
+        return u
+
+    def s(k, tau):
+        if k == 2:
+            return s2(tau)
+        w = 1.0 / (4.0 - 4.0 ** (1.0 / (k - 1)))
+        outer = s(k - 2, w * tau)
+        inner = s(k - 2, (1.0 - 4.0 * w) * tau)
+        return outer @ outer @ inner @ outer @ outer
+
+    step = s(order, time / steps)
+    psi = np.array(psi0, dtype=complex, copy=True)
+    for _ in range(steps):
+        psi = step @ psi
+    return psi
+
+
+def _m23_suzuki_cases():
+    """(name, prep_circuit, terms, time, time_is_param, steps, order)."""
+    prep2 = QuantumCircuit(2)
+    prep2.ry(0.7, 0)
+    prep2.rz(0.4, 0)
+    prep2.h(1)
+    prep2.cx(0, 1)
+    prep2.ry(-0.5, 1)
+
+    prep3 = QuantumCircuit(3)
+    prep3.ry(0.6, 0)
+    prep3.h(1)
+    prep3.ry(-0.8, 2)
+    prep3.cx(0, 1)
+    prep3.rz(0.5, 1)
+    prep3.cx(1, 2)
+
+    h2 = [("XX", 0.5), ("ZI", 0.3), ("IY", -0.2), ("II", 0.7)]
+    h3_with_id = [("XXI", 0.45), ("IYY", -0.35), ("ZIZ", 0.6), ("IXZ", -0.25), ("III", 0.4)]
+
+    return [
+        ("n2_suzuki4_r1", prep2, h2, 0.8, False, 1, 4),
+        ("n2_suzuki4_r3_param_time", prep2, h2, 0.8, True, 3, 4),
+        ("n2_suzuki6_r1", prep2, h2, 0.8, False, 1, 6),
+        ("n3_suzuki4_r3", prep3, h3_with_id, 0.65, False, 3, 4),
+        ("n3_suzuki6_r1_param_time", prep3, h3_with_id, 0.65, True, 1, 6),
+    ]
+
+
+def m23_ipe_circuit(m, unitary, prep):
+    """Iterative phase estimation (docs/variational-extensions.md, D6), built with Qiskit:
+    qubit 0 is the ancilla, the target register follows; iteration i = m..1 estimates digit
+    b_i of φ = 0.b_1…b_m into clbit i−1 (QPE's layout), corrected by the bits l > i already
+    measured, with the controlled U^{2^{i−1}} as 2^{i−1} controlled copies of `unitary`."""
+    n_t = unitary.num_qubits
+    qc = QuantumCircuit(1 + n_t, m)
+    targets = list(range(1, 1 + n_t))
+    qc.compose(prep, qubits=targets, inplace=True)
+    controlled = unitary.to_gate().control(1)
+    for i in range(m, 0, -1):
+        qc.h(0)
+        for _ in range(2 ** (i - 1)):
+            qc.append(controlled, [0] + targets)
+        for l in range(i + 1, m + 1):
+            with qc.if_test((qc.clbits[l - 1], 1)):
+                qc.p(-2.0 * math.pi / 2 ** (l - i + 1), 0)
+        qc.h(0)
+        qc.measure(0, i - 1)
+        if i > 1:
+            qc.reset(0)
+    return qc
+
+
+def _m23_qpe_marginals(m, unitary, prep):
+    """Exact evaluation-register probabilities of qiskit.circuit.library.phase_estimation
+    (M13 layout), keyed as counts."""
+    import numpy as np
+    from qiskit.circuit.library import phase_estimation
+
+    n_t = unitary.num_qubits
+    full = QuantumCircuit(m + n_t)
+    full.compose(prep, qubits=list(range(m, m + n_t)), inplace=True)
+    full.compose(phase_estimation(m, unitary), qubits=list(range(m + n_t)), inplace=True)
+    probs = np.abs(np.asarray(statevector(full))) ** 2
+    marginal = {}
+    for idx, p in enumerate(probs):
+        key = format(idx & ((1 << m) - 1), f"0{m}b")
+        marginal[key] = marginal.get(key, 0.0) + float(p)
+    return {k: p for k, p in marginal.items() if p > 1e-15}
+
+
+def write_m23():
+    import numpy as np
+    from qiskit.circuit.library import PauliEvolutionGate
+    from qiskit.quantum_info import Pauli
+    from qiskit.synthesis import SuzukiTrotter
+    from scipy.linalg import expm
+
+    # 1) Hessians and metric tensors (the same circuits)
+    hessians = []
+    metrics = []
+    for name, qc, val_map, terms in _m23_hessian_cases():
+        _assert_in_basis(qc)
+        qasm, names = _m23_param_order(name, qc)
+        values = [float(val_map[p]) for p in names]
+        by_name = {p.name: p for p in qc.parameters}
+        binding = {by_name[p]: v for p, v in zip(names, values)}
+        bound = qc.assign_parameters(binding)
+        op = SparsePauliOp.from_list(terms)
+        occ = _m23_occurrences(name, qc, bound)
+        num = len(names)
+        index = {p: i for i, p in enumerate(names)}
+
+        def expect(shifts):
+            return _aer_expectation(_m23_shifted(bound, shifts), op)
+
+        value = expect([])
+        e0 = value
+        # Gradient by the first-order rule, Hessian by the second-order rule, per occurrence.
+        gradient = [0.0] * num
+        for k, _, coeffs in occ:
+            d = (expect([(k, math.pi / 2)]) - expect([(k, -math.pi / 2)])) / 2.0
+            for p, c in coeffs.items():
+                gradient[index[p]] += c * d
+        h_occ = np.zeros((len(occ), len(occ)))
+        for j, (kj, _, _) in enumerate(occ):
+            h_occ[j, j] = (expect([(kj, math.pi)]) - e0) / 2.0
+            for jj in range(j + 1, len(occ)):
+                kk = occ[jj][0]
+                h = (expect([(kj, math.pi / 2), (kk, math.pi / 2)])
+                     - expect([(kj, math.pi / 2), (kk, -math.pi / 2)])
+                     - expect([(kj, -math.pi / 2), (kk, math.pi / 2)])
+                     + expect([(kj, -math.pi / 2), (kk, -math.pi / 2)])) / 4.0
+                h_occ[j, jj] = h_occ[jj, j] = h
+        hessian = np.zeros((num, num))
+        for j, (_, _, cj) in enumerate(occ):
+            for jj, (_, _, ck) in enumerate(occ):
+                for pa, ca in cj.items():
+                    for pb, cb in ck.items():
+                        hessian[index[pa], index[pb]] += ca * cb * h_occ[j, jj]
+
+        # Guard: four-point finite difference of ⟨O⟩ in the parameters (step 1e-4).
+        eps = 1e-4
+
+        def at(delta):
+            b = {by_name[p]: values[i] + delta[i] for i, p in enumerate(names)}
+            return _aer_expectation(qc.assign_parameters(b), op)
+
+        for a in range(num):
+            for b in range(num):
+                def shifted(sa, sb):
+                    delta = [0.0] * num
+                    delta[a] += sa * eps
+                    delta[b] += sb * eps
+                    return at(delta)
+                fd = (shifted(1, 1) - shifted(1, -1) - shifted(-1, 1) + shifted(-1, -1)) / (4 * eps * eps)
+                assert abs(fd - hessian[a, b]) < 1e-6, (
+                    f"{name}[{a},{b}]: shift-rule Hessian {hessian[a, b]} vs finite-diff {fd}"
+                )
+        assert float(np.max(np.abs(hessian - hessian.T))) < 1e-12, f"{name}: Hessian not symmetric"
+
+        # Metric tensor from derivative states.
+        psi = Statevector(bound).data
+        dpsi = [_m23_derivative_state(bound, k) for k, _, _ in occ]
+        g_occ = np.zeros((len(occ), len(occ)))
+        for j in range(len(occ)):
+            for jj in range(len(occ)):
+                g_occ[j, jj] = float(np.real(np.vdot(dpsi[j], dpsi[jj])
+                                             - np.vdot(dpsi[j], psi) * np.vdot(psi, dpsi[jj])))
+        metric = np.zeros((num, num))
+        for j, (_, _, cj) in enumerate(occ):
+            for jj, (_, _, ck) in enumerate(occ):
+                for pa, ca in cj.items():
+                    for pb, cb in ck.items():
+                        metric[index[pa], index[pb]] += ca * cb * g_occ[j, jj]
+        assert float(np.max(np.abs(metric - metric.T))) < 1e-12, f"{name}: metric not symmetric"
+        assert float(np.min(np.linalg.eigvalsh(metric))) > -1e-12, f"{name}: metric not PSD"
+
+        # Guard: the Hessian of the fidelity |⟨ψ(v)|ψ(v+δ)⟩|² at δ = 0 is −2g.
+        def fidelity(delta):
+            b = {by_name[p]: values[i] + delta[i] for i, p in enumerate(names)}
+            return abs(np.vdot(psi, Statevector(qc.assign_parameters(b)).data)) ** 2
+
+        for a in range(num):
+            for b in range(num):
+                def f(sa, sb):
+                    delta = [0.0] * num
+                    delta[a] += sa * eps
+                    delta[b] += sb * eps
+                    return fidelity(delta)
+                fd = (f(1, 1) - f(1, -1) - f(-1, 1) + f(-1, -1)) / (4 * eps * eps)
+                assert abs(fd + 2.0 * metric[a, b]) < 1e-6, (
+                    f"{name}[{a},{b}]: metric {metric[a, b]} vs fidelity Hessian {fd}"
+                )
+
+        direction = np.linalg.solve(metric + M23_REGULARIZATION * np.eye(num), np.asarray(gradient))
+
+        common = {
+            "name": name,
+            "num_qubits": qc.num_qubits,
+            "qasm": qasm,
+            "param_names": names,
+            "values": values,
+        }
+        hessians.append(dict(
+            common,
+            terms=[[label, float(c)] for label, c in terms],
+            value=value,
+            gradient=gradient,
+            hessian=[[float(x) for x in row] for row in hessian],
+        ))
+        metrics.append(dict(
+            common,
+            terms=[[label, float(c)] for label, c in terms],
+            metric=[[float(x) for x in row] for row in metric],
+            regularization=M23_REGULARIZATION,
+            natural_gradient=[float(x) for x in direction],
+        ))
+
+    # 2) Suzuki orders 4 and 6
+    suzuki = []
+    for name, prep, terms, time, time_is_param, steps, order in _m23_suzuki_cases():
+        _assert_in_basis(prep)
+        n = prep.num_qubits
+        H = SparsePauliOp.from_list(terms)
+        t_param = Parameter("t") if time_is_param else None
+        evo = PauliEvolutionGate(H, time=t_param if time_is_param else time,
+                                 synthesis=SuzukiTrotter(order=order, reps=steps))
+        qc = prep.copy()
+        qc.append(evo, list(range(n)))
+        if time_is_param:
+            qc = qc.assign_parameters({t_param: time})
+        sv = np.asarray(statevector(qc))
+
+        psi0 = np.asarray(statevector(prep))
+        diff = float(np.max(np.abs(sv - _m23_suzuki_state(psi0, terms, time, steps, order))))
+        assert diff < 1e-12, f"{name}: Aer state vs Suzuki recursion diff {diff}"
+        # The order shows: closer to expm(-iHt) than the second-order formula, and distinct.
+        h_mat = sum(c * Pauli(label).to_matrix() for label, c in terms)
+        exact = expm(-1j * h_mat * time) @ psi0
+        second = _trotter_product_state(psi0, terms, time, steps, 2)
+        err, err2 = float(np.max(np.abs(sv - exact))), float(np.max(np.abs(second - exact)))
+        assert err < err2 / 10 and float(np.max(np.abs(sv - second))) > 1e-6, (
+            f"{name}: order {order} error {err} vs order 2 error {err2}"
+        )
+
+        suzuki.append({
+            "name": name,
+            "num_qubits": n,
+            "terms": [[label, float(c)] for label, c in terms],
+            "time": float(time),
+            "time_is_param": bool(time_is_param),
+            "steps": steps,
+            "order": order,
+            "identity_coeff": float(sum(c for label, c in terms if set(label) == {"I"})),
+            "prep_qasm": qasm3.dumps(prep),
+            "amplitudes": [[float(a.real), float(a.imag)] for a in sv],
+        })
+
+    # 3) Iterative phase estimation (the M13 QPE unitaries and preparations)
+    ipe = []
+    sim = AerSimulator(method="statevector")
+    for name, m, u_qc, prep_qc in _m13_qpe_cases():
+        _assert_in_basis(u_qc)
+        _assert_in_basis(prep_qc)
+        assert abs(float(u_qc.global_phase)) < 1e-12, f"{name}: unitary has a global phase"
+        tqc = to_qcore_basis(m23_ipe_circuit(m, u_qc, prep_qc))
+        probabilities, average = twin_reference(tqc, None, None)
+        check_against_aer(f"ipe_{name}", tqc, None, probabilities, average, None)
+
+        qpe = _m23_qpe_marginals(m, u_qc, prep_qc)
+        for key in set(qpe) | set(probabilities):
+            assert abs(qpe.get(key, 0.0) - probabilities.get(key, 0.0)) < 1e-12, (
+                f"{name}: IPE {key} {probabilities.get(key, 0.0)} vs QPE {qpe.get(key, 0.0)}"
+            )
+        if name == "phase_exact_0375_m3":
+            assert probabilities.get("110", 0.0) >= 1.0 - 1e-12, f"{name}: {probabilities}"
+
+        raw = sim.run(transpile(tqc, sim, optimization_level=0), shots=M23_SHOTS,
+                      seed_simulator=M23_SEED).result().get_counts()
+        counts = {k.replace(" ", ""): int(v) for k, v in sorted(raw.items())}
+        for key in set(counts) | set(probabilities):
+            p = probabilities.get(key, 0.0)
+            sigma = math.sqrt(p * (1.0 - p) / M23_SHOTS)
+            assert abs(counts.get(key, 0) / M23_SHOTS - p) <= 5.0 * sigma + 1e-9, (
+                f"{name}: {key} count {counts.get(key, 0)}/{M23_SHOTS} vs p={p}"
+            )
+
+        ipe.append({
+            "name": name,
+            "num_bits": m,
+            "num_target": u_qc.num_qubits,
+            "unitary_qasm": qasm3.dumps(u_qc),
+            "prep_qasm": qasm3.dumps(prep_qc),
+            "probabilities": {k: p for k, p in sorted(probabilities.items())},
+            "counts": counts,
+            "shots": M23_SHOTS,
+            "seed": M23_SEED,
+        })
+
+    generator = dict(
+        GENERATOR,
+        method=(
+            "hessians: second-order parameter-shift over occurrences on exact expectation values "
+            "from AerSimulator(method='statevector') save_expectation_value (four-point finite "
+            "difference, step 1e-4, within 1e-6); metric: Fubini-Study metric "
+            "Re(<d_a psi|d_b psi> - <d_a psi|psi><psi|d_b psi>) from derivative states built with "
+            "qiskit.quantum_info.Statevector (prefix, -iG, suffix), checked against the fidelity "
+            "Hessian (-2g, within 1e-6), natural_gradient = solve(g + regularization*I, gradient); "
+            "suzuki: PauliEvolutionGate with SuzukiTrotter(order=4|6) on Aer's statevector after a "
+            "preparation layer (checked against Suzuki's recursion over the second-order step within "
+            "1e-12, global phase included, and more accurate than order 2); ipe: one-ancilla "
+            "iterative phase estimation with if_test corrections, measure and reset (clbit i-1 holds "
+            "binary digit b_i), exact clbit probabilities from the deferred-measurement twin on "
+            "AerSimulator(method='density_matrix') (checked against Aer's run of the dynamic circuit "
+            f"and key for key against phase_estimation's marginals within 1e-12) and {M23_SHOTS}-shot "
+            f"counts (seed_simulator={M23_SEED}, checked within 5σ); powers are 2^j repetitions of "
+            "unitary_qasm"
+        ),
+    )
+    payload = {
+        "generator": generator,
+        "hessians": hessians,
+        "metric": metrics,
+        "suzuki": suzuki,
+        "ipe": ipe,
+    }
+    OUT_M23.write_text(json.dumps(payload, indent=1) + "\n")
+    print(
+        f"wrote {len(hessians)} Hessian, {len(metrics)} metric, {len(suzuki)} Suzuki and "
+        f"{len(ipe)} IPE cases to {OUT_M23}"
     )
 
 
