@@ -1,0 +1,483 @@
+{
+ "generator": {
+  "script": "tools/gen_scipy_fixtures.py",
+  "scipy": "1.15.3",
+  "numpy": "2.2.6"
+ },
+ "note": "scalar_search_wolfe2(phi, derphi, phi0, old_phi0=None, derphi0, c1=1e-4, c2=0.9, amax=None, maxiter=10), the search line_search_wolfe2 runs on phi(alpha) = f(x + alpha*d); converged is false when SciPy returns no derivative at its step (no step met both conditions)",
+ "cases": [
+  {
+   "name": "rosenbrock2_steepest",
+   "function": "rosenbrock2",
+   "x": [
+    -1.2,
+    1.0
+   ],
+   "direction": [
+    215.6,
+    87.99999999999999
+   ],
+   "value0": 24.199999999999996,
+   "slope0": -54227.36,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 210482437168.52002
+    },
+    {
+     "alpha": 0.5,
+     "value": 12810991198.72
+    },
+    {
+     "alpha": 0.22606451008457226,
+     "value": 501364053.37624186
+    },
+    {
+     "alpha": 0.10746880914793178,
+     "value": 22301099.114451442
+    },
+    {
+     "alpha": 0.05227052308877334,
+     "value": 917760.4832121249
+    },
+    {
+     "alpha": 0.0270940502906051,
+     "value": 32988.31400252834
+    },
+    {
+     "alpha": 0.015449716778806275,
+     "value": 477.13442692113466
+    },
+    {
+     "alpha": 0.009805528117755398,
+     "value": 105.55405673186051
+    },
+    {
+     "alpha": 0.0038336540900852324,
+     "value": 145.37950693072628
+    },
+    {
+     "alpha": 0.00093831027587526,
+     "value": 4.750587318071407
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 0.00093831027587526,
+     "slope": 8172.560310077111
+    }
+   ],
+   "alpha_star": 0.00093831027587526,
+   "value_star": 4.750587318071407,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "rosenbrock2_steepest_unit",
+   "function": "rosenbrock2",
+   "x": [
+    -1.2,
+    1.0
+   ],
+   "direction": [
+    0.9258476436951986,
+    0.37789699742661165
+   ],
+   "value0": 24.199999999999996,
+   "slope0": -232.8676877542266,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 171.33595917774784
+    },
+    {
+     "alpha": 0.3064019117110117,
+     "value": 11.29808968499679
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 0.3064019117110117,
+     "slope": 111.0333909833894
+    }
+   ],
+   "alpha_star": 0.3064019117110117,
+   "value_star": 11.29808968499679,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "rosenbrock2_steepest_unit_far",
+   "function": "rosenbrock2",
+   "x": [
+    0.0,
+    2.0
+   ],
+   "direction": [
+    0.004999937501171851,
+    -0.9999875002343702
+   ],
+   "value0": 401.0,
+   "slope0": -400.00499996875044,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 100.9875252181195
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 1.0,
+     "slope": -200.01494965751087
+    }
+   ],
+   "alpha_star": 1.0,
+   "value_star": 100.9875252181195,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "rosenbrock2_ascent_zoom_exhausted",
+   "function": "rosenbrock2",
+   "x": [
+    -1.2,
+    1.0
+   ],
+   "direction": [
+    0.05,
+    -0.2
+   ],
+   "value0": 24.199999999999996,
+   "slope0": 6.819999999999997,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 31.92312499999997
+    },
+    {
+     "alpha": 0.5,
+     "value": 27.83066406250002
+    },
+    {
+     "alpha": 0.25,
+     "value": 25.959533691406254
+    },
+    {
+     "alpha": 0.125,
+     "value": 25.066054840087872
+    },
+    {
+     "alpha": 0.0625,
+     "value": 24.62962891578673
+    },
+    {
+     "alpha": 0.03125,
+     "value": 24.413968506455426
+    },
+    {
+     "alpha": 0.015625,
+     "value": 24.30677322391421
+    },
+    {
+     "alpha": 0.0078125,
+     "value": 24.253333911898046
+    },
+    {
+     "alpha": 0.00390625,
+     "value": 24.22665378808987
+    },
+    {
+     "alpha": 0.001953125,
+     "value": 24.213323602974437
+    },
+    {
+     "alpha": 0.0009765625,
+     "value": 24.206660978831355
+    },
+    {
+     "alpha": 0.00048828125,
+     "value": 24.203330283765652
+    }
+   ],
+   "derphi_calls": [],
+   "alpha_star": null,
+   "value_star": null,
+   "converged": false,
+   "warnings": []
+  },
+  {
+   "name": "quadratic2_newton",
+   "function": "quadratic2",
+   "x": [
+    0.0,
+    0.0
+   ],
+   "direction": [
+    2.1333333333333333,
+    -2.2666666666666666
+   ],
+   "value0": 17.0,
+   "slope0": -40.53333333333333,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": -3.266666666666667
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 1.0,
+     "slope": -1.0066022089934752e-15
+    }
+   ],
+   "alpha_star": 1.0,
+   "value_star": -3.266666666666667,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "quadratic2_short",
+   "function": "quadratic2",
+   "x": [
+    0.0,
+    0.0
+   ],
+   "direction": [
+    0.021333333333333333,
+    -0.022666666666666665
+   ],
+   "value0": 17.0,
+   "slope0": -0.4053333333333333,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 16.596693333333334
+    },
+    {
+     "alpha": 2.0,
+     "value": 16.19744
+    },
+    {
+     "alpha": 4.0,
+     "value": 15.411093333333334
+    },
+    {
+     "alpha": 8.0,
+     "value": 13.88704
+    },
+    {
+     "alpha": 16.0,
+     "value": 11.033493333333332
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 1.0,
+     "slope": -0.40127999999999997
+    },
+    {
+     "alpha": 2.0,
+     "slope": -0.3972266666666667
+    },
+    {
+     "alpha": 4.0,
+     "slope": -0.38911999999999997
+    },
+    {
+     "alpha": 8.0,
+     "slope": -0.3729066666666666
+    },
+    {
+     "alpha": 16.0,
+     "slope": -0.34047999999999995
+    }
+   ],
+   "alpha_star": 16.0,
+   "value_star": 11.033493333333332,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "quadratic2_long",
+   "function": "quadratic2",
+   "x": [
+    0.0,
+    0.0
+   ],
+   "direction": [
+    6.4,
+    -6.8
+   ],
+   "value0": 17.0,
+   "slope0": -121.6,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 77.79999999999998
+    },
+    {
+     "alpha": 0.33333333333333337,
+     "value": -3.2666666666666666
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 0.33333333333333337,
+     "slope": 2.0961010704922954e-14
+    }
+   ],
+   "alpha_star": 0.33333333333333337,
+   "value_star": -3.2666666666666666,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "quadratic4_steepest",
+   "function": "quadratic4",
+   "x": [
+    0.3,
+    0.2,
+    -0.4,
+    1.0
+   ],
+   "direction": [
+    1.4,
+    -4.8,
+    9.0,
+    20.0
+   ],
+   "value0": 17.42,
+   "slope0": -506.0,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": 3964.46
+    },
+    {
+     "alpha": 0.5,
+     "value": 877.68
+    },
+    {
+     "alpha": 0.05681511955877333,
+     "value": 3.045774751630348
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 0.05681511955877333,
+     "slope": 7.815970093361102e-14
+    }
+   ],
+   "alpha_star": 0.05681511955877333,
+   "value_star": 3.045774751630348,
+   "converged": true,
+   "warnings": []
+  },
+  {
+   "name": "linear1_no_curvature",
+   "function": "linear1",
+   "x": [
+    0.0
+   ],
+   "direction": [
+    1.0
+   ],
+   "value0": -0.0,
+   "slope0": -1.0,
+   "phi_calls": [
+    {
+     "alpha": 1.0,
+     "value": -1.0
+    },
+    {
+     "alpha": 2.0,
+     "value": -2.0
+    },
+    {
+     "alpha": 4.0,
+     "value": -4.0
+    },
+    {
+     "alpha": 8.0,
+     "value": -8.0
+    },
+    {
+     "alpha": 16.0,
+     "value": -16.0
+    },
+    {
+     "alpha": 32.0,
+     "value": -32.0
+    },
+    {
+     "alpha": 64.0,
+     "value": -64.0
+    },
+    {
+     "alpha": 128.0,
+     "value": -128.0
+    },
+    {
+     "alpha": 256.0,
+     "value": -256.0
+    },
+    {
+     "alpha": 512.0,
+     "value": -512.0
+    },
+    {
+     "alpha": 1024.0,
+     "value": -1024.0
+    }
+   ],
+   "derphi_calls": [
+    {
+     "alpha": 1.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 2.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 4.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 8.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 16.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 32.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 64.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 128.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 256.0,
+     "slope": -1.0
+    },
+    {
+     "alpha": 512.0,
+     "slope": -1.0
+    }
+   ],
+   "alpha_star": 1024.0,
+   "value_star": -1024.0,
+   "converged": false,
+   "warnings": [
+    "The line search algorithm did not converge"
+   ]
+  }
+ ]
+}
