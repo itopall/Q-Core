@@ -503,6 +503,14 @@ impl QCoreDirector {
         GString::from(self.core.log().as_str())
     }
 
+    /// Seed of stream `key` for this director's run seed (the exact 64-bit
+    /// pattern as an `int`). Read-only: it writes no log line and changes no
+    /// decision. Use it to seed game-side generators such as a map.
+    #[func]
+    pub fn stream_seed(&self, key: GString) -> i64 {
+        seed_to_i64(self.core.stream_seed(&key.to_string()))
+    }
+
     /// Sets the base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`.
     ///
     /// Expects a `PackedFloat64Array` of length `4`. Returns `{}` on success,

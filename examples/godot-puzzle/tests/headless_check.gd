@@ -229,8 +229,14 @@ func _run_director_sequence() -> Dictionary:
 	var loot_names := PackedStringArray(["common", "uncommon", "rare", "legendary"])
 	var loot_weights := PackedFloat64Array([0.55, 0.25, 0.15, 0.05])
 	var loot: Dictionary = dir.roll_loot("chest_1", loot_names, loot_weights, 0.5)
+	var log_before_seed: String = dir.log()
+	var map_seed_f1: int = dir.stream_seed("map:f1")
+	var map_seed_f2: int = dir.stream_seed("map:f2")
 	return {
 		"seed": dir.run_seed(),
+		"map_seed_f1": map_seed_f1,
+		"map_seed_f2": map_seed_f2,
+		"stream_seed_no_log": dir.log() == log_before_seed,
 		"disp_res": disp_res,
 		"ev_res": ev_res,
 		"dist": dist,
@@ -252,6 +258,18 @@ func _check_director() -> void:
 		int(run1["seed"]) == 42,
 		"QCoreDirector.run_seed() == 42",
 		"got %s" % str(run1["seed"])
+	)
+
+	# Expected value from qcore_director::stream_seed(42, "map:f1") (core_parity.rs).
+	_assert_cond(
+		int(run1["map_seed_f1"]) == 3264469961220370510,
+		"QCoreDirector.stream_seed('map:f1') matches Rust",
+		"got %s" % str(run1["map_seed_f1"])
+	)
+	_assert_cond(
+		int(run1["map_seed_f1"]) != int(run1["map_seed_f2"]) and bool(run1["stream_seed_no_log"]),
+		"QCoreDirector.stream_seed differs per key and writes no log line",
+		"f1=%s f2=%s no_log=%s" % [str(run1["map_seed_f1"]), str(run1["map_seed_f2"]), str(run1["stream_seed_no_log"])]
 	)
 
 	var disp_res: Dictionary = run1["disp_res"]

@@ -586,6 +586,34 @@ fn director_seed_from_negative_i64_round_trips_and_matches_u64() {
 }
 
 #[test]
+fn director_stream_seed_matches_qcore_director_and_writes_no_log() {
+    for run_seed in [0_u64, 42, u64::MAX] {
+        let core = DirectorCore::new(run_seed);
+        let log_before = core.log();
+        for key in ["map:f1", "map:f2", "world:f1", "f1:e0", ""] {
+            assert_eq!(
+                core.stream_seed(key),
+                qcore_director::stream_seed(run_seed, key),
+                "run_seed {run_seed}, key {key:?}"
+            );
+        }
+        assert_ne!(core.stream_seed("map:f1"), core.stream_seed("map:f2"));
+        if run_seed == 42 {
+            // Pinned in examples/godot-puzzle/tests/headless_check.gd.
+            assert_eq!(
+                seed_to_i64(core.stream_seed("map:f1")),
+                3_264_469_961_220_370_510
+            );
+        }
+        assert_eq!(core.log(), log_before);
+    }
+    assert_ne!(
+        DirectorCore::new(1).stream_seed("map:f1"),
+        DirectorCore::new(2).stream_seed("map:f1")
+    );
+}
+
+#[test]
 fn director_error_cases_and_unknown_event_lists_valid_names() {
     let mut core = DirectorCore::new(7);
     let baseline = core.log();

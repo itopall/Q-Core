@@ -86,6 +86,7 @@ with `QCoreDirector.create(seed)`.
 | `QCoreDirector.create(seed: int = 0)` | `QCoreDirector` or `null` | Static constructor for `seed` (converted to `u64` by bit pattern). |
 | `run_seed()` | `int` | Run seed this director was created with (exact 64-bit pattern). |
 | `log()` | `String` | Versioned replay log as `\n`-terminated lines. |
+| `stream_seed(key: String)` | `int` | Seed of stream `key` for this run (exact 64-bit pattern), from `qcore_director::stream_seed`; writes no log line. Seeds game-side generators such as a map. |
 | `set_disposition(key: String, weights: PackedFloat64Array)` | `Dictionary` | Sets the 4 base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`. Returns `{}` or `{"error": ...}`. |
 | `push_event(key: String, kind: String, magnitude: float)` | `Dictionary` | Queues an event (`NoiseHeard`, `PlayerNear`, `Damaged`, `AllyDown`, `PlayerGone`) on `key`. Returns `{}` or `{"error": ...}`. |
 | `intent_distribution(key: String)` | `PackedFloat64Array` | Exact `[Patrol, Chase, Flee, Ambush]` probabilities for `key` without draining events or logging; empty array on error. |
