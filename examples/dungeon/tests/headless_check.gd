@@ -6,6 +6,7 @@ extends SceneTree
 
 const RunState = preload("res://scripts/game/run_state.gd")
 const DungeonMap = preload("res://scripts/game/dungeon_map.gd")
+const RunFile = preload("res://scripts/game/run_file.gd")
 
 # md5 of the floor-1 map text for run seed 42. Pinned so a second process (or a
 # change to the generator or the seed derivation) that gives another map fails.
@@ -82,6 +83,7 @@ func _check_state() -> void:
 	_check_enemies()
 	_check_floors()
 	_check_win()
+	_check_run_file()
 	_state_check_finished = true
 
 
@@ -446,6 +448,61 @@ func _check_win() -> void:
 	)
 
 
+func _check_run_file() -> void:
+	var won = _stairs_bot_run(WIN_SEED)
+	var lost = _bot_run(42)
+	for r in [won, lost]:
+		var res: Dictionary = RunFile.verify(RunFile.to_text(r))
+		_assert_cond(
+			res.get("ok", false) and int(res["decisions"]) > 0 and int(res["turns"]) == r.turn
+				and res["outcome"] == r.outcome and not res.has("warning"),
+			"the run file of seed %d (%s) passes the director and full-run replay" % [r.run_seed, r.outcome],
+			str(res)
+		)
+
+	var text: String = RunFile.to_text(won)
+	var path: String = RunFile.save(won)
+	var loaded: String = RunFile.load_text(path)
+	DirAccess.remove_absolute(path)
+	_assert_cond(
+		path != "" and loaded == text and RunFile.verify(loaded).get("ok", false),
+		"a saved run file reads back unchanged and passes the check",
+		"path=%s" % path
+	)
+
+	# A changed decision is rejected at exactly the changed line.
+	var tampered: Dictionary = RunFile.tamper(text)
+	var bad: Dictionary = RunFile.verify(tampered["text"])
+	print("INFO: tampered line %d, rejected at line %s: %s" % [tampered["line"], str(bad.get("line")), str(bad.get("error"))])
+	_assert_cond(
+		bad.has("error") and int(bad["line"]) == int(tampered["line"]) and tampered["line"] > RunFile.DIRECTOR_FIRST_LINE,
+		"a tampered decision is rejected at the changed line",
+		"changed %d, rejected %s" % [tampered["line"], str(bad)]
+	)
+
+	# A changed input keeps the director log valid on its own but fails the full-run
+	# replay, which re-plays the inputs and compares the rebuilt log.
+	var lines: PackedStringArray = text.split("\n")
+	var tokens: PackedStringArray = lines[3].substr(7).split(" ")
+	var mid: int = tokens.size() / 2
+	tokens[mid] = "w" if tokens[mid] != "w" else "m:N"
+	lines[3] = "inputs " + " ".join(tokens)
+	var changed_input: Dictionary = RunFile.verify("\n".join(lines))
+	_assert_cond(
+		(
+			str(changed_input.get("error", "")).begins_with("full-run replay")
+			or str(changed_input.get("error", "")).contains("rejected")
+		),
+		"a changed input fails the full-run replay",
+		str(changed_input)
+	)
+	_assert_cond(
+		RunFile.verify("not a run").get("line", 0) == 1,
+		"a file without the header is rejected at line 1",
+		"accepted"
+	)
+
+
 func _check_main_scene_headless() -> void:
 	var packed: Resource = load("res://scenes/main.tscn")
 	if packed == null or not (packed is PackedScene):
@@ -483,6 +540,19 @@ func _check_main_scene_headless() -> void:
 		log_text.contains("no potion") and instance.get("state").turn == 1,
 		"P without a potion says so and spends no turn",
 		"log=%s" % log_text
+	)
+
+	_press(instance, KEY_F9)
+	var after_f9: String = instance.get("_log").text
+	_press(instance, KEY_F10)
+	var after_f10: String = instance.get("_log").text
+	var changed: RegExMatch = RegEx.create_from_string("changed line (\\d+)").search(after_f10)
+	var rejected: RegExMatch = RegEx.create_from_string("REJECTED at line (\\d+)").search(after_f10)
+	_assert_cond(
+		after_f9.contains("Replay OK") and changed != null and rejected != null
+			and changed.get_string(1) == rejected.get_string(1),
+		"F9 reports the replay OK and F10 shows the rejection at the changed line",
+		after_f10
 	)
 
 	# Drive the winning stairs run through the scene's state and check the end screen.

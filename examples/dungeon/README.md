@@ -5,10 +5,10 @@ A small turn-based roguelike in which the quantum director
 player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 (M20).
 
-> **Status: slice 5 of 8.** The game plays from floor 1 to a win or a loss.
+> **Status: slice 6 of 8.** The game plays from floor 1 to a win or a loss.
 > Every enemy intent, each floor's conditions and every loot drop come from the
-> director, and the view has a side panel and debug overlays. The run file and
-> replay keys come in slice 6 (#296).
+> director. A run is saved as a text file that replays and rejects tampering.
+> Play-test and tuning come next (#297).
 
 ## Prerequisites and build
 
@@ -95,6 +95,33 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 - Combat has no roll. The only randomness is the director and the seeded map
   and spawn generators (`stream_seed("map:f<f>")` and `stream_seed("spawn:f<f>")`).
 
+## Run file, replay and the cheat check
+
+A run is saved as a text file in `user://runs/` when it ends (on Enter) or on
+**F8**. The format is hand-written and adds no dependency:
+
+```text
+dungeon-run 1
+godot <Godot version>
+seed <run seed>
+inputs m:N m:E a:S w p ...
+director
+<the QCoreDirector log, verbatim>
+```
+
+- **F9** checks the current run in two ways. First, `QCoreDirector.replay`
+  rebuilds every director decision from the seed and the logged events. Then
+  the full-run replay re-plays the inputs from the seed and compares the rebuilt
+  director log line by line, which also catches changes outside the director
+  (map, spawns, turn order). It shows `Replay OK: N lines, M decisions, T turns`
+  or the rejection and its run-file line.
+- **F10** is the tamper demo. It flips the first `decide` result in a copy of
+  the run file and checks the copy. The panel shows the changed line and the
+  line where the check rejects it, and the two must be equal.
+- A file written by a different Godot version gets a warning, because the map
+  comes from Godot's generator. `QCoreDirector.replay` itself rejects a log
+  from a different Q-Core version.
+
 ## How a run stays reproducible
 
 - A run is a pure function of its seed and the list of player inputs
@@ -143,8 +170,13 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
   potion at 4 HP) wins on seed 12 through floors 1–3. Its event log matches a
   pinned md5, replaying its inputs rebuilds the run, its director log replays,
   and no input is accepted after the win.
+- The run files of the winning and the losing bot runs pass both checks. A
+  saved file reads back unchanged. A tampered decision is rejected at exactly
+  the changed line. A changed input fails the full-run replay. A file without
+  the header is rejected at line 1.
 - `scenes/main.tscn` loads and shows the new-run screen. Starting seed 42
-  hides it, and Space spends a turn. F3 and F4 turn on the overlays. P without
+  hides it, and Space spends a turn. F3 and F4 turn on the overlays. F9 reports
+  the replay OK, and F10 shows the rejection at the changed line. P without
   a potion says so and spends no turn. A won run shows the escape title, and
   Enter reopens the new-run screen.
 
@@ -154,6 +186,8 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
       run, a non-number shows an error, and empty starts a random run.
 - [ ] The map, the floor title and the side panel (stats, F3/F4 state, world
       list, messages) do not overlap or clip.
+- [ ] F8 saves a run (the panel shows the path), F9 says `Replay OK`, F10 says
+      `changed line N` and `REJECTED at line N` with the same N.
 - [ ] F3 puts intent letters over enemies, and hovering an enemy shows four
       bars. F4 lists the world factors.
 - [ ] Arrow keys and WASD move the blue square. Walls block it and count as a
