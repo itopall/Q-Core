@@ -1,14 +1,14 @@
-//! Godot 4 GDExtension exposing Q-Core's interactive `Session` and circuit
-//! puzzle to GDScript.
+//! Godot 4 GDExtension exposing Q-Core's interactive `Session`, circuit
+//! puzzle and stateful `Director` to GDScript.
 //!
-//! All simulation and puzzle logic lives in [`core`] (plain Rust, no Godot
-//! types); this module only converts between Godot types and [`core`].
+//! All simulation, puzzle and director logic lives in [`core`] (plain Rust, no
+//! Godot types); this module only converts between Godot types and [`core`].
 
 pub mod core;
 
 use godot::prelude::*;
 
-use crate::core::{seed_from_i64, PuzzleCore, SessionCore};
+use crate::core::{seed_from_i64, seed_to_i64, DirectorCore, PuzzleCore, SessionCore};
 
 struct QCoreExtension;
 
@@ -42,6 +42,95 @@ fn error_dict(context: &str, message: &str) -> VarDictionary {
     let mut dict = VarDictionary::new();
     dict.set("error", message);
     dict
+}
+
+/// Converts a `PackedStringArray` into `Vec<String>`.
+fn strings_from_packed(values: &PackedStringArray) -> Vec<String> {
+    values.as_slice().iter().map(ToString::to_string).collect()
+}
+
+/// Extracts a string from a `Variant` (accepting `String` or `StringName`).
+fn variant_to_string(label: &str, value: &Variant) -> Result<String, String> {
+    match value.get_type() {
+        VariantType::STRING | VariantType::STRING_NAME => value
+            .try_to::<GString>()
+            .map(|s| s.to_string())
+            .map_err(|_| format!("{label} must be a String")),
+        other => Err(format!("{label} must be a String, got {other:?}")),
+    }
+}
+
+/// Extracts an `f64` from a `Variant` (accepting Godot `float` or `int`).
+fn variant_to_f64(label: &str, value: &Variant) -> Result<f64, String> {
+    match value.get_type() {
+        VariantType::FLOAT => value
+            .try_to::<f64>()
+            .map_err(|_| format!("{label} must be a float")),
+        VariantType::INT => value
+            .try_to::<i64>()
+            .map(|n| n as f64)
+            .map_err(|_| format!("{label} must be a float")),
+        other => Err(format!("{label} must be a float, got {other:?}")),
+    }
+}
+
+/// Extracts a non-negative `usize` from an integer `Variant`.
+fn variant_to_usize(label: &str, value: &Variant) -> Result<usize, String> {
+    match value.get_type() {
+        VariantType::INT => {
+            let n = value
+                .try_to::<i64>()
+                .map_err(|_| format!("{label} must be an int"))?;
+            non_negative_usize(label, n)
+        }
+        other => Err(format!("{label} must be an int, got {other:?}")),
+    }
+}
+
+/// Parses a GDScript `Array` of `{"name": String, "prior": float}` dictionaries
+/// into `(String, f64)` pairs.
+fn factors_from_array(factors: &VarArray) -> Result<Vec<(String, f64)>, String> {
+    let mut out = Vec::with_capacity(factors.len());
+    for (i, item) in factors.iter_shared().enumerate() {
+        let dict = item
+            .try_to::<VarDictionary>()
+            .map_err(|_| format!("factors[{i}] must be a Dictionary"))?;
+        let name_val = dict
+            .get("name")
+            .ok_or_else(|| format!("factors[{i}] is missing required key \"name\""))?;
+        let prior_val = dict
+            .get("prior")
+            .ok_or_else(|| format!("factors[{i}] is missing required key \"prior\""))?;
+        let name = variant_to_string(&format!("factors[{i}].name"), &name_val)?;
+        let prior = variant_to_f64(&format!("factors[{i}].prior"), &prior_val)?;
+        out.push((name, prior));
+    }
+    Ok(out)
+}
+
+/// Parses a GDScript `Array` of `{"from": int, "to": int, "strength": float}`
+/// dictionaries into `(usize, usize, f64)` triples.
+fn links_from_array(links: &VarArray) -> Result<Vec<(usize, usize, f64)>, String> {
+    let mut out = Vec::with_capacity(links.len());
+    for (i, item) in links.iter_shared().enumerate() {
+        let dict = item
+            .try_to::<VarDictionary>()
+            .map_err(|_| format!("links[{i}] must be a Dictionary"))?;
+        let from_val = dict
+            .get("from")
+            .ok_or_else(|| format!("links[{i}] is missing required key \"from\""))?;
+        let to_val = dict
+            .get("to")
+            .ok_or_else(|| format!("links[{i}] is missing required key \"to\""))?;
+        let strength_val = dict
+            .get("strength")
+            .ok_or_else(|| format!("links[{i}] is missing required key \"strength\""))?;
+        let from = variant_to_usize(&format!("links[{i}].from"), &from_val)?;
+        let to = variant_to_usize(&format!("links[{i}].to"), &to_val)?;
+        let strength = variant_to_f64(&format!("links[{i}].strength"), &strength_val)?;
+        out.push((from, to, strength));
+    }
+    Ok(out)
 }
 
 /// Thin GDScript wrapper over a Q-Core [`qcore_rt::Session`].
@@ -375,6 +464,242 @@ impl QCorePuzzle {
             Err(err) => {
                 godot_error!("QCorePuzzle.measure: {err}");
                 -1
+            }
+        }
+    }
+}
+
+/// Thin GDScript wrapper over Q-Core's stateful [`qcore_director::Director`].
+///
+/// Construct with [`QCoreDirector::create`]; seeds are accepted as signed
+/// 64-bit integers and converted to `u64` by bit pattern. No method panics
+/// across the FFI boundary.
+#[derive(GodotClass)]
+#[class(no_init, base=RefCounted)]
+pub struct QCoreDirector {
+    base: Base<RefCounted>,
+    core: DirectorCore,
+}
+
+#[godot_api]
+impl QCoreDirector {
+    /// Creates a new director for `seed` (converted to `u64` by bit pattern).
+    #[func]
+    pub fn create(#[opt(default = 0)] seed: i64) -> Option<Gd<Self>> {
+        let core = DirectorCore::new(seed_from_i64(seed));
+        Some(Gd::from_init_fn(|base| Self { base, core }))
+    }
+
+    /// Run seed this director was created with (the exact 64-bit pattern
+    /// passed to `create`).
+    #[func]
+    pub fn run_seed(&self) -> i64 {
+        seed_to_i64(self.core.run_seed())
+    }
+
+    /// Returns the versioned replay log as `\n`-terminated lines.
+    #[func]
+    pub fn log(&self) -> GString {
+        GString::from(self.core.log().as_str())
+    }
+
+    /// Sets the base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`.
+    ///
+    /// Expects a `PackedFloat64Array` of length `4`. Returns `{}` on success,
+    /// or `{"error": "..."}` on failure.
+    #[func]
+    pub fn set_disposition(&mut self, key: GString, weights: PackedFloat64Array) -> VarDictionary {
+        let slice = weights.as_slice();
+        if slice.len() != 4 {
+            return error_dict(
+                "QCoreDirector.set_disposition",
+                &format!(
+                    "disposition expects 4 weights [Patrol, Chase, Flee, Ambush], got {}",
+                    slice.len()
+                ),
+            );
+        }
+        let arr = [slice[0], slice[1], slice[2], slice[3]];
+        let key_str = key.to_string();
+        match self.core.set_disposition(&key_str, arr) {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreDirector.set_disposition", &err),
+        }
+    }
+
+    /// Pushes an event named `kind` (`NoiseHeard`, `PlayerNear`, `Damaged`,
+    /// `AllyDown` or `PlayerGone`) with `magnitude` onto `key`'s pending queue.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn push_event(&mut self, key: GString, kind: GString, magnitude: f64) -> VarDictionary {
+        let key_str = key.to_string();
+        let kind_str = kind.to_string();
+        match self.core.push_event(&key_str, &kind_str, magnitude) {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreDirector.push_event", &err),
+        }
+    }
+
+    /// Exact intent probabilities `[Patrol, Chase, Flee, Ambush]` for `key`
+    /// from its current disposition and pending events, without draining
+    /// events or modifying the log.
+    ///
+    /// Returns an empty `PackedFloat64Array` and logs an error on failure.
+    #[func]
+    pub fn intent_distribution(&self, key: GString) -> PackedFloat64Array {
+        let key_str = key.to_string();
+        match self.core.intent_distribution(&key_str) {
+            Ok(probs) => PackedFloat64Array::from(probs.as_slice()),
+            Err(err) => {
+                godot_error!("QCoreDirector.intent_distribution: {err}");
+                PackedFloat64Array::new()
+            }
+        }
+    }
+
+    /// Samples an intent for `key`, returning its canonical name (`"Patrol"`,
+    /// `"Chase"`, `"Flee"` or `"Ambush"`).
+    ///
+    /// Returns an empty `String` and logs an error on failure.
+    #[func]
+    pub fn decide(&mut self, key: GString) -> GString {
+        let key_str = key.to_string();
+        match self.core.decide(&key_str) {
+            Ok(intent) => GString::from(intent.as_str()),
+            Err(err) => {
+                godot_error!("QCoreDirector.decide: {err}");
+                GString::new()
+            }
+        }
+    }
+
+    /// Samples correlated intents for `member_keys` under `pack_key` at
+    /// coupling `strength`, returning one canonical intent name per member.
+    ///
+    /// Returns an empty `PackedStringArray` and logs an error on failure.
+    #[func]
+    pub fn decide_pack(
+        &mut self,
+        pack_key: GString,
+        member_keys: PackedStringArray,
+        strength: f64,
+    ) -> PackedStringArray {
+        let pack_str = pack_key.to_string();
+        let members = strings_from_packed(&member_keys);
+        match self.core.decide_pack(&pack_str, &members, strength) {
+            Ok(intents) => intents
+                .iter()
+                .map(|intent| GString::from(intent.as_str()))
+                .collect(),
+            Err(err) => {
+                godot_error!("QCoreDirector.decide_pack: {err}");
+                PackedStringArray::new()
+            }
+        }
+    }
+
+    /// Generates a world under stream `key` from `factors` (an `Array` of
+    /// `{"name": String, "prior": float}` dictionaries) and `links` (an `Array`
+    /// of `{"from": int, "to": int, "strength": float}` dictionaries).
+    ///
+    /// Returns a `Dictionary` mapping each factor name to its realised `bool`
+    /// value on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn generate_world(
+        &mut self,
+        key: GString,
+        factors: VarArray,
+        links: VarArray,
+    ) -> VarDictionary {
+        let parsed_factors = match factors_from_array(&factors) {
+            Ok(f) => f,
+            Err(err) => return error_dict("QCoreDirector.generate_world", &err),
+        };
+        let parsed_links = match links_from_array(&links) {
+            Ok(l) => l,
+            Err(err) => return error_dict("QCoreDirector.generate_world", &err),
+        };
+        let key_str = key.to_string();
+        match self
+            .core
+            .generate_world(&key_str, &parsed_factors, &parsed_links)
+        {
+            Ok(world) => {
+                let mut dict = VarDictionary::new();
+                for (name, active) in world {
+                    dict.set(name.as_str(), active);
+                }
+                dict
+            }
+            Err(err) => error_dict("QCoreDirector.generate_world", &err),
+        }
+    }
+
+    /// Rolls one item from a loot table given parallel `names` and `weights`
+    /// at `luck` under stream `key`.
+    ///
+    /// Returns `{"index": int, "name": String}` on success, or
+    /// `{"error": "..."}` on failure.
+    #[func]
+    pub fn roll_loot(
+        &mut self,
+        key: GString,
+        names: PackedStringArray,
+        weights: PackedFloat64Array,
+        luck: f64,
+    ) -> VarDictionary {
+        let key_str = key.to_string();
+        let name_list = strings_from_packed(&names);
+        match self
+            .core
+            .roll_loot(&key_str, &name_list, weights.as_slice(), luck)
+        {
+            Ok((index, name)) => {
+                let mut dict = VarDictionary::new();
+                dict.set(
+                    "index",
+                    i64::try_from(index).expect("loot index fits in i64"),
+                );
+                dict.set("name", name.as_str());
+                dict
+            }
+            Err(err) => error_dict("QCoreDirector.roll_loot", &err),
+        }
+    }
+
+    /// Replays a versioned director log and verifies every counter and outcome.
+    ///
+    /// Returns `{"lines": int, "decisions": int}` on success, or
+    /// `{"error": String}` (plus `"line": int` when the error pinpoints a
+    /// 1-based line number) on failure.
+    #[func]
+    pub fn replay(text: GString) -> VarDictionary {
+        let text_str = text.to_string();
+        match DirectorCore::replay(&text_str) {
+            Ok(info) => {
+                let mut dict = VarDictionary::new();
+                dict.set(
+                    "lines",
+                    i64::try_from(info.lines).expect("log line count fits in i64"),
+                );
+                dict.set(
+                    "decisions",
+                    i64::try_from(info.decisions).expect("decision count fits in i64"),
+                );
+                dict
+            }
+            Err(failure) => {
+                godot_error!("QCoreDirector.replay: {}", failure.message);
+                let mut dict = VarDictionary::new();
+                dict.set("error", failure.message.as_str());
+                if let Some(line) = failure.line {
+                    dict.set(
+                        "line",
+                        i64::try_from(line).expect("log line number fits in i64"),
+                    );
+                }
+                dict
             }
         }
     }

@@ -4,8 +4,13 @@
 //! bit-for-bit parity with `qcore_rt::Session` and full puzzle behaviour
 //! without a Godot runtime.
 
+use qcore_director::{
+    Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable, WorldSpec,
+};
 use qcore_game::{evaluate as game_evaluate, levels};
-use qcore_godot::core::{seed_from_i64, PuzzleCore, SessionCore};
+use qcore_godot::core::{
+    seed_from_i64, seed_to_i64, DirectorCore, PuzzleCore, ReplayInfo, SessionCore,
+};
 use qcore_ir::Circuit;
 use qcore_rt::Session;
 
@@ -412,4 +417,219 @@ fn puzzle_error_cases() {
     // Wrong arity.
     assert!(puzzle.place(0, 0, "H", Some(1)).is_err());
     assert!(puzzle.place(0, 0, "CX", None).is_err());
+}
+
+#[test]
+fn director_parity_with_qcore_director_and_replay() {
+    let seed = 42u64;
+    let weights = [0.1, 0.5, 0.2, 0.2];
+    let loot_names: Vec<String> = ["common", "uncommon", "rare", "legendary"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let loot_weights = [0.55, 0.25, 0.15, 0.05];
+
+    let mut core = DirectorCore::new(seed);
+    let mut direct = Director::new(seed);
+    assert_eq!(core.run_seed(), direct.run_seed());
+
+    core.set_disposition("goblin", weights).unwrap();
+    direct
+        .set_disposition("goblin", Disposition::new(weights).unwrap())
+        .unwrap();
+
+    core.push_event("goblin", "PlayerNear", 0.8).unwrap();
+    direct
+        .push_event("goblin", Event::new(EventKind::PlayerNear, 0.8).unwrap())
+        .unwrap();
+
+    let core_dist = core.intent_distribution("goblin").unwrap();
+    let direct_dist = direct.intent_distribution("goblin").unwrap();
+    assert_f64_slice_bitwise_eq(&core_dist, &direct_dist, "intent_distribution");
+
+    let core_intent = core.decide("goblin").unwrap();
+    let direct_intent = direct.decide("goblin").unwrap();
+    assert_eq!(core_intent, direct_intent.as_str());
+
+    let members = vec!["goblin".to_owned(), "scout".to_owned()];
+    let core_pack = core.decide_pack("pack_1", &members, 0.7).unwrap();
+    let direct_pack = direct
+        .decide_pack("pack_1", &["goblin", "scout"], 0.7)
+        .unwrap();
+    let direct_pack_names: Vec<String> = direct_pack
+        .iter()
+        .map(|intent| intent.as_str().to_owned())
+        .collect();
+    assert_eq!(core_pack, direct_pack_names);
+
+    let factors = vec![("storm".to_owned(), 0.8), ("richness".to_owned(), 0.25)];
+    let links = vec![(0usize, 1usize, 0.35)];
+    let core_world = core.generate_world("world_1", &factors, &links).unwrap();
+    let direct_spec = WorldSpec::new(
+        vec![
+            Factor {
+                name: "storm".to_owned(),
+                prior: 0.8,
+            },
+            Factor {
+                name: "richness".to_owned(),
+                prior: 0.25,
+            },
+        ],
+        vec![Link {
+            from: 0,
+            to: 1,
+            strength: 0.35,
+        }],
+    )
+    .unwrap();
+    let direct_world = direct.generate_world("world_1", &direct_spec).unwrap();
+    let direct_world_pairs: Vec<(String, bool)> = direct_world
+        .names()
+        .iter()
+        .cloned()
+        .zip(direct_world.values().iter().copied())
+        .collect();
+    assert_eq!(core_world, direct_world_pairs);
+
+    let (core_loot_idx, core_loot_name) = core
+        .roll_loot("chest_1", &loot_names, &loot_weights, 0.5)
+        .unwrap();
+    let direct_table = LootTable::new(
+        loot_names
+            .iter()
+            .zip(loot_weights.iter())
+            .map(|(name, &weight)| LootItem {
+                name: name.clone(),
+                weight,
+            })
+            .collect(),
+    )
+    .unwrap();
+    let direct_loot_idx = direct.roll_loot("chest_1", &direct_table, 0.5).unwrap();
+    assert_eq!(core_loot_idx, direct_loot_idx);
+    assert_eq!(core_loot_name, loot_names[direct_loot_idx]);
+
+    // Logs must match byte for byte.
+    let core_log = core.log();
+    let direct_log = direct.log();
+    assert_eq!(core_log, direct_log);
+
+    // Pin the exact seed-42 outcomes mirrored in examples/godot-puzzle/tests/headless_check.gd.
+    assert_eq!(core_intent, "Chase");
+    assert_eq!(core_pack, vec!["Chase".to_owned(), "Chase".to_owned()]);
+    assert_eq!(
+        core_world,
+        vec![("storm".to_owned(), true), ("richness".to_owned(), false)]
+    );
+    assert_eq!((core_loot_idx, core_loot_name.as_str()), (2, "rare"));
+
+    // Valid replay reports exact line and decision counts.
+    let info = DirectorCore::replay(&core_log).expect("produced log must replay cleanly");
+    assert_eq!(
+        info,
+        ReplayInfo {
+            lines: 9,
+            decisions: 4,
+        }
+    );
+
+    // Tampering with line 6 (the `decide` line) fails with line = Some(6).
+    let other_intent = if core_intent == "Patrol" {
+        "Chase"
+    } else {
+        "Patrol"
+    };
+    let mut lines: Vec<String> = core_log.lines().map(str::to_owned).collect();
+    assert!(lines[5].starts_with("decide goblin 0 "));
+    lines[5] = format!("decide goblin 0 {other_intent}");
+    let mut tampered = lines.join("\n");
+    tampered.push('\n');
+
+    let failure = DirectorCore::replay(&tampered).expect_err("tampered log must fail replay");
+    let direct_err = Director::replay(&tampered).expect_err("direct replay must also fail");
+    assert_eq!(failure.line, Some(6));
+    assert_eq!(failure.message, direct_err.to_string());
+
+    // Header errors carry no line number.
+    let missing = DirectorCore::replay("").expect_err("empty log must fail replay");
+    assert_eq!(missing.line, None);
+    assert!(!missing.message.is_empty());
+}
+
+#[test]
+fn director_seed_from_negative_i64_round_trips_and_matches_u64() {
+    let seed = seed_from_i64(-1);
+    assert_eq!(seed, u64::MAX);
+    assert_eq!(seed_to_i64(seed), -1);
+
+    let mut core = DirectorCore::new(seed);
+    let mut direct = Director::new(u64::MAX);
+    assert_eq!(core.run_seed(), u64::MAX);
+
+    core.set_disposition("enemy", [0.25, 0.25, 0.25, 0.25])
+        .unwrap();
+    direct
+        .set_disposition("enemy", Disposition::new([0.25, 0.25, 0.25, 0.25]).unwrap())
+        .unwrap();
+    core.push_event("enemy", "NoiseHeard", 0.5).unwrap();
+    direct
+        .push_event("enemy", Event::new(EventKind::NoiseHeard, 0.5).unwrap())
+        .unwrap();
+
+    assert_eq!(
+        core.decide("enemy").unwrap(),
+        direct.decide("enemy").unwrap().as_str()
+    );
+    assert_eq!(core.log(), direct.log());
+    assert!(DirectorCore::replay(&core.log()).is_ok());
+}
+
+#[test]
+fn director_error_cases_and_unknown_event_lists_valid_names() {
+    let mut core = DirectorCore::new(7);
+    let baseline = core.log();
+
+    // Unknown event kind error must list all five valid names.
+    let err = core
+        .push_event("goblin", "Dance", 0.5)
+        .expect_err("unknown event kind must fail");
+    for valid in [
+        "NoiseHeard",
+        "PlayerNear",
+        "Damaged",
+        "AllyDown",
+        "PlayerGone",
+    ] {
+        assert!(
+            err.contains(valid),
+            "unknown event error {err:?} must mention valid name {valid:?}"
+        );
+    }
+
+    // Keys containing whitespace are rejected across every method without mutating log.
+    let bad_key = "bad key";
+    assert!(core.set_disposition(bad_key, [0.25; 4]).is_err());
+    assert!(core.push_event(bad_key, "PlayerNear", 0.5).is_err());
+    assert!(core.intent_distribution(bad_key).is_err());
+    assert!(core.decide(bad_key).is_err());
+    assert!(core
+        .decide_pack(bad_key, &["goblin".to_owned()], 0.5)
+        .is_err());
+    assert!(core
+        .decide_pack("pack_ok", &[bad_key.to_owned()], 0.5)
+        .is_err());
+    assert!(core
+        .generate_world(bad_key, &[("storm".to_owned(), 0.5)], &[])
+        .is_err());
+    assert!(core
+        .roll_loot(bad_key, &["a".to_owned(), "b".to_owned()], &[0.5, 0.5], 0.0,)
+        .is_err());
+
+    // Mismatched loot names / weights length is rejected.
+    assert!(core
+        .roll_loot("chest", &["a".to_owned()], &[0.5, 0.5], 0.0)
+        .is_err());
+
+    assert_eq!(core.log(), baseline);
 }

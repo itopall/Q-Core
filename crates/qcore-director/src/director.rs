@@ -64,6 +64,27 @@ impl Director {
         self.counters.get(key).copied().unwrap_or(0)
     }
 
+    /// Returns the current [`Disposition`] for `key`, or [`Disposition::default()`] when unset.
+    pub fn disposition(&self, key: &str) -> Disposition {
+        self.dispositions.get(key).copied().unwrap_or_default()
+    }
+
+    /// Returns the pending [`Event`]s queued for `key` since its last decision.
+    pub fn pending_events(&self, key: &str) -> &[Event] {
+        self.pending_events
+            .get(key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Computes the exact intent probability distribution
+    /// `[Patrol, Chase, Flee, Ambush]` for `key` from its current disposition
+    /// and pending events, without draining events or writing to the log.
+    pub fn intent_distribution(&self, key: &str) -> Result<[f64; 4], DirectorError> {
+        validate_key(key)?;
+        crate::intent_distribution(&self.disposition(key), self.pending_events(key))
+    }
+
     /// Sets the base [`Disposition`] for `key` and appends a `disposition` line
     /// to the log.
     ///

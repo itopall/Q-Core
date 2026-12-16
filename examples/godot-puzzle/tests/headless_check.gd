@@ -7,8 +7,9 @@ extends SceneTree
 const PROB_TOL: float = 1e-12
 
 var _failures: int = 0
-# Set at the very end of the scene check. A script error inside that coroutine aborts it
-# silently (the caller resumes), so the flag is what proves it ran to the end.
+# Set at the very end of each guarded check. A script error inside a function or coroutine
+# aborts it before the flag is set, so the flag proves the check ran to the end.
+var _director_check_finished: bool = false
 var _scene_check_finished: bool = false
 
 
@@ -22,6 +23,12 @@ func _run_all() -> void:
 	_check_interference_trap()
 	_check_session_hadamard()
 	_check_measure_determinism()
+	_check_director()
+	_assert_cond(
+		_director_check_finished,
+		"QCoreDirector check ran to the end (no script error)",
+		"the director check stopped early: see the SCRIPT ERROR above"
+	)
 	await _check_main_scene_headless()
 	_assert_cond(
 		_scene_check_finished,
@@ -199,6 +206,158 @@ func _check_measure_determinism() -> void:
 		"measure deterministic with same seed (42)",
 		"first=%d second=%d" % [first, second]
 	)
+
+
+func _run_director_sequence() -> Dictionary:
+	var dir := QCoreDirector.create(42)
+	if dir == null:
+		return {"error": "QCoreDirector.create(42) returned null"}
+
+	var disp_res: Dictionary = dir.set_disposition("goblin", PackedFloat64Array([0.1, 0.5, 0.2, 0.2]))
+	var ev_res: Dictionary = dir.push_event("goblin", "PlayerNear", 0.8)
+	var dist: PackedFloat64Array = dir.intent_distribution("goblin")
+	var intent: String = dir.decide("goblin")
+	var pack: PackedStringArray = dir.decide_pack("pack_1", PackedStringArray(["goblin", "scout"]), 0.7)
+	var factors: Array = [
+		{"name": "storm", "prior": 0.8},
+		{"name": "richness", "prior": 0.25},
+	]
+	var links: Array = [
+		{"from": 0, "to": 1, "strength": 0.35},
+	]
+	var world: Dictionary = dir.generate_world("world_1", factors, links)
+	var loot_names := PackedStringArray(["common", "uncommon", "rare", "legendary"])
+	var loot_weights := PackedFloat64Array([0.55, 0.25, 0.15, 0.05])
+	var loot: Dictionary = dir.roll_loot("chest_1", loot_names, loot_weights, 0.5)
+	return {
+		"seed": dir.run_seed(),
+		"disp_res": disp_res,
+		"ev_res": ev_res,
+		"dist": dist,
+		"intent": intent,
+		"pack": pack,
+		"world": world,
+		"loot": loot,
+		"log": dir.log(),
+	}
+
+
+func _check_director() -> void:
+	var run1: Dictionary = _run_director_sequence()
+	if run1.has("error"):
+		_fail("QCoreDirector.create(42)", str(run1["error"]))
+		return
+
+	_assert_cond(
+		int(run1["seed"]) == 42,
+		"QCoreDirector.run_seed() == 42",
+		"got %s" % str(run1["seed"])
+	)
+
+	var disp_res: Dictionary = run1["disp_res"]
+	var ev_res: Dictionary = run1["ev_res"]
+	_assert_cond(
+		not disp_res.has("error") and not ev_res.has("error"),
+		"QCoreDirector set_disposition and push_event succeed",
+		"disp=%s ev=%s" % [str(disp_res), str(ev_res)]
+	)
+
+	# Expected values from the matching seed-42 Rust parity test in core_parity.rs.
+	var expected_dist := PackedFloat64Array([
+		0.006859794912375664,
+		0.7157196689140436,
+		0.06345922988018932,
+		0.2139613062933913,
+	])
+	var dist: PackedFloat64Array = run1["dist"]
+	var dist_ok: bool = dist.size() == 4
+	if dist_ok:
+		for i in range(4):
+			if absf(dist[i] - expected_dist[i]) > PROB_TOL:
+				dist_ok = false
+				break
+	_assert_cond(
+		dist_ok,
+		"QCoreDirector.intent_distribution matches Rust within 1e-12",
+		"got %s" % str(dist)
+	)
+
+	var intent: String = str(run1["intent"])
+	_assert_cond(
+		intent == "Chase",
+		"QCoreDirector.decide('goblin') == 'Chase'",
+		"got %s" % intent
+	)
+
+	var pack: PackedStringArray = run1["pack"]
+	_assert_cond(
+		pack.size() == 2 and pack[0] == "Chase" and pack[1] == "Chase",
+		"QCoreDirector.decide_pack matches Rust ['Chase', 'Chase']",
+		"got %s" % str(pack)
+	)
+
+	var world: Dictionary = run1["world"]
+	var world_ok: bool = (
+		not world.has("error")
+		and world.size() == 2
+		and world.get("storm") == true
+		and world.get("richness") == false
+	)
+	_assert_cond(
+		world_ok,
+		"QCoreDirector.generate_world matches Rust {storm: true, richness: false}",
+		"got %s" % str(world)
+	)
+
+	var loot: Dictionary = run1["loot"]
+	var loot_ok: bool = (
+		not loot.has("error")
+		and int(loot.get("index", -1)) == 2
+		and str(loot.get("name", "")) == "rare"
+	)
+	_assert_cond(
+		loot_ok,
+		"QCoreDirector.roll_loot matches Rust {index: 2, name: 'rare'}",
+		"got %s" % str(loot)
+	)
+
+	var log_text: String = str(run1["log"])
+	var replay_res: Dictionary = QCoreDirector.replay(log_text)
+	var replay_ok: bool = (
+		not replay_res.has("error")
+		and int(replay_res.get("lines", -1)) == 9
+		and int(replay_res.get("decisions", -1)) == 4
+	)
+	_assert_cond(
+		replay_ok,
+		"QCoreDirector.replay succeeds with lines=9 decisions=4",
+		"got %s" % str(replay_res)
+	)
+
+	# Tamper with line 6 (`decide goblin 0 Chase` -> `decide goblin 0 Patrol`).
+	var tampered_log: String = log_text.replace("decide goblin 0 Chase", "decide goblin 0 Patrol")
+	var tampered_res: Dictionary = QCoreDirector.replay(tampered_log)
+	var tampered_ok: bool = (
+		tampered_log != log_text
+		and tampered_res.has("error")
+		and int(tampered_res.get("line", -1)) == 6
+	)
+	_assert_cond(
+		tampered_ok,
+		"QCoreDirector.replay catches tampered line 6 with error and line=6",
+		"got %s" % str(tampered_res)
+	)
+
+	# Running the exact same sequence again must produce a byte-equal log.
+	var run2: Dictionary = _run_director_sequence()
+	var log_text_2: String = str(run2.get("log", ""))
+	_assert_cond(
+		not run2.has("error") and log_text_2 == log_text,
+		"QCoreDirector identical runs produce byte-equal logs",
+		"logs differed"
+	)
+
+	_director_check_finished = true
 
 
 func _check_main_scene_headless() -> void:

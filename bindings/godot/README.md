@@ -2,8 +2,8 @@
 
 Standalone Godot 4 GDExtension crate (`qcore-godot`, library `qcore_godot`)
 built with [gdext](https://godot-rust.github.io/) (`godot` 0.5). It exposes
-Q-Core's interactive `Session` and `qcore-game` circuit puzzle to GDScript as
-two `RefCounted` classes.
+Q-Core's interactive `Session`, `qcore-game` circuit puzzle and
+`qcore-director` stateful `Director` to GDScript as three `RefCounted` classes.
 
 ## Build and local checks
 
@@ -30,15 +30,15 @@ The compiled dynamic library is written under
 
 ## Exposed GDScript classes
 
-Both classes inherit from `RefCounted`, so Godot manages their lifetime. No
+All three classes inherit from `RefCounted`, so Godot manages their lifetime. No
 method panics across the FFI boundary:
 
 - Methods returning `Dictionary` return `{}` (or the result keys) on success
   and `{"error": "<message>"}` on failure, and also log the error via
   `godot_error!`.
 - Other methods log via `godot_error!` and return their documented empty or
-  sentinel value (`null`, `false`, `-1.0`, `-1`, or an empty
-  `PackedFloat64Array`).
+  sentinel value (`null`, `false`, `-1.0`, `-1`, `""`, or an empty
+  `Packed*Array`).
 - GDScript `int` values are 64-bit signed; seeds are converted to Q-Core's
   `u64` by preserving their exact bit pattern (`seed as u64`). The same seed,
   gate sequence, and Q-Core version produce bit-for-bit identical results.
@@ -75,6 +75,26 @@ Thin wrapper around `qcore-game`'s four built-in levels (*Flip*, *Coin*,
 | `evaluate()` | `Dictionary` | Exact win check on a fresh session: `{"probabilities": PackedFloat64Array, "distance": float, "solved": bool}`, or `{"error": ...}` on error. |
 | `measure(seed: int = 0)` | `int` | Runs the placed circuit on a fresh session seeded with `seed`, measures qubits `0..n-1`, and returns the outcome index (`-1` on error). |
 
+### `QCoreDirector`
+
+Thin wrapper around `qcore_director::Director` for keyed enemy intent, pack
+correlation, world generation, loot rolls and versioned replay logs. Construct
+with `QCoreDirector.create(seed)`.
+
+| Method | Returns | Description |
+|---|---|---|
+| `QCoreDirector.create(seed: int = 0)` | `QCoreDirector` or `null` | Static constructor for `seed` (converted to `u64` by bit pattern). |
+| `run_seed()` | `int` | Run seed this director was created with (exact 64-bit pattern). |
+| `log()` | `String` | Versioned replay log as `\n`-terminated lines. |
+| `set_disposition(key: String, weights: PackedFloat64Array)` | `Dictionary` | Sets the 4 base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`. Returns `{}` or `{"error": ...}`. |
+| `push_event(key: String, kind: String, magnitude: float)` | `Dictionary` | Queues an event (`NoiseHeard`, `PlayerNear`, `Damaged`, `AllyDown`, `PlayerGone`) on `key`. Returns `{}` or `{"error": ...}`. |
+| `intent_distribution(key: String)` | `PackedFloat64Array` | Exact `[Patrol, Chase, Flee, Ambush]` probabilities for `key` without draining events or logging; empty array on error. |
+| `decide(key: String)` | `String` | Samples an intent (`"Patrol"`, `"Chase"`, `"Flee"`, `"Ambush"`), drains `key`'s events and logs; `""` on error. |
+| `decide_pack(pack_key: String, member_keys: PackedStringArray, strength: float)` | `PackedStringArray` | Samples correlated intents for `member_keys` at coupling `strength`, draining member events; empty array on error. |
+| `generate_world(key: String, factors: Array, links: Array)` | `Dictionary` | Generates a world from factor dicts `{"name", "prior"}` and link dicts `{"from", "to", "strength"}`. Returns `{name: bool, ...}` or `{"error": ...}`. |
+| `roll_loot(key: String, names: PackedStringArray, weights: PackedFloat64Array, luck: float)` | `Dictionary` | Rolls an item from parallel `names` and `weights` at `luck`. Returns `{"index": int, "name": String}` or `{"error": ...}`. |
+| `QCoreDirector.replay(text: String)` | `Dictionary` | Static log verifier. Returns `{"lines": int, "decisions": int}` on success, or `{"error": String}` (plus `"line": int` when known) on failure. |
+
 ## Bit-order convention
 
 Q-Core uses little-endian basis indexing everywhere: **qubit `q` is bit `q`**
@@ -108,9 +128,9 @@ or runtime and are not exercised by Rust tests:
 - Loading the compiled dynamic library (`libqcore_godot.*`) through a
   `.gdextension` configuration file and verifying engine compatibility
   (`compatibility_minimum`).
-- Registering `QCoreSession` and `QCorePuzzle` with Godot's ClassDB and
-  calling every `#[func]` method, optional default argument, `Packed*Array`
-  conversion, and `Dictionary` return value from GDScript.
+- Registering `QCoreSession`, `QCorePuzzle` and `QCoreDirector` with Godot's
+  ClassDB and calling every `#[func]` method, optional default argument,
+  `Packed*Array` conversion, and `Dictionary` return value from GDScript.
 - Error logging via `godot_error!` and `null` returns from
   `QCoreSession.create` inside the Godot editor console.
 - Reference-counting teardown (`RefCounted`) across GDScript object lifetimes.

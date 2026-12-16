@@ -1,9 +1,17 @@
-//! Plain-Rust wrappers around `qcore-rt` and `qcore-game` with no Godot types.
+//! Plain-Rust wrappers around `qcore-rt`, `qcore-game` and `qcore-director` with
+//! no Godot types.
 //!
-//! Splitting simulation and puzzle logic into this module lets `cargo test`
-//! verify bit-for-bit parity with `qcore_rt::Session` and full puzzle coverage
-//! without a Godot editor or runtime.
+//! Splitting simulation, puzzle and director logic into this module lets
+//! `cargo test` verify bit-for-bit parity with `qcore_rt::Session`,
+//! `qcore_director::Director` and full puzzle coverage without a Godot editor
+//! or runtime.
 
+use std::str::FromStr;
+
+use qcore_director::{
+    Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable, ReplayError,
+    WorldSpec,
+};
 use qcore_game::{evaluate, levels, Board, GameError, Gate, Level, Placement};
 use qcore_ir::Circuit;
 use qcore_rt::Session;
@@ -15,6 +23,12 @@ pub use qcore_game::Evaluation;
 /// preserving its exact bit pattern.
 pub const fn seed_from_i64(seed: i64) -> u64 {
     seed as u64
+}
+
+/// Converts a Q-Core `u64` seed into a GDScript signed 64-bit integer by
+/// preserving its exact bit pattern.
+pub const fn seed_to_i64(seed: u64) -> i64 {
+    seed as i64
 }
 
 /// Godot-free wrapper over [`qcore_rt::Session`] exposing the puzzle gate set
@@ -268,5 +282,200 @@ impl PuzzleCore {
 impl Default for PuzzleCore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+const VALID_EVENT_KINDS: &str = "NoiseHeard, PlayerNear, Damaged, AllyDown, PlayerGone";
+
+/// Summary returned by [`DirectorCore::replay`] when every line parses cleanly
+/// and reproduces its logged outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayInfo {
+    /// Total number of log lines verified, including the three header lines.
+    pub lines: usize,
+    /// Number of decision lines (`decide`, `pack`, `world`, `loot`) compared.
+    pub decisions: usize,
+}
+
+/// Error returned by [`DirectorCore::replay`], carrying a 1-based line number
+/// when the underlying [`ReplayError`] pinpoints a specific line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayFailure {
+    /// 1-based line number where verification failed, if known.
+    pub line: Option<usize>,
+    /// Human-readable error message (`ReplayError`'s `Display`).
+    pub message: String,
+}
+
+/// Godot-free wrapper over [`qcore_director::Director`] exposing keyed enemy
+/// intent, pack correlation, world generation, loot rolls and log replay with
+/// `String` errors.
+#[derive(Clone, Debug)]
+pub struct DirectorCore {
+    inner: Director,
+}
+
+impl DirectorCore {
+    /// Creates a new director for `run_seed`.
+    pub fn new(run_seed: u64) -> Self {
+        Self {
+            inner: Director::new(run_seed),
+        }
+    }
+
+    /// Returns the run seed this director was created with.
+    pub fn run_seed(&self) -> u64 {
+        self.inner.run_seed()
+    }
+
+    /// Returns the versioned replay log as `\n`-terminated lines.
+    pub fn log(&self) -> String {
+        self.inner.log()
+    }
+
+    /// Sets the base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`.
+    pub fn set_disposition(&mut self, key: &str, weights: [f64; 4]) -> Result<(), String> {
+        let disposition = Disposition::new(weights).map_err(|e| e.to_string())?;
+        self.inner
+            .set_disposition(key, disposition)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Pushes an event named `kind` (`NoiseHeard`, `PlayerNear`, `Damaged`,
+    /// `AllyDown` or `PlayerGone`) with `magnitude` onto `key`'s pending queue.
+    pub fn push_event(&mut self, key: &str, kind: &str, magnitude: f64) -> Result<(), String> {
+        let parsed_kind = EventKind::from_str(kind).map_err(|_| {
+            format!("unknown event kind {kind:?}; valid kinds are: {VALID_EVENT_KINDS}")
+        })?;
+        let event = Event::new(parsed_kind, magnitude).map_err(|e| e.to_string())?;
+        self.inner.push_event(key, event).map_err(|e| e.to_string())
+    }
+
+    /// Returns the exact intent probability distribution
+    /// `[Patrol, Chase, Flee, Ambush]` for `key` from its current disposition
+    /// and pending events, without draining events or appending to the log.
+    pub fn intent_distribution(&self, key: &str) -> Result<Vec<f64>, String> {
+        self.inner
+            .intent_distribution(key)
+            .map(|probs| probs.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Samples an intent for `key`, returning its canonical name (`"Patrol"`,
+    /// `"Chase"`, `"Flee"` or `"Ambush"`).
+    pub fn decide(&mut self, key: &str) -> Result<String, String> {
+        self.inner
+            .decide(key)
+            .map(|intent| intent.as_str().to_owned())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Samples correlated intents for `member_keys` under `pack_key` at
+    /// coupling `strength`, returning one canonical intent name per member.
+    pub fn decide_pack(
+        &mut self,
+        pack_key: &str,
+        member_keys: &[String],
+        strength: f64,
+    ) -> Result<Vec<String>, String> {
+        let members: Vec<&str> = member_keys.iter().map(String::as_str).collect();
+        self.inner
+            .decide_pack(pack_key, &members, strength)
+            .map(|intents| {
+                intents
+                    .into_iter()
+                    .map(|intent| intent.as_str().to_owned())
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Generates a world from `factors` `(name, prior)` and `links`
+    /// `(from, to, strength)` under stream `key`, returning `(name, active)`
+    /// pairs in factor specification order.
+    pub fn generate_world(
+        &mut self,
+        key: &str,
+        factors: &[(String, f64)],
+        links: &[(usize, usize, f64)],
+    ) -> Result<Vec<(String, bool)>, String> {
+        let spec_factors: Vec<Factor> = factors
+            .iter()
+            .map(|(name, prior)| Factor {
+                name: name.clone(),
+                prior: *prior,
+            })
+            .collect();
+        let spec_links: Vec<Link> = links
+            .iter()
+            .map(|&(from, to, strength)| Link { from, to, strength })
+            .collect();
+        let spec = WorldSpec::new(spec_factors, spec_links).map_err(|e| e.to_string())?;
+        let world = self
+            .inner
+            .generate_world(key, &spec)
+            .map_err(|e| e.to_string())?;
+        Ok(world
+            .names()
+            .iter()
+            .cloned()
+            .zip(world.values().iter().copied())
+            .collect())
+    }
+
+    /// Rolls one item from the loot table described by parallel `names` and
+    /// `weights` at `luck` under stream `key`, returning `(index, name)`.
+    pub fn roll_loot(
+        &mut self,
+        key: &str,
+        names: &[String],
+        weights: &[f64],
+        luck: f64,
+    ) -> Result<(usize, String), String> {
+        if names.len() != weights.len() {
+            return Err(format!(
+                "loot names length ({}) does not match weights length ({})",
+                names.len(),
+                weights.len()
+            ));
+        }
+        let items: Vec<LootItem> = names
+            .iter()
+            .zip(weights.iter())
+            .map(|(name, &weight)| LootItem {
+                name: name.clone(),
+                weight,
+            })
+            .collect();
+        let table = LootTable::new(items).map_err(|e| e.to_string())?;
+        let index = self
+            .inner
+            .roll_loot(key, &table, luck)
+            .map_err(|e| e.to_string())?;
+        Ok((index, names[index].clone()))
+    }
+
+    /// Replays a versioned director log and verifies every counter and outcome.
+    pub fn replay(text: &str) -> Result<ReplayInfo, ReplayFailure> {
+        Director::replay(text)
+            .map(|report| ReplayInfo {
+                lines: report.lines,
+                decisions: report.decisions,
+            })
+            .map_err(|err| {
+                let line = match &err {
+                    ReplayError::MissingHeader
+                    | ReplayError::UnsupportedFormat { .. }
+                    | ReplayError::VersionMismatch { .. } => None,
+                    ReplayError::Malformed { line, .. }
+                    | ReplayError::CounterMismatch { line, .. }
+                    | ReplayError::Mismatch { line, .. }
+                    | ReplayError::Director { line, .. } => Some(*line),
+                };
+                ReplayFailure {
+                    line,
+                    message: err.to_string(),
+                }
+            })
     }
 }

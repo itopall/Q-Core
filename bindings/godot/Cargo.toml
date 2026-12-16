@@ -21,3 +21,4 @@ qcore-ir = { path = "../../crates/qcore-ir" }
 qcore-sim = { path = "../../crates/qcore-sim" }
 qcore-rt = { path = "../../crates/qcore-rt" }
 qcore-game = { path = "../../crates/qcore-game" }
+qcore-director = { path = "../../crates/qcore-director" }
