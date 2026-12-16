@@ -47,6 +47,36 @@ impl Intent {
             _ => None,
         }
     }
+
+    /// Returns the canonical string name of this intent.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Intent::Patrol => "Patrol",
+            Intent::Chase => "Chase",
+            Intent::Flee => "Flee",
+            Intent::Ambush => "Ambush",
+        }
+    }
+}
+
+impl fmt::Display for Intent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Intent {
+    type Err = DirectorError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "Patrol" => Ok(Intent::Patrol),
+            "Chase" => Ok(Intent::Chase),
+            "Flee" => Ok(Intent::Flee),
+            "Ambush" => Ok(Intent::Ambush),
+            _ => Err(DirectorError::UnknownIntent { name: s.to_owned() }),
+        }
+    }
 }
 
 /// Game events that rotate an enemy's intent state.

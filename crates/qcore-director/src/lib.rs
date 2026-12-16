@@ -1,22 +1,27 @@
 //! Quantum director for games: keyed seed streams, state preparation, enemy
-//! intent and packs, world model and loot.
+//! intent and packs, world model and loot, and the stateful [`Director`] with a
+//! versioned replay log.
 //!
 //! Outcome indices follow Q-Core's little-endian convention: qubit `q` is bit
 //! `q` of the basis-state index. All randomness is derived through
 //! [`qcore_sim::SeededRng`], and every operation returns errors instead of
 //! panicking.
 
+mod director;
 mod intent;
+mod log;
 mod loot;
 mod pack;
 mod prep;
 mod seed;
 mod world;
 
+pub use director::Director;
 pub use intent::{
     decide_intent, event_pattern, intent_circuit, intent_distribution, Disposition, Event,
     EventKind, Intent, INTENT_QUBITS, MAX_EVENT_MAGNITUDE,
 };
+pub use log::{ReplayError, ReplayReport};
 pub use loot::{
     loot_circuit, loot_distribution, luck_with_world, roll_loot, LootItem, LootTable, LOOT_ANGLE,
 };
@@ -46,6 +51,13 @@ pub enum DirectorError {
     ZeroTotalWeight,
     /// An event name did not match any [`EventKind`] variant.
     UnknownEventKind { name: String },
+    /// An intent name did not match any [`Intent`] variant.
+    UnknownIntent { name: String },
+    /// A director stream key or world factor name was empty or contained
+    /// forbidden characters.
+    InvalidKey { key: String },
+    /// A key's decision counter reached `u64::MAX` and could not be incremented.
+    CounterOverflow { key: String },
     /// An event magnitude was non-finite or outside `0.0..=MAX_EVENT_MAGNITUDE`.
     InvalidMagnitude { value: f64 },
     /// A pack coupling strength was non-finite or outside `0.0..=1.0`.
@@ -108,6 +120,15 @@ impl fmt::Display for DirectorError {
             }
             DirectorError::UnknownEventKind { name } => {
                 write!(f, "unknown event kind {name:?}")
+            }
+            DirectorError::UnknownIntent { name } => {
+                write!(f, "unknown intent {name:?}")
+            }
+            DirectorError::InvalidKey { key } => {
+                write!(f, "invalid key {key:?}")
+            }
+            DirectorError::CounterOverflow { key } => {
+                write!(f, "decision counter overflow for key {key:?}")
             }
             DirectorError::InvalidMagnitude { value } => {
                 write!(
