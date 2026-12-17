@@ -807,6 +807,7 @@ impl<'c> Cursor<'c> {
             return Ok(Point::Draw { p0: 1.0 - p, p1: p });
         }
         while let Some(op) = self.frames.next(register)? {
+            let op: &Op = &op;
             let error = match self.noise {
                 Some(m) => m.kraus_for(op)?,
                 None => None,

@@ -527,10 +527,11 @@ func _check_run_file() -> void:
 	# A changed input keeps the director log valid on its own but fails the full-run
 	# replay, which re-plays the inputs and compares the rebuilt log.
 	var lines: PackedStringArray = text.split("\n")
-	var tokens: PackedStringArray = lines[3].substr(7).split(" ")
+	var inputs_at: int = RunFile.INPUTS_LINE - 1
+	var tokens: PackedStringArray = lines[inputs_at].substr(7).split(" ")
 	var mid: int = tokens.size() / 2
 	tokens[mid] = "w" if tokens[mid] != "w" else "m:N"
-	lines[3] = "inputs " + " ".join(tokens)
+	lines[inputs_at] = "inputs " + " ".join(tokens)
 	var changed_input: Dictionary = RunFile.verify("\n".join(lines))
 	_assert_cond(
 		(
@@ -543,6 +544,53 @@ func _check_run_file() -> void:
 	_assert_cond(
 		RunFile.verify("not a run").get("line", 0) == 1,
 		"a file without the header is rejected at line 1",
+		"accepted"
+	)
+	_check_rules_version(text)
+
+
+# The rules version (docs/dungeon.md D6): the file records the build's version, and a
+# file saved under other rules, or before the rules line existed, is rejected with
+# that cause at the right line before any replay runs.
+func _check_rules_version(text: String) -> void:
+	var lines: PackedStringArray = text.split("\n")
+	var rules_at: int = RunFile.RULES_LINE - 1
+	_assert_cond(
+		lines[rules_at] == "rules %d" % RunState.RULES_VERSION,
+		"the run file records the rules version %d" % RunState.RULES_VERSION,
+		"line %d is '%s'" % [RunFile.RULES_LINE, lines[rules_at]]
+	)
+
+	for other in [RunState.RULES_VERSION - 1, RunState.RULES_VERSION + 1]:
+		var changed: PackedStringArray = lines.duplicate()
+		changed[rules_at] = "rules %d" % other
+		var res: Dictionary = RunFile.verify("\n".join(changed))
+		var want: String = "run file was saved with rules version %d, this build uses %d" % [other, RunState.RULES_VERSION]
+		_assert_cond(
+			str(res.get("error", "")) == want and int(res.get("line", 0)) == RunFile.RULES_LINE,
+			"a run file saved with rules version %d is rejected by name at line %d" % [other, RunFile.RULES_LINE],
+			str(res)
+		)
+
+	# The format before the rules line: header "dungeon-run 1", no rules line.
+	var old: PackedStringArray = lines.duplicate()
+	old.remove_at(rules_at)
+	old[0] = RunFile.HEADER_V1
+	var missing: Dictionary = RunFile.verify("\n".join(old))
+	print("INFO: old-format file: %s" % str(missing))
+	_assert_cond(
+		str(missing.get("error", "")).begins_with("run file has no rules version")
+			and str(missing.get("error", "")).ends_with("this build uses %d" % RunState.RULES_VERSION)
+			and int(missing.get("line", 0)) == 1,
+		"a run file without a rules version is rejected by name at line 1",
+		str(missing)
+	)
+
+	var garbled: PackedStringArray = lines.duplicate()
+	garbled[rules_at] = "rules x"
+	_assert_cond(
+		int(RunFile.verify("\n".join(garbled)).get("line", 0)) == RunFile.RULES_LINE,
+		"a rules line without an integer is rejected at line %d" % RunFile.RULES_LINE,
 		"accepted"
 	)
 

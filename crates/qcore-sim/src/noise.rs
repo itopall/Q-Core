@@ -1514,6 +1514,7 @@ impl Trajectory<'_> {
             else {
                 return Ok(());
             };
+            let op: &Op = &op;
             let before = is_before(op);
             if !before {
                 self.queued.push(op.clone()).expect(Self::VALID);

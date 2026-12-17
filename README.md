@@ -22,9 +22,9 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `bindings/godot` | Godot 4 extension (GDExtension, gdext) for `Session`, the circuit puzzle and `QCoreDirector`, built with cargo (outside the Cargo workspace) |
 | `examples/godot-puzzle` | Godot 4 project: the circuit puzzle on the extension, with a headless check |
 | `examples/dungeon` | Godot 4 project: a turn-based roguelike run by `QCoreDirector` (M20), with a headless check |
-| `tools/` | Aer fixture generator, Q-Core vs Aer benchmark, estimator allocation benchmark |
+| `tools/` | Aer and SciPy fixture generators, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
-The current release is **v0.15.0** (milestones M0–M20); see
+The current release is **v0.15.0** (milestones M0–M21 and M23); see
 [CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
 from source as below, or install a prebuilt Python wheel (see
 [Python bindings](#python-bindings)).
@@ -58,6 +58,16 @@ Python. To regenerate it:
 
 ```bash
 .venv-fixtures/bin/python -I tools/gen_aer_fixtures.py
+```
+
+## SciPy optimizer fixtures
+
+The Nelder–Mead and strong-Wolfe line-search tests (M22, `docs/optimizer-extensions.md`)
+compare Q-Core with `fixtures/scipy/*.json`, written from SciPy and NumPy at the
+versions pinned in `tools/requirements-fixtures.txt`. To regenerate them:
+
+```bash
+.venv-fixtures/bin/python -I tools/gen_scipy_fixtures.py
 ```
 
 ## Python bindings

@@ -713,6 +713,11 @@ fn path(c: &Circuit, bits: &[bool]) -> Circuit {
                                 s.register[b] = v >> k & 1 == 1;
                             }
                         }
+                        Target::Index(var, index) => {
+                            let k = index.eval(&env).unwrap();
+                            let slot = &mut s.values[var.0 as usize];
+                            *slot = (*slot & !(1 << k)) | (u64::from(v != 0) << k);
+                        }
                     }
                 }
                 Op::Measure { clbit, .. } => {

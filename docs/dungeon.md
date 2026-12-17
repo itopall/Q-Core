@@ -198,8 +198,9 @@ favours the shield and the whetstone, the items that matter.
 ## D6. The replay log and the debug replay key
 
 - The run keeps two things: the director log (`QCoreDirector.log()`) and the input list.
-  A run file is a small text file: a header (`dungeon-run 1`, Q-Core version, Godot
-  version, seed), the inputs, then the director log verbatim. Written to `user://` when
+  A run file is a small text file: a header (`dungeon-run 2`, game-rules version, Godot
+  version, seed), the inputs, then the director log verbatim (the log's own header
+  carries the Q-Core version). Written to `user://` when
   the run ends or on demand; hand-written text, no new dependency.
 - **F9 — replay check:** calls `QCoreDirector.replay(log)` on the current log and shows
   `Replay OK: N lines, M decisions` or the error and its line.
@@ -209,6 +210,16 @@ favours the shield and the whetstone, the items that matter.
 - **Full-run replay:** loading a run file re-plays the inputs from the seed in a fresh
   state and compares the rebuilt director log with the stored one. This catches changes
   outside the director (map, turn order) that `replay` alone cannot see.
+- **Rules version (#310):** the second line, `rules <N>`, records
+  `RunState.RULES_VERSION`. The check reads it before either replay: a file saved under
+  other rules fails at line 2 with `run file was saved with rules version X, this build
+  uses Y`, and a file in the earlier `dungeon-run 1` format (no rules line) fails at
+  line 1 with `run file has no rules version`. Without it such a file failed with
+  `an input was rejected while re-playing`, which hid the cause. **Convention:** every
+  change that can make saved inputs replay differently bumps `RULES_VERSION` in the
+  same PR: tuning constants (dispositions, event magnitudes, pack strengths, loot),
+  the map or spawn generators, turn order, combat, or the director calls. The version
+  starts at 1 with the rules after #307; pure view changes leave it alone.
 
 ## D7. Verification
 

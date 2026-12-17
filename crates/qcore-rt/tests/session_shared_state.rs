@@ -145,6 +145,53 @@ fn counter_loop() -> Circuit {
     c
 }
 
+/// M21 (`docs/classical-extensions.md`): a float counter that grows by 0.75 from 0.5
+/// (two loop rounds), a measured bit kept in one bit of a uint through `Index`, and a
+/// float negated at the end; Clifford, so every engine runs it.
+fn float_index_loop() -> Circuit {
+    let mut c = Circuit::new(2, 2);
+    let x = c.declare_float_var("x", 0.5).unwrap();
+    let u = c.declare_var("u", ClassicalType::Uint(2), 0).unwrap();
+    c.h(0).unwrap().measure(0, 0).unwrap();
+    c.push(Op::Store {
+        target: Target::Index(u, Expr::uint(1)),
+        value: Expr::clbit(0),
+    })
+    .unwrap();
+    c.while_loop(
+        Condition::expr(Expr::binary(Lt, Expr::var(x), Expr::float(2.0))),
+        vec![
+            gate(Gate::H, 1),
+            Op::Cx {
+                control: 0,
+                target: 1,
+            },
+            Op::Store {
+                target: Target::Var(x),
+                value: Expr::binary(Add, Expr::var(x), Expr::float(0.75)),
+            },
+        ],
+    )
+    .unwrap();
+    c.measure(1, 1).unwrap();
+    c.push(Op::IfElse {
+        condition: Condition::expr(Expr::binary(
+            LogicAnd,
+            Expr::index(Expr::var(u), Expr::uint(1)),
+            Expr::clbit(1),
+        )),
+        then_ops: vec![gate(Gate::X, 0)],
+        else_ops: vec![],
+    })
+    .unwrap();
+    c.push(Op::Store {
+        target: Target::Var(x),
+        value: Expr::unary(qcore_ir::UnaryOp::Negate, Expr::var(x)),
+    })
+    .unwrap();
+    c
+}
+
 /// The test circuits, each with whether it is Clifford.
 fn circuits() -> Vec<(&'static str, Circuit, bool)> {
     vec![
@@ -153,6 +200,7 @@ fn circuits() -> Vec<(&'static str, Circuit, bool)> {
         ("repeat until success", repeat_until_success(), true),
         ("syndrome decoder", syndrome_decoder(), true),
         ("counter loop", counter_loop(), true),
+        ("float and index", float_index_loop(), true),
     ]
 }
 
@@ -327,6 +375,7 @@ fn noisy_split_runs_match_the_whole_circuit_in_distribution() {
         ("teleport (Clifford)", teleport(true, true), true),
         ("syndrome decoder", syndrome_decoder(), true),
         ("counter loop", counter_loop(), true),
+        ("float and index", float_index_loop(), true),
     ];
     for (name, whole, clifford) in noisy {
         let n = whole.num_qubits();

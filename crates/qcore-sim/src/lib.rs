@@ -23,7 +23,7 @@ pub use noise::{
 };
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
-pub use statevector::{Gradient, SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
+pub use statevector::{Gradient, Hessian, SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
 
 use qcore_ir::{Circuit, Op, Qubit};
 use std::fmt;
@@ -114,8 +114,24 @@ pub enum SimError {
     /// A [`qcore_ir::Circuit::loop_body`] run on its own reached a top-level `Break` or
     /// `Continue`.
     JumpOutsideLoop,
+    /// A [`qcore_ir::Circuit::loop_body`] run on its own reached a gate whose
+    /// [`qcore_ir::Angle::Loop`] names a `For` that does not enclose it.
+    LoopVarOutOfScope {
+        up: u8,
+    },
     /// A `Div` met a zero divisor (`docs/classical-variables.md` D2).
     DivisionByZero,
+    /// A `Float` cast to `to` was NaN or did not fit once truncated
+    /// (`docs/classical-extensions.md` D2); `bits` is the float's bit pattern.
+    CastOutOfRange {
+        bits: u64,
+        to: qcore_ir::ClassicalType,
+    },
+    /// An `Index` read or wrote a bit at or past its value's width.
+    IndexOutOfRange {
+        index: u64,
+        width: u8,
+    },
     /// A circuit's clbits or variable declarations do not match the classical state it
     /// was given: a session's shared register and variables (`docs/session-state.md`,
     /// D2), a register of the wrong length, an unknown variable or invalid declarations.
@@ -125,6 +141,14 @@ pub enum SimError {
         value: u64,
         ty: qcore_ir::ClassicalType,
     },
+    /// A natural-gradient solve met a matrix `g + εI` that is not positive definite:
+    /// the Cholesky pivot of row `pivot` was not above `1e-12` times the largest
+    /// diagonal entry (`docs/variational-extensions.md`, D3).
+    NotPositiveDefinite {
+        pivot: usize,
+    },
+    /// A natural-gradient regularisation `ε` that is negative or not finite.
+    InvalidRegularization,
 }
 
 /// Checks the classical state a carrying run entry is given against `circuit`: one
@@ -154,6 +178,12 @@ impl From<qcore_ir::EvalError> for SimError {
     fn from(error: qcore_ir::EvalError) -> Self {
         match error {
             qcore_ir::EvalError::DivisionByZero => SimError::DivisionByZero,
+            qcore_ir::EvalError::CastOutOfRange { bits, to } => {
+                SimError::CastOutOfRange { bits, to }
+            }
+            qcore_ir::EvalError::IndexOutOfRange { index, width } => {
+                SimError::IndexOutOfRange { index, width }
+            }
         }
     }
 }
@@ -226,13 +256,33 @@ impl fmt::Display for SimError {
                 f,
                 "a loop body circuit ran on its own reached `break` or `continue` outside any loop"
             ),
+            SimError::LoopVarOutOfScope { up } => write!(
+                f,
+                "a loop body circuit ran on its own reached a loop angle of the for loop {up} \
+                 level(s) out, which does not enclose it"
+            ),
             SimError::DivisionByZero => write!(f, "an expression divided by zero"),
+            SimError::CastOutOfRange { bits, to } => write!(
+                f,
+                "the float {} does not fit {to} once truncated",
+                f64::from_bits(*bits)
+            ),
+            SimError::IndexOutOfRange { index, width } => {
+                write!(f, "index {index} out of range for a {width}-bit value")
+            }
             SimError::ClassicalStateMismatch => write!(
                 f,
                 "the circuit's clbits or variables do not match the classical state it was given"
             ),
             SimError::ValueOutOfRange { value, ty } => {
                 write!(f, "value {value} does not fit the variable's type {ty}")
+            }
+            SimError::NotPositiveDefinite { pivot } => write!(
+                f,
+                "the regularised metric is not positive definite (pivot {pivot}); raise the regularization"
+            ),
+            SimError::InvalidRegularization => {
+                write!(f, "the regularization must be finite and at least 0")
             }
             SimError::LoopLimit { max } => {
                 write!(f, "a while loop ran more than {max} iterations in one entry")

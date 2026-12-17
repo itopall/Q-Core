@@ -42,9 +42,9 @@ same = np.allclose(qcore.statevector(again.bind([0.7])), qcore.statevector(ansat
 print("round trip keeps the state:", same)
 
 try:
-    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nfloat[64] theta = 0.5;\nrx(theta) q;\n')
+    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nangle[20] theta = 0.5;\nrx(theta) q;\n')
 except ValueError as err:
-    print("ValueError:", err)  # floating-point variables are outside the subset
+    print("ValueError:", err)  # angle variables are outside the subset
 ```
 
 <!-- output: bindings/python/examples/qasm_roundtrip.py -->
@@ -61,7 +61,7 @@ c[1] = measure q[1];
 3 qubits, 9 ops
 {'001': 10}
 round trip keeps the state: True
-ValueError: line 3, column 1: OpenQASM feature `float` is not supported by Q-Core
+ValueError: line 3, column 1: OpenQASM feature `angle` is not supported by Q-Core
 ```
 
 ## The supported subset
@@ -84,20 +84,23 @@ The parser reads what `qiskit.qasm3.dumps` emits:
 - `while (condition) …`, `for int _ in [a:b] …` and `[a:step:b]` (the end inclusive,
   as Qiskit writes `range`), `break;` and `continue;`, and `switch` in the form Qiskit
   writes (`int x;` declared, then `x = c;` right before `switch (x) { case 1, 2 { … }
-  default { … } }`). A `for` body may not use its loop variable, and a `while` that
+  default { … } }`). A `for` body uses its loop variable only in gate angles
+  (`ry(0.1 + 0.3*i)`; a sum of terms is one gate per term), and a `while` that
   runs more than `max_while_iterations` times (2^20 by default) in one entry fails the
   run. `to_qasm3` writes them back in the same form (a `switch` must read the whole
   register or one clbit);
-- classical variables: `bool b;` and `uint[n] u;` (with `= value`, or Qiskit's `u = 3;`
-  right after the declarations), assignments to a variable, a clbit or a register, and
+- classical variables: `bool b;`, `uint[n] u;` and `float[64] x;` (with `= value`, or
+  Qiskit's `u = 3;` right after the declarations), assignments to a variable, a clbit,
+  a register or one bit `u[k]`, and
   expressions with OpenQASM's precedence (`! ~ * / + - << >> < <= > >= == != & ^ | && ||`,
-  parentheses, `bool(e)` and `uint[n](e)`) over clbits, registers, variables and integer
-  literals, as `if` / `while` conditions and `switch` values. `to_qasm3` writes them
+  parentheses, unary `-` on a float, `bool(e)`, `uint[n](e)` and `float[64](e)`) over
+  clbits, registers, variables, bits `u[k]`, integer and float literals, as `if` /
+  `while` conditions and `switch` values. `to_qasm3` writes them
   the same way (an expression or store may name the whole register `c` or single clbits).
 
 Gates outside Q-Core's own set are lowered to it, so `to_qasm3` and noise models see
 the lowered ops (a `ccx` becomes phases and one-qubit gates). Everything else —
-floating-point and angle variables, `input` variables other than `float[64]`,
+angle variables, `input` variables other than `float[64]`,
 `duration`/`stretch` values, non-integer powers — is rejected with a line and column, as
 the example shows.
 

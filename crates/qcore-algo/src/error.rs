@@ -33,6 +33,10 @@ pub enum AlgoError {
     ZeroReps,
     /// A Trotter circuit needs at least one step.
     ZeroSteps,
+    /// A Suzuki order is odd, below 4 or above [`crate::trotter::MAX_SUZUKI_ORDER`].
+    InvalidTrotterOrder {
+        order: usize,
+    },
     /// A register or list has the wrong length: the qubits given for an observable, or
     /// the circuits given for the powers of a phase estimation.
     RegisterMismatch {
@@ -96,6 +100,11 @@ impl fmt::Display for AlgoError {
             AlgoError::NonFiniteWeight => write!(f, "edge weight must be finite"),
             AlgoError::ZeroReps => write!(f, "QAOA needs at least one layer"),
             AlgoError::ZeroSteps => write!(f, "a Trotter circuit needs at least one step"),
+            AlgoError::InvalidTrotterOrder { order } => write!(
+                f,
+                "Suzuki order {order} must be even and between 4 and {}",
+                crate::trotter::MAX_SUZUKI_ORDER
+            ),
             AlgoError::RegisterMismatch { expected, got } => {
                 write!(f, "expected {expected} entries, got {got}")
             }

@@ -17,11 +17,24 @@ pub type Qubit = usize;
 /// Index of a classical bit inside a circuit.
 pub type Clbit = usize;
 
-/// A rotation angle in radians: a fixed value, or `coeff × params[index]` bound later.
+/// A rotation angle in radians: a fixed value, `coeff × params[index]` bound later, or
+/// an affine function of a `for` loop's value bound per iteration.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Angle {
     Value(f64),
-    Param { index: usize, coeff: f64 },
+    Param {
+        index: usize,
+        coeff: f64,
+    },
+    /// `offset + coeff × v`, `v` being the current value of the [`Op::For`] that encloses
+    /// the gate `up` levels out (0 the innermost `For`; `While` bodies do not count).
+    /// The run binds it each iteration (`docs/classical-extensions.md`, D1–D3); `push`
+    /// refuses one with no `For` that far out.
+    Loop {
+        up: u8,
+        coeff: f64,
+        offset: f64,
+    },
 }
 
 impl Angle {
@@ -38,6 +51,33 @@ impl Angle {
                 index,
                 coeff: coeff * k,
             },
+            Angle::Loop { up, coeff, offset } => Angle::Loop {
+                up,
+                coeff: coeff * k,
+                offset: offset * k,
+            },
+        }
+    }
+
+    /// `coeff × v` of the innermost enclosing `for` loop's value `v` (with `offset` 0).
+    pub fn loop_var(coeff: f64) -> Self {
+        Angle::Loop {
+            up: 0,
+            coeff,
+            offset: 0.0,
+        }
+    }
+
+    /// The numeric angle of an [`Angle::Loop`] for the loop value `value_of(up)`:
+    /// `offset + coeff × v` with one multiply and one add (no fused multiply-add, so the
+    /// value does not depend on the CPU). Other angles are returned unchanged.
+    pub fn bind_loop(self, value_of: impl FnOnce(u8) -> i64) -> Angle {
+        match self {
+            Angle::Loop { up, coeff, offset } => {
+                let product = coeff * value_of(up) as f64;
+                Angle::Value(offset + product)
+            }
+            other => other,
         }
     }
 
@@ -45,7 +85,7 @@ impl Angle {
     pub fn value(self) -> Option<f64> {
         match self {
             Angle::Value(v) => Some(v),
-            Angle::Param { .. } => None,
+            Angle::Param { .. } | Angle::Loop { .. } => None,
         }
     }
 
@@ -53,12 +93,13 @@ impl Angle {
         match self {
             Angle::Value(v) => v.is_finite(),
             Angle::Param { coeff, .. } => coeff.is_finite(),
+            Angle::Loop { coeff, offset, .. } => coeff.is_finite() && offset.is_finite(),
         }
     }
 
     fn param_index(self) -> Option<usize> {
         match self {
-            Angle::Value(_) => None,
+            Angle::Value(_) | Angle::Loop { .. } => None,
             Angle::Param { index, .. } => Some(index),
         }
     }
@@ -68,6 +109,8 @@ impl Angle {
         match self {
             Angle::Value(v) => Angle::Value(v),
             Angle::Param { index, coeff } => Angle::Value(coeff * params[index]),
+            // Bound by the run, per iteration of its loop.
+            loop_angle @ Angle::Loop { .. } => loop_angle,
         }
     }
 }
@@ -367,7 +410,8 @@ pub enum Op {
         condition: Condition,
         body: Vec<Op>,
     },
-    /// Runs `body` once per value of `range` (the value itself is not available).
+    /// Runs `body` once per value of `range`; a gate angle in `body` reads the value as
+    /// an [`Angle::Loop`].
     For {
         range: LoopRange,
         body: Vec<Op>,
@@ -474,6 +518,23 @@ impl Op {
         }
     }
 
+    /// This op with an [`Angle::Loop`] bound to the loop value `value` (whatever its
+    /// `up`: the caller picked `value` for it); any other op is returned unchanged.
+    pub fn bind_loop_angle(&self, value: i64) -> Op {
+        let bind = |a: Angle| a.bind_loop(|_| value);
+        match *self {
+            Op::Gate { gate, target } => Op::Gate {
+                gate: gate.angle().map_or(gate, |a| gate.with_angle(bind(a))),
+                target,
+            },
+            Op::Mcp { lambda, ref qubits } => Op::Mcp {
+                lambda: bind(lambda),
+                qubits: qubits.clone(),
+            },
+            ref other => other.clone(),
+        }
+    }
+
     /// The angle this operation carries, if any.
     pub fn angle(&self) -> Option<Angle> {
         match *self {
@@ -565,6 +626,11 @@ pub enum IrError {
     },
     /// A `Break` or `Continue` outside every loop body.
     JumpOutsideLoop,
+    /// An [`Angle::Loop`] names the `For` `up` levels out, and fewer `For` loops enclose
+    /// the gate.
+    LoopVarOutOfScope {
+        up: u8,
+    },
     /// An expression names a variable the circuit has not declared.
     UnknownVar {
         var: u32,
@@ -583,6 +649,11 @@ pub enum IrError {
     /// A `Store` value does not fit the target's type without a cast, or an `if` /
     /// `while` condition is not a `Bool`.
     StoreType(String),
+    /// A literal `Index` reaches at or past the width of the value it indexes.
+    IndexOutOfRange {
+        index: u64,
+        width: u8,
+    },
 }
 
 impl fmt::Display for IrError {
@@ -654,6 +725,10 @@ impl fmt::Display for IrError {
             IrError::JumpOutsideLoop => {
                 write!(f, "break and continue are only valid inside a loop body")
             }
+            IrError::LoopVarOutOfScope { up } => write!(
+                f,
+                "a loop angle names the for loop {up} level(s) out, but fewer enclose the gate"
+            ),
             IrError::UnknownVar { var } => write!(f, "variable {var} is not declared"),
             IrError::DuplicateVar { name } => write!(f, "variable {name:?} is declared twice"),
             IrError::InitOutOfRange { name, init } => {
@@ -664,6 +739,9 @@ impl fmt::Display for IrError {
             }
             IrError::ExprType(message) => write!(f, "expression type error: {message}"),
             IrError::StoreType(message) => write!(f, "type error: {message}"),
+            IrError::IndexOutOfRange { index, width } => {
+                write!(f, "index {index} out of range for {width} bits")
+            }
         }
     }
 }
@@ -754,7 +832,8 @@ impl Circuit {
         init: u64,
     ) -> Result<Var, IrError> {
         let name = name.into();
-        if !ty.is_valid() || !ty.fits(init) {
+        let non_finite = ty == ClassicalType::Float && !f64::from_bits(init).is_finite();
+        if !ty.is_valid() || !ty.fits(init) || non_finite {
             return Err(IrError::InitOutOfRange { name, init });
         }
         if self.vars.iter().any(|d| d.name == name) {
@@ -763,6 +842,16 @@ impl Circuit {
         let var = Var(self.vars.len() as u32);
         self.vars.push(VarDecl { name, ty, init });
         Ok(var)
+    }
+
+    /// Declares a `Float` variable holding `init` (finite) when a run starts; the same as
+    /// `declare_var(name, ClassicalType::Float, init.to_bits())`.
+    pub fn declare_float_var(
+        &mut self,
+        name: impl Into<String>,
+        init: f64,
+    ) -> Result<Var, IrError> {
+        self.declare_var(name, ClassicalType::Float, init.to_bits())
     }
 
     /// True when the circuit contains a measurement, reset or conditional block.
@@ -798,15 +887,18 @@ impl Circuit {
     /// Validates `op` against this circuit's sizes, then appends it. The ops in the
     /// bodies of a block op are validated by the same rules, recursively.
     pub fn push(&mut self, op: Op) -> Result<&mut Self, IrError> {
-        let num_params = self.check(&op, 0, self.loop_body)?;
+        // The top level of a loop body sits in a loop not yet known: any number of `For`
+        // loops may enclose it, and its ops are checked again when the loop takes them.
+        let fors = if self.loop_body { usize::MAX } else { 0 };
+        let num_params = self.check(&op, 0, self.loop_body, fors)?;
         self.num_params = self.num_params.max(num_params);
         self.ops.push(op);
         Ok(self)
     }
 
     /// Checks `op` at nesting `depth`, `in_loop` when a `While` or `For` body encloses
-    /// it; returns the number of parameters it needs.
-    fn check(&self, op: &Op, depth: usize, in_loop: bool) -> Result<usize, IrError> {
+    /// it and `fors` `For` bodies enclose it; returns the number of parameters it needs.
+    fn check(&self, op: &Op, depth: usize, in_loop: bool, fors: usize) -> Result<usize, IrError> {
         match op {
             Op::Break | Op::Continue if !in_loop => return Err(IrError::JumpOutsideLoop),
             Op::Break | Op::Continue => return Ok(0),
@@ -814,13 +906,14 @@ impl Circuit {
                 self.check_store(target, value)?;
                 return Ok(0);
             }
-            _ if !op.is_block() => return self.check_simple(op),
+            _ if !op.is_block() => return self.check_simple(op, fors),
             _ => {}
         }
         if depth >= MAX_NESTING {
             return Err(IrError::NestingTooDeep);
         }
         let mut body_in_loop = in_loop;
+        let mut body_fors = fors;
         match op {
             Op::IfElse { condition, .. } => self.check_condition(condition)?,
             Op::While { condition, .. } => {
@@ -836,6 +929,7 @@ impl Circuit {
                     return Err(IrError::TooManyIterations { len });
                 }
                 body_in_loop = true;
+                body_fors = fors.saturating_add(1);
             }
             Op::Switch { value, cases, .. } => self.check_switch(value, cases)?,
             _ => unreachable!("is_block covers exactly the four block ops"),
@@ -843,7 +937,8 @@ impl Circuit {
         let mut num_params = 0;
         for body in op.bodies() {
             for body_op in body {
-                num_params = num_params.max(self.check(body_op, depth + 1, body_in_loop)?);
+                num_params =
+                    num_params.max(self.check(body_op, depth + 1, body_in_loop, body_fors)?);
             }
         }
         Ok(num_params)
@@ -875,7 +970,7 @@ impl Circuit {
     }
 
     /// Checks an op that is neither a block nor a jump.
-    fn check_simple(&self, op: &Op) -> Result<usize, IrError> {
+    fn check_simple(&self, op: &Op, fors: usize) -> Result<usize, IrError> {
         let qubits = op.qubits();
         for (i, &q) in qubits.iter().enumerate() {
             if q >= self.num_qubits {
@@ -905,6 +1000,11 @@ impl Circuit {
         if let Some(angle) = op.angle() {
             if !angle.is_finite() {
                 return Err(IrError::NonFiniteAngle);
+            }
+            if let Angle::Loop { up, .. } = angle {
+                if usize::from(up) >= fors {
+                    return Err(IrError::LoopVarOutOfScope { up });
+                }
             }
             if let Some(index) = angle.param_index() {
                 num_params = index + 1;

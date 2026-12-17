@@ -10,7 +10,10 @@ pub use estimate::{
     estimate, estimate_on, estimate_with_noise, estimate_with_options, Allocation, Estimate,
     EstimateError, EstimateOptions, Grouping,
 };
-pub use gradient::{gradient, parameter_shift, Gradient, ShiftGradient};
+pub use gradient::{
+    gradient, hessian, metric_tensor, natural_gradient, parameter_shift, parameter_shift_hessian,
+    Gradient, Hessian, NaturalGradient, ShiftGradient, ShiftHessian,
+};
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};

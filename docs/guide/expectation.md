@@ -161,4 +161,73 @@ exact ground energy: -1.414213562
 SPSA energy estimate (4000 shots): -1.4090 ± 0.0157; exact at its parameters: -1.4072
 ```
 
+## Hessians, metric tensor and natural gradient
+
+`qcore.hessian(circuit, terms, values)` returns `(value, gradient, hessian)`, the
+Hessian exact and as a `(P, P)` array; `qcore.parameter_shift_hessian` estimates it
+from shots with standard errors (`2 × occurrences²` estimates, so keep circuits small).
+`qcore.metric_tensor(circuit, values)` gives the Fubini–Study metric `g` of the
+ansatz (the quantum Fisher information is `4 g`), and
+`qcore.natural_gradient(circuit, terms, values, regularization)` returns
+`(value, gradient, direction)` with `direction` solving `(g + εI) x = ∇E`. A redundant
+parameter makes `g` singular, so `ε = 0` can raise `ValueError`; a small `ε` fixes it.
+
+Descending along the natural gradient with the same step size as plain gradient
+descent reaches the VQE ground energy in far fewer steps:
+
+<!-- example: bindings/python/examples/natural_gradient.py -->
+```python
+"""Plain and natural-gradient descent on the VQE problem of vqe.py.
+
+Both use the same step size; the natural gradient preconditions each step with the
+metric tensor of the ansatz, (g + eps*I) x = grad E, and needs far fewer steps to reach
+the ground energy of H = ZZ + 0.5 (XI + IX), which is -sqrt(2).
+"""
+
+import math
+
+import qcore
+
+STEP = 0.1
+REGULARIZATION = 1e-3
+TOLERANCE = 1e-6
+
+ansatz = qcore.Circuit(2)
+ansatz.ry(qcore.Param(0), 0)
+ansatz.ry(qcore.Param(1), 1)
+ansatz.cx(0, 1)
+ansatz.ry(qcore.Param(2), 0)
+ansatz.ry(qcore.Param(3), 1)
+hamiltonian = [("ZZ", 1.0), ("XI", 0.5), ("IX", 0.5)]
+ground = -math.sqrt(2)
+
+
+def descend(natural):
+    """Steps until E - E0 < TOLERANCE, and the energy reached."""
+    x = [0.5, -0.5, 0.5, -0.5]
+    for steps in range(2000):
+        if natural:
+            value, _, direction = qcore.natural_gradient(ansatz, hamiltonian, x, REGULARIZATION)
+        else:
+            value, direction = qcore.gradient(ansatz, hamiltonian, x)
+        if value - ground < TOLERANCE:
+            return steps, value
+        x = [xi - STEP * d for xi, d in zip(x, direction)]
+    raise RuntimeError("no convergence")
+
+
+plain, e_plain = descend(natural=False)
+natural, e_natural = descend(natural=True)
+print(f"ground energy  -√2 = {ground:.6f}")
+print(f"plain gradient   {plain:4} steps, E = {e_plain:.6f}")
+print(f"natural gradient {natural:4} steps, E = {e_natural:.6f}")
+```
+
+<!-- output: bindings/python/examples/natural_gradient.py -->
+```text
+ground energy  -√2 = -1.414214
+plain gradient    353 steps, E = -1.414213
+natural gradient   78 steps, E = -1.414213
+```
+
 Next: [noise](noise.md).

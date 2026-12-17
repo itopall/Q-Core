@@ -168,8 +168,36 @@ class TrotterTests(unittest.TestCase):
         )
 
     def test_trotter_invalid_order_raises(self):
-        with self.assertRaises(ValueError):
-            qcore.trotter([("Z", 1.0)], 1, 0.5, steps=1, order=3)
+        for order in (0, 3, 5, 14):
+            with self.assertRaises(ValueError):
+                qcore.trotter([("Z", 1.0)], 1, 0.5, steps=1, order=order)
+
+    def test_suzuki_orders_converge_to_exact_evolution(self):
+        terms = [("XX", 0.5), ("ZI", 0.3), ("IY", -0.2)]
+        t = 0.9
+        h = np.zeros((4, 4), dtype=complex)
+        pauli = {
+            "I": np.eye(2),
+            "X": np.array([[0, 1], [1, 0]]),
+            "Y": np.array([[0, -1j], [1j, 0]]),
+            "Z": np.diag([1, -1]),
+        }
+        for label, c in terms:
+            # Labels put qubit 0 last (Qiskit order), as does np.kron(left, right).
+            h += c * np.kron(pauli[label[0]], pauli[label[1]])
+        w, v = np.linalg.eigh(h)
+        exact = v @ np.diag(np.exp(-1j * w * t)) @ v.conj().T[:, 0]
+        errors = [
+            np.linalg.norm(qcore.statevector(qcore.trotter(terms, 2, t, steps=1, order=k)) - exact)
+            for k in (2, 4, 6)
+        ]
+        self.assertLess(errors[1], errors[0])
+        self.assertLess(errors[2], errors[1])
+        fixed = qcore.trotter(terms, 2, t, steps=2, order=4)
+        parametric = qcore.trotter(terms, 2, qcore.Param(0), steps=2, order=4)
+        np.testing.assert_allclose(
+            qcore.statevector(parametric.bind([t])), qcore.statevector(fixed), atol=1e-12
+        )
 
 
 class ControlledAndQpeTests(unittest.TestCase):
@@ -216,6 +244,31 @@ class ControlledAndQpeTests(unittest.TestCase):
         qpe_powers = qcore.phase_estimation_powers(m, powers)
         probs_powers = eval_probabilities(qpe_powers, m)
         np.testing.assert_allclose(probs_powers, probs, atol=1e-12)
+
+    def test_iterative_phase_estimation_matches_qpe_keys(self):
+        m = 3
+        phi = 3 / 8
+        powers = []
+        for j in range(m):
+            p = qcore.Circuit(1)
+            p.p((1 << j) * 2 * math.pi * phi, 0)
+            powers.append(p)
+        # U = P(2*pi*phi) has phase 0 on |0> (the default target) and phi on |1>.
+        ipe = qcore.iterative_phase_estimation(m, powers)
+        self.assertEqual(ipe.num_qubits, 2)
+        self.assertEqual(qcore.run(ipe, 32, seed=3), {"000": 32})
+        prep = qcore.Circuit(1)
+        prep.x(0)
+        ipe = qcore.iterative_phase_estimation_from(m, prep, powers)
+        counts = qcore.run(ipe, 64, seed=7)
+        self.assertEqual(counts, {"110": 64})
+        self.assertAlmostEqual(qcore.phase_from_bits(int("110", 2), m), phi, delta=1e-12)
+        # The QPE circuit from the same state gives the same key.
+        qpe = qcore.phase_estimation_powers(m, powers)
+        probs = eval_probabilities(qpe, m)
+        self.assertAlmostEqual(probs[int("110", 2)], 1.0, delta=1e-12)
+        with self.assertRaises(ValueError):
+            qcore.iterative_phase_estimation_from(m, qcore.Circuit(2), powers)
 
     def test_phase_from_bits(self):
         self.assertEqual(qcore.phase_from_bits(int("110", 2), 3), 0.375)

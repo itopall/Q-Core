@@ -322,8 +322,11 @@ fn refusals_name_what_is_wrong() {
         ("uint[2] u;\nbool u;", "already declared"),
         ("uint[2] u = u;", "not a declared variable"),
         ("while (c[0]) { bool b; }", "not allowed inside"),
-        ("uint[3] u;\nu = -1;", "unary minus"),
-        ("uint[3] u;\nu = 1.5;", "floating-point"),
+        ("uint[3] u;\nu = -1;", "only a float can be negated"),
+        (
+            "uint[3] u;\nu = 1.5;",
+            "does not fit a uint[3] target without a cast",
+        ),
         ("uint[3] u;\nu = 18446744073709551616;", "fits 64 bits"),
         ("uint[3] u;\nu = w;", "not a declared variable"),
         ("uint[3] u;\nu = q;", "is not a bit register"),
@@ -340,7 +343,7 @@ fn refusals_name_what_is_wrong() {
         ("uint[2] u;\nx q[0];\nu = u < u;", "does not fit"),
         ("bool b;\nx q[0];\nb = b + b;", "two uint operands"),
         ("uint[2] u;\nx q[0];\nu = u + 99999;", "wider"),
-        ("c[0] = 1.5;", "floating-point"),
+        ("c[0] = 1.5;", "does not fit a bool target without a cast"),
         ("c[0] = nothing;", "not a declared variable"),
     ] {
         let e = error(body);
