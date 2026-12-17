@@ -122,7 +122,8 @@ var intent: String = director.decide("f1:e0")        # "Patrol", "Chase", "Flee"
 `user://runs/`:
 
 ```text
-dungeon-run 1
+dungeon-run 2
+rules <game-rules version>
 godot <Godot version>
 seed <run seed>
 inputs m:N m:E a:S w p ...
@@ -141,8 +142,10 @@ director
 **F10** is the tamper demo. It flips the first decision in a copy of the file, and the
 check rejects the copy at exactly that line.
 
-A run file replays only under the game rules it was recorded with. A file written by a
-different Godot version gets a warning, because the map comes from Godot's generator.
+A run file replays only under the game rules it was recorded with. The `rules` line
+holds the game-rules version, and a file saved under other rules is rejected before any
+replay with `run file was saved with rules version X, this build uses Y`. A file written
+by a different Godot version gets a warning, because the map comes from Godot's generator.
 
 **Debug overlays.** **F3** shows each enemy's intent, and hovering an enemy shows its
 exact distribution from `intent_distribution`. **F4** lists the floor's factors.

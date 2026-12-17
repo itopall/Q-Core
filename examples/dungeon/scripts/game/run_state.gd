@@ -19,6 +19,12 @@ const DungeonMap = preload("res://scripts/game/dungeon_map.gd")
 const Enemy = preload("res://scripts/game/enemy.gd")
 const SELF_PATH: String = "res://scripts/game/run_state.gd"
 
+# The game-rules version (docs/dungeon.md D6). A run file records it and replays only
+# under the same version. Bump it with every change that can make saved inputs replay
+# differently: tuning constants, the map or spawn generators, turn order, combat, the
+# director calls and their angles or strengths.
+const RULES_VERSION: int = 1
+
 const PLAYER_MAX_HP: int = 10
 const PLAYER_ATTACK: int = 1
 const MAX_FLOORS: int = 3
