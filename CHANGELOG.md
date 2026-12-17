@@ -7,6 +7,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-17
+
+Milestone M22 ships: Nelder–Mead, box bounds, a strong-Wolfe line search for L-BFGS,
+and SPSA gain calibration and resampling, in Rust and in Python. With default options
+every M14 optimizer gives the same result bit for bit, and counts per seed of existing
+circuits are unchanged. Like 0.15.0, it ships as prebuilt wheels and the sdist attached
+to the GitHub release; nothing is published to crates.io or PyPI. The Godot extension
+(`bindings/godot`) is not part of the wheels: build it from the tag (see
+[docs/guide/godot.md](docs/guide/godot.md)).
+
 Milestone M22, optimizers beyond M14, designed in
 [docs/optimizer-extensions.md](docs/optimizer-extensions.md)
 ([#317](https://github.com/itopall/Q-Core/issues/317),
@@ -1418,7 +1428,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/itopall/Q-Core/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/itopall/Q-Core/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/itopall/Q-Core/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/itopall/Q-Core/compare/v0.12.0...v0.13.0
