@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 # The PyPI name `qcore` belongs to an unrelated project; the import name stays `qcore`.
 name = "qcore-sim"
-version = "0.14.0"
+version = "0.15.0"
 description = "Python bindings for Q-Core, a quantum circuit simulator in Rust."
 readme = "README.md"
 requires-python = ">=3.9"
