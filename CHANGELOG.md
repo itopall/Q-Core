@@ -31,8 +31,6 @@ circuits are unchanged.
   recursion over the second-order step, rotation for rotation as Qiskit's
   `SuzukiTrotter`; `iterative_phase_estimation` and `iterative_phase_estimation_from`,
   one ancilla with single-clbit corrections and the count keys of `phase_estimation`.
-  **Breaking:** `TrotterOrder` gains a variant, so exhaustive `match`es on it need an
-  arm; an unsupported Suzuki order is the new `AlgoError::InvalidTrotterOrder`.
 - **Python API, guide section and natural-gradient example**
   ([#337](https://github.com/itopall/Q-Core/issues/337),
   [#338](https://github.com/itopall/Q-Core/pull/338)): `qcore.hessian`,
@@ -41,12 +39,27 @@ circuits are unchanged.
   guide pages, and `natural_gradient.py` / `natural_gradient.rs` comparing plain and
   natural-gradient descent on the VQE ansatz; `qcore.trotter(order=4..12)` (even
   orders) and `qcore.iterative_phase_estimation` / `iterative_phase_estimation_from`.
+- An Aer fixture for all of it
+  ([#324](https://github.com/itopall/Q-Core/issues/324),
+  [#329](https://github.com/itopall/Q-Core/pull/329)): Hessians, metric tensors,
+  Suzuki states and iterative phase estimation, in
+  `fixtures/aer/m23_variational_extensions.json`.
 
 ### Changed
 
+- **Breaking:** `TrotterOrder` gains `Suzuki(k)`, so an exhaustive `match` on it needs
+  an arm; an unsupported Suzuki order is the new `AlgoError::InvalidTrotterOrder`
+  ([#333](https://github.com/itopall/Q-Core/issues/333)).
 - `SimError` gains `NotPositiveDefinite { pivot }` and `InvalidRegularization`
   ([#331](https://github.com/itopall/Q-Core/issues/331)); an exhaustive `match` on
   `SimError` needs the two new arms.
+
+### Known limitations
+
+- The exact Hessian and the metric tensor run on the state vector only, and no Hessian
+  or metric differentiates through measurements or control flow; no optimizer consumes
+  them yet (see `docs/DESIGN.md`, known
+  follow-ups).
 
 Milestone M21, float variables, `Index` and loop-variable angles, designed in
 [docs/classical-extensions.md](docs/classical-extensions.md)

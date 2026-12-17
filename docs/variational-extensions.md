@@ -1,7 +1,8 @@
 # Second-order gradients and higher-accuracy time evolution (M23): design record
 
 **Status:** approved by the owner (#318, PR #321) with the proposed answer to each
-open point (recorded at the end), for the scope approved in #312. Not implemented yet.
+open point (recorded at the end), for the scope approved in #312. Delivered in #329, #335,
+#340 and #338 (see "Delivery record").
 
 **Goal.** Q-Core gains the Hessian of an expectation value (exact on the state
 vector, from shots on the estimator), the Fubini–Study metric tensor with a
@@ -270,6 +271,42 @@ PRs are ordered by what each one's tests read (`AGENTS.md`):
    is independent of PR 3 (different crates and files) and can run in parallel.
 5. Python, the guide section and the example.
 6. The close-out: the M23 row, `CHANGELOG.md`, then a release with the owner.
+
+### Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #318 / #321 | This record, with the owner's decisions. |
+| 2 | #324 / #329 | `write_m23` in `tools/gen_aer_fixtures.py` and `fixtures/aer/m23_variational_extensions.json`: 6 Hessian, 6 metric, 5 Suzuki and 5 IPE cases (D7). |
+| 3 | #331 / #335 | `StateVector::adjoint_hessian`, `StateVector::metric_tensor`, `qcore_rt::hessian`, `parameter_shift_hessian`, `metric_tensor` and `natural_gradient`, `SimError::NotPositiveDefinite` and `InvalidRegularization` (D1–D4). |
+| 4 | #333 / #340 | `TrotterOrder::Suzuki(k)`, `MAX_SUZUKI_ORDER`, `AlgoError::InvalidTrotterOrder`, `iterative_phase_estimation` and `iterative_phase_estimation_from` (D5–D6). |
+| 5 | #337 / #338 | The Python API of D8, `natural_gradient.py` with its Rust twin and a guide section. |
+| 6 | #347 | This close-out. |
+
+PRs 3 and 4 were cut from PR 2's branch and PR 5 from PR 3's; each was brought up to
+date by merging `main`, never by a rebase.
+
+Where the delivery departs from or adds to D1–D8:
+
+- **Cholesky pivot floor.** D3 leaves the failure test open. A pivot fails when it is
+  at or below `1e-12` times the largest diagonal entry of `g + εI` (or is NaN), so a
+  singular metric with `ε = 0` fails as `NotPositiveDefinite` instead of returning a
+  huge direction from a rounding-level pivot.
+- **`NaturalGradient` carries the metric.** The Rust result holds `value`, `gradient`,
+  `metric` and `direction`; Python returns `(value, gradient, direction)` as D8 says.
+- **The guide section.** It is on the expectation page (`docs/guide/expectation.md`,
+  where gradients live) and the Rust page, not on a page of its own. The guide has no
+  section on Trotter circuits or on `phase_estimation` itself, so Suzuki orders and
+  IPE are documented only in rustdoc and the Python stub.
+- **The example.** With step 0.1 and `ε = 1e-3`, natural-gradient descent reaches the
+  VQE ground energy within `1e-6` in 78 steps against 353 for plain descent;
+  `crates/qcore-rt/tests/examples.rs` checks that natural needs fewer.
+- **IPE counts against Aer.** The shot comparison allows 5σ plus one count per key, as
+  `aer_m13.rs` does for QPE; a key with probability below `1e-6` may hold at most three
+  counts.
+- **Mutation checks.** Each of D's five mutations failed at least one test and was
+  reverted (PR bodies list which), as did, in Python, mapping every Suzuki order to
+  `Second`.
 
 ## Owner decisions (2026-12-16)
 
