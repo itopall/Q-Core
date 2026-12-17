@@ -2020,6 +2020,119 @@ fn parameter_shift(
     Ok((g.gradient, g.std_errors))
 }
 
+/// Two real `(P, P)` arrays: a shot-based Hessian and its standard errors.
+type RealPair<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>);
+
+/// A row-major `n × n` real matrix as a 2-D NumPy array.
+fn real_square<'py>(py: Python<'py>, m: Vec<f64>, n: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    m.into_pyarray(py).reshape([n, n])
+}
+
+/// Exact `⟨O⟩`, its gradient and its Hessian with respect to the circuit's parameters,
+/// returning `(value, gradient, hessian)` with `hessian` a `(P, P)` `float64` array.
+///
+/// Per occurrence of a parameter, two adjoint passes with only that angle shifted by
+/// `±π/2` give one row of the Hessian exactly (the parameter-shift rule on the adjoint
+/// gradient); cost `1 + 2 × occurrences` adjoint passes. The result is symmetric and the
+/// same for every thread count. `value` and `gradient` equal `gradient(...)`'s. `terms`
+/// and `values` are as in `gradient`; the circuit must have no measurement, reset or
+/// control flow.
+#[pyfunction]
+fn hessian<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    values: Vec<f64>,
+) -> PyResult<(f64, Vec<f64>, Bound<'py, PyArray2<f64>>)> {
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
+    let h = qcore_rt::hessian(&circuit.inner, &obs, &values).map_err(value_error)?;
+    let n = h.gradient.len();
+    Ok((h.value, h.gradient, real_square(py, h.hessian, n)?))
+}
+
+/// Shot-based Hessian of `⟨O⟩` by the second-order parameter-shift rule, returning
+/// `(hessian, std_errors)`, both `(P, P)` `float64` arrays.
+///
+/// Per pair of occurrences `j < k` the circuit runs with both angles shifted by `±π/2`
+/// (`(E₊₊ − E₊₋ − E₋₊ + E₋₋)/4`), per occurrence with its angle shifted by `π` and
+/// unshifted (`(E(θ+π) − E(θ))/2`), each run an `estimate` with `shots` shots. The seeds
+/// come from one seeded stream (from `seed`), pairs in occurrence order, so the same seed
+/// and options give the same Hessian. Cost: `2 × occurrences²` estimates. The other
+/// arguments are as in `parameter_shift`.
+#[pyfunction]
+#[pyo3(signature = (circuit, terms, values, shots, seed = 0, noise = None, method = "statevector", max_bond = None, truncation_threshold = None, allocation = "equal", grouping = "term_order"))]
+// One argument per Python keyword argument; a struct would change the Python API.
+#[allow(clippy::too_many_arguments)]
+fn parameter_shift_hessian<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    values: Vec<f64>,
+    shots: usize,
+    seed: u64,
+    noise: Option<&PyNoiseModel>,
+    method: &str,
+    max_bond: Option<usize>,
+    truncation_threshold: Option<f64>,
+    allocation: &str,
+    grouping: &str,
+) -> PyResult<RealPair<'py>> {
+    let options = estimate_options(allocation, grouping)?;
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
+    let backend = backend_for(method, noise, max_bond, truncation_threshold)?;
+    let n = circuit.inner.num_params();
+    let h = qcore_rt::parameter_shift_hessian(
+        backend.as_ref(),
+        &circuit.inner,
+        &obs,
+        &values,
+        shots,
+        seed,
+        options,
+    )
+    .map_err(value_error)?;
+    Ok((
+        real_square(py, h.hessian, n)?,
+        real_square(py, h.std_errors, n)?,
+    ))
+}
+
+/// The Fubini–Study metric tensor `g` of the circuit's final state at `values`, a
+/// `(P, P)` `float64` array (the quantum Fisher information is `4 g`).
+///
+/// `g[a, b] = Re(⟨∂_a ψ|∂_b ψ⟩ − ⟨∂_a ψ|ψ⟩⟨ψ|∂_b ψ⟩)`, exact on the state vector, symmetric
+/// and positive semidefinite; cost about one forward pass per parameter occurrence. The
+/// circuit must have no measurement, reset or control flow.
+#[pyfunction]
+fn metric_tensor<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    values: Vec<f64>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let g = qcore_rt::metric_tensor(&circuit.inner, &values).map_err(value_error)?;
+    real_square(py, g, circuit.inner.num_params())
+}
+
+/// The natural-gradient direction of `⟨O⟩`, returning `(value, gradient, direction)`.
+///
+/// `direction` solves `(g + regularization · I) x = gradient`, where `g` is
+/// `metric_tensor(circuit, values)`, by a Cholesky factorisation. `regularization` must
+/// be finite and at least 0; a matrix that is not positive definite (for example
+/// `regularization = 0` with a redundant parameter) raises `ValueError`. It is a step
+/// direction, not an optimizer.
+#[pyfunction]
+fn natural_gradient(
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    values: Vec<f64>,
+    regularization: f64,
+) -> PyResult<(f64, Vec<f64>, Vec<f64>)> {
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
+    let r = qcore_rt::natural_gradient(&circuit.inner, &obs, &values, regularization)
+        .map_err(value_error)?;
+    Ok((r.value, r.gradient, r.direction))
+}
+
 /// The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
 /// `evaluations`, `converged`, `reason` and `history`.
 #[pyclass(name = "OptimizeResult", module = "qcore", frozen)]
@@ -2256,7 +2369,8 @@ fn minimize(
 }
 
 /// Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
-/// `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
+/// `order`: 1 for Lie–Trotter, 2 for second-order Suzuki, or an even order from 4 to 12
+/// for Suzuki's recursion (rotation for rotation as Qiskit's `SuzukiTrotter`).
 ///
 /// `terms` are dense `(label, coeff)` or sparse `(letters, qubits, coeff)`, as in
 /// `expectation`, taken in order; `time` is a float or a `Param`. Identity terms are
@@ -2281,11 +2395,7 @@ fn trotter(
     let order = match order {
         1 => qcore_algo::TrotterOrder::First,
         2 => qcore_algo::TrotterOrder::Second,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown Trotter order {other}; expected 1 or 2"
-            )))
-        }
+        k => qcore_algo::TrotterOrder::Suzuki(k),
     };
     qcore_algo::trotter(&obs, time, steps, order)
         .map(|inner| PyCircuit { inner })
@@ -2332,6 +2442,40 @@ fn phase_estimation_powers(
 ) -> PyResult<PyCircuit> {
     let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
     qcore_algo::phase_estimation_powers(num_evaluation, &powers)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// Iterative phase-estimation circuit: the `num_bits` bits of the phase read one at a
+/// time through a single ancilla, with `powers[j] = U^{2^j}` as in
+/// `phase_estimation_powers`.
+///
+/// Qubit 0 is the ancilla and the target register follows, starting in `|0…0⟩`; the
+/// circuit has `num_bits` classical bits and measures and resets the ancilla itself, with
+/// classically conditioned phase corrections. Clbit `j` holds the same bit as in
+/// `phase_estimation`, so count keys and their probabilities match it key for key; decode
+/// an outcome with `phase_from_bits`.
+#[pyfunction]
+fn iterative_phase_estimation(
+    num_bits: usize,
+    powers: Vec<PyRef<'_, PyCircuit>>,
+) -> PyResult<PyCircuit> {
+    let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
+    qcore_algo::iterative_phase_estimation(num_bits, &powers)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
+/// As `iterative_phase_estimation`, with `prep` (a circuit on the target register)
+/// applied to the target register first.
+#[pyfunction]
+fn iterative_phase_estimation_from(
+    num_bits: usize,
+    prep: &PyCircuit,
+    powers: Vec<PyRef<'_, PyCircuit>>,
+) -> PyResult<PyCircuit> {
+    let powers: Vec<Circuit> = powers.iter().map(|c| c.inner.clone()).collect();
+    qcore_algo::iterative_phase_estimation_from(num_bits, &prep.inner, &powers)
         .map(|inner| PyCircuit { inner })
         .map_err(value_error)
 }
@@ -2856,11 +3000,17 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate, m)?)?;
     m.add_function(wrap_pyfunction!(gradient, m)?)?;
     m.add_function(wrap_pyfunction!(parameter_shift, m)?)?;
+    m.add_function(wrap_pyfunction!(hessian, m)?)?;
+    m.add_function(wrap_pyfunction!(parameter_shift_hessian, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_tensor, m)?)?;
+    m.add_function(wrap_pyfunction!(natural_gradient, m)?)?;
     m.add_function(wrap_pyfunction!(minimize, m)?)?;
     m.add_function(wrap_pyfunction!(trotter, m)?)?;
     m.add_function(wrap_pyfunction!(controlled, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation_powers, m)?)?;
+    m.add_function(wrap_pyfunction!(iterative_phase_estimation, m)?)?;
+    m.add_function(wrap_pyfunction!(iterative_phase_estimation_from, m)?)?;
     m.add_function(wrap_pyfunction!(phase_from_bits, m)?)?;
     m.add_function(wrap_pyfunction!(simon, m)?)?;
     m.add_function(wrap_pyfunction!(simon_recover, m)?)?;

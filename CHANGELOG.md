@@ -33,6 +33,14 @@ circuits are unchanged.
   one ancilla with single-clbit corrections and the count keys of `phase_estimation`.
   **Breaking:** `TrotterOrder` gains a variant, so exhaustive `match`es on it need an
   arm; an unsupported Suzuki order is the new `AlgoError::InvalidTrotterOrder`.
+- **Python API, guide section and natural-gradient example**
+  ([#337](https://github.com/itopall/Q-Core/issues/337),
+  [#338](https://github.com/itopall/Q-Core/pull/338)): `qcore.hessian`,
+  `qcore.parameter_shift_hessian`, `qcore.metric_tensor` and `qcore.natural_gradient`
+  (Hessians and metrics as `(P, P)` NumPy arrays), a section in the expectation and Rust
+  guide pages, and `natural_gradient.py` / `natural_gradient.rs` comparing plain and
+  natural-gradient descent on the VQE ansatz; `qcore.trotter(order=4..12)` (even
+  orders) and `qcore.iterative_phase_estimation` / `iterative_phase_estimation_from`.
 
 ### Changed
 

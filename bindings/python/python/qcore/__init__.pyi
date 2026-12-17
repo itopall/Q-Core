@@ -845,6 +845,66 @@ def parameter_shift(
     `truncation_threshold`, `allocation` and `grouping` are as in `estimate`; the circuit
     must have no measurement, reset or control flow."""
 
+def hessian(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    values: list[float],
+) -> tuple[float, list[float], NDArray[np.float64]]:
+    """Exact `⟨O⟩`, its gradient and its Hessian with respect to the circuit's parameters,
+    returning `(value, gradient, hessian)` with `hessian` a `(P, P)` `float64` array.
+
+    Per occurrence of a parameter, two adjoint passes with only that angle shifted by
+    `±π/2` give one row of the Hessian exactly (the parameter-shift rule on the adjoint
+    gradient); cost `1 + 2 × occurrences` adjoint passes. The result is symmetric and the
+    same for every thread count. `value` and `gradient` equal `gradient(...)`'s. `terms`
+    and `values` are as in `gradient`; the circuit must have no measurement, reset or
+    control flow."""
+
+def parameter_shift_hessian(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    values: list[float],
+    shots: int,
+    seed: int = 0,
+    noise: Optional[NoiseModel] = None,
+    method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
+    max_bond: Optional[int] = None,
+    truncation_threshold: Optional[float] = None,
+    allocation: Literal["equal", "weighted", "variance"] = "equal",
+    grouping: Literal["term_order", "largest_first"] = "term_order",
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Shot-based Hessian of `⟨O⟩` by the second-order parameter-shift rule, returning
+    `(hessian, std_errors)`, both `(P, P)` `float64` arrays.
+
+    Per pair of occurrences `j < k` the circuit runs with both angles shifted by `±π/2`
+    (`(E₊₊ − E₊₋ − E₋₊ + E₋₋)/4`), per occurrence with its angle shifted by `π` and
+    unshifted (`(E(θ+π) − E(θ))/2`), each run an `estimate` with `shots` shots. The seeds
+    come from one seeded stream (from `seed`), pairs in occurrence order, so the same seed
+    and options give the same Hessian. Cost: `2 × occurrences²` estimates. The other
+    arguments are as in `parameter_shift`."""
+
+def metric_tensor(circuit: Circuit, values: list[float]) -> NDArray[np.float64]:
+    """The Fubini–Study metric tensor `g` of the circuit's final state at `values`, a
+    `(P, P)` `float64` array (the quantum Fisher information is `4 g`).
+
+    `g[a, b] = Re(⟨∂_a ψ|∂_b ψ⟩ − ⟨∂_a ψ|ψ⟩⟨ψ|∂_b ψ⟩)`, exact on the state vector, symmetric
+    and positive semidefinite; cost about one forward pass per parameter occurrence. The
+    circuit must have no measurement, reset or control flow."""
+
+def natural_gradient(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    values: list[float],
+    regularization: float,
+) -> tuple[float, list[float], list[float]]:
+    """The natural-gradient direction of `⟨O⟩`, returning `(value, gradient, direction)`.
+
+    `direction` solves `(g + regularization · I) x = gradient`, where `g` is
+    `metric_tensor(circuit, values)`, by a Cholesky factorisation. `regularization` must
+    be finite and at least 0; a matrix that is not positive definite (for example
+    `regularization = 0` with a redundant parameter) raises `ValueError`. It is a step
+    direction, not an optimizer."""
+
 def minimize(
     fun: Callable[[list[float]], Union[float, tuple[float, Sequence[float]]]],
     x0: Sequence[float],
@@ -870,10 +930,11 @@ def trotter(
     num_qubits: int,
     time: _Angle,
     steps: int = 1,
-    order: Literal[1, 2] = 1,
+    order: Literal[1, 2, 4, 6, 8, 10, 12] = 1,
 ) -> Circuit:
     """Trotter circuit for `e^{-i H time}` on `num_qubits` qubits with `steps` steps of
-    `order` (1 for Lie–Trotter, 2 for second-order Suzuki).
+    `order`: 1 for Lie–Trotter, 2 for second-order Suzuki, or an even order from 4 to 12
+    for Suzuki's recursion (rotation for rotation as Qiskit's `SuzukiTrotter`).
 
     `terms` are dense `(label, coeff)` or sparse `(letters, qubits, coeff)`, as in
     `expectation`, taken in order; `time` is a float or a `Param`. Identity terms are
@@ -903,6 +964,23 @@ def phase_estimation_powers(num_evaluation: int, powers: list[Circuit]) -> Circu
     with `num_evaluation` classical bits (clbit `j` for evaluation qubit `j`) and no
     measurement included. Uses Qiskit's bit order (count keys equal Qiskit's); decode an
     outcome with `phase_from_bits`."""
+
+def iterative_phase_estimation(num_bits: int, powers: list[Circuit]) -> Circuit:
+    """Iterative phase-estimation circuit: the `num_bits` bits of the phase read one at a
+    time through a single ancilla, with `powers[j] = U^{2^j}` as in
+    `phase_estimation_powers`.
+
+    Qubit 0 is the ancilla and the target register follows, starting in `|0…0⟩`; the
+    circuit has `num_bits` classical bits and measures and resets the ancilla itself, with
+    classically conditioned phase corrections. Clbit `j` holds the same bit as in
+    `phase_estimation`, so count keys and their probabilities match it key for key; decode
+    an outcome with `phase_from_bits`."""
+
+def iterative_phase_estimation_from(
+    num_bits: int, prep: Circuit, powers: list[Circuit]
+) -> Circuit:
+    """As `iterative_phase_estimation`, with `prep` (a circuit on the target register)
+    applied to the target register first."""
 
 def phase_from_bits(bits: int, num_evaluation: int) -> float:
     """Decodes an evaluation register value `bits` into the phase `k / 2**num_evaluation`.
