@@ -328,6 +328,7 @@ dependencies = [
  "qcore-algo",
  "qcore-ir",
  "qcore-sim",
+ "serde_json",
 ]
 
 [[package]]
