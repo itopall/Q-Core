@@ -9,8 +9,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 Milestone M22, optimizers beyond M14, designed in
 [docs/optimizer-extensions.md](docs/optimizer-extensions.md)
-([#349](https://github.com/itopall/Q-Core/issues/349)). Every addition is off by
-default: with default options each M14 optimizer gives the same result bit for bit.
+([#317](https://github.com/itopall/Q-Core/issues/317),
+[#320](https://github.com/itopall/Q-Core/pull/320)). Every addition is off by
+default: with default options each M14 optimizer gives the same result bit for bit, and
+counts per seed of existing circuits are unchanged.
 
 **Breaking changes** (allowed before 1.0): `StopReason` gains `SimplexTolerance` and
 `MaxEvaluations`, so an exhaustive `match` on it needs new arms; `GradientDescent`,
@@ -36,7 +38,8 @@ default: with default options each M14 optimizer gives the same result bit for b
   ([#354](https://github.com/itopall/Q-Core/issues/354),
   [#355](https://github.com/itopall/Q-Core/pull/355)): `LineSearch::StrongWolfe`
   beside the Armijo default, SciPy's `scalar_search_wolfe2` with its zoom, checked
-  against `fixtures/scipy/wolfe.json`; `strong_wolfe_search` is public.
+  against `fixtures/scipy/wolfe.json` (`strong_wolfe_search` is a `#[doc(hidden)]`
+  hook for those tests, not stable API).
 - **SPSA gain calibration and resampling**
   ([#352](https://github.com/itopall/Q-Core/issues/352),
   [#356](https://github.com/itopall/Q-Core/pull/356)): `Spsa::resamplings` averages
@@ -44,13 +47,24 @@ default: with default options each M14 optimizer gives the same result bit for b
   the cost at the start so that the first step moves each parameter by about
   `target_magnitude`, from its own seeded stream so the iteration draws are unchanged.
 - **Python API, VQE example and guide**
-  ([#358](https://github.com/itopall/Q-Core/issues/358)):
+  ([#358](https://github.com/itopall/Q-Core/issues/358),
+  [#359](https://github.com/itopall/Q-Core/pull/359)):
   `qcore.minimize(method="nelder_mead")`, `bounds=[(lower, upper), ...]` (`None` for an
   open side; a `ValueError` with `"lbfgs"`), `line_search="strong_wolfe"`, and SPSA's
   `resamplings`, `calibration_steps`, `target_magnitude` and `calibration_seed`;
   `reason` gains `"simplex_tolerance"` and `"max_evaluations"`. `vqe.py` and `vqe.rs`
   add a calibrated SPSA run with two resamplings, and the expectation and Rust guide
   pages describe the new options.
+- SciPy reference fixtures ([#323](https://github.com/itopall/Q-Core/issues/323),
+  [#325](https://github.com/itopall/Q-Core/pull/325)): `tools/gen_scipy_fixtures.py`
+  writes `fixtures/scipy/nelder_mead.json` and `fixtures/scipy/wolfe.json` from the
+  pinned `scipy==1.15.3` and `numpy==2.2.6`.
+
+### Known limitations
+
+- No COBYLA or general constraints, no CMA-ES or population optimizer, no L-BFGS-B,
+  and L-BFGS takes no bounds; no adaptive shot schedule, and no optimizer consumes the
+  metric tensor or the Hessian (see `docs/DESIGN.md`, known follow-ups).
 
 ## [0.15.0] — 2026-12-17
 
