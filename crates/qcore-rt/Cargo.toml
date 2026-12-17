@@ -14,3 +14,4 @@ qcore-sim = { path = "../qcore-sim" }
 
 [dev-dependencies]
 qcore-algo = { path = "../qcore-algo" }
+serde_json = "1.0.154"

@@ -557,7 +557,21 @@ impl Optimizer for Adam {
     }
 }
 
-/// Limited-memory BFGS with a backtracking line search on the Armijo condition.
+/// The line search [`Lbfgs`] runs along each direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineSearch {
+    /// Backtracking on the Armijo condition, halving the step up to
+    /// [`Lbfgs::max_line_search_steps`] times (the M14 search).
+    #[default]
+    Armijo,
+    /// A step meeting both strong-Wolfe conditions (`c₁ = 10⁻⁴`, `c₂ = 0.9`): SciPy's
+    /// `scalar_search_wolfe2` with its bracketing and zoom, starting at `α = 1` on the
+    /// direction scaled by the first step length (`docs/optimizer-extensions.md` D4).
+    StrongWolfe,
+}
+
+/// Limited-memory BFGS with a backtracking line search on the Armijo condition, or a
+/// strong-Wolfe line search ([`LineSearch`]).
 #[derive(Clone, Debug)]
 pub struct Lbfgs {
     /// Number of `(s, y)` pairs kept.
@@ -565,8 +579,10 @@ pub struct Lbfgs {
     pub max_iterations: usize,
     pub gradient_tolerance: f64,
     pub value_tolerance: f64,
-    /// Step halvings tried per iteration before the run gives up.
+    /// Step halvings tried per iteration before the run gives up ([`LineSearch::Armijo`]
+    /// only).
     pub max_line_search_steps: usize,
+    pub line_search: LineSearch,
 }
 
 impl Default for Lbfgs {
@@ -577,6 +593,7 @@ impl Default for Lbfgs {
             gradient_tolerance: 1e-8,
             value_tolerance: 0.0,
             max_line_search_steps: 30,
+            line_search: LineSearch::Armijo,
         }
     }
 }
@@ -644,18 +661,42 @@ impl Optimizer for Lbfgs {
             };
 
             let mut accepted = None;
-            for _ in 0..=self.max_line_search_steps {
-                let candidate: Vec<f64> = x
-                    .iter()
-                    .zip(&direction)
-                    .map(|(xi, di)| xi + alpha * di)
-                    .collect();
-                let (v, g) = ev.call(&candidate, true)?;
-                if v <= value + ARMIJO * alpha * slope {
-                    accepted = Some((candidate, v, g));
-                    break;
+            match self.line_search {
+                LineSearch::Armijo => {
+                    for _ in 0..=self.max_line_search_steps {
+                        let candidate: Vec<f64> = x
+                            .iter()
+                            .zip(&direction)
+                            .map(|(xi, di)| xi + alpha * di)
+                            .collect();
+                        let (v, g) = ev.call(&candidate, true)?;
+                        if v <= value + ARMIJO * alpha * slope {
+                            accepted = Some((candidate, v, g));
+                            break;
+                        }
+                        alpha *= 0.5;
+                    }
                 }
-                alpha *= 0.5;
+                LineSearch::StrongWolfe => {
+                    // SciPy's `line_search_wolfe2` with `pk = t·d`: the first length
+                    // scales the direction and the search starts at `α = 1` (D4).
+                    let scaled: Vec<f64> = direction.iter().map(|di| alpha * di).collect();
+                    let slope0 = dot(&gradient, &scaled);
+                    // Every trial is one evaluation; the accepted step is always the
+                    // last one evaluated, so keep it with its gradient.
+                    let mut last = None;
+                    let mut phi = |a: f64| -> Result<(f64, f64), Failure<E>> {
+                        let candidate: Vec<f64> =
+                            x.iter().zip(&scaled).map(|(xi, di)| xi + a * di).collect();
+                        let (v, g) = ev.call(&candidate, true)?;
+                        let s = dot(&g, &scaled);
+                        last = Some((candidate, v, g));
+                        Ok((v, s))
+                    };
+                    if strong_wolfe_search(&mut phi, value, slope0)?.is_some() {
+                        accepted = last;
+                    }
+                }
             }
             let Some((next_x, next_value, next_gradient)) = accepted else {
                 return Ok(finish(
@@ -688,6 +729,178 @@ impl Optimizer for Lbfgs {
             k += 1;
         }
     }
+}
+
+const WOLFE_C1: f64 = 1e-4;
+const WOLFE_C2: f64 = 0.9;
+/// Bracketing steps of the search, and zoom steps after the first trial of the zoom.
+const WOLFE_MAX_STEPS: usize = 10;
+
+/// A step length meeting both strong-Wolfe conditions on `φ(α) = f(x + α·d)`, by
+/// SciPy 1.15.3's `scalar_search_wolfe2` with `old_phi0 = None`, `c1 = 1e-4`,
+/// `c2 = 0.9`, `amax = None` and `maxiter = 10`, in its order of operations
+/// (`docs/optimizer-extensions.md` D4).
+///
+/// `phi(α)` returns `(φ(α), φ'(α))` from one evaluation of the cost; SciPy calls
+/// `φ'` only at the step it has just passed to `φ`, so the trial steps and the number
+/// of `phi` calls equal SciPy's `φ` calls. `phi0` and `derphi0` are `φ(0)` and `φ'(0)`.
+///
+/// Returns `(α, φ(α), φ'(α))` of the accepted step, which is always the last step
+/// passed to `phi`, or `None` when the search ends without one: an exhausted zoom, or
+/// ten bracketing steps without a conclusion (where SciPy returns a step but no
+/// derivative). Public for the SciPy fixture tests; not part of the stable API.
+#[doc(hidden)]
+pub fn strong_wolfe_search<F>(
+    phi: &mut dyn FnMut(f64) -> Result<(f64, f64), F>,
+    phi0: f64,
+    derphi0: f64,
+) -> Result<Option<(f64, f64, f64)>, F> {
+    let mut alpha0 = 0.0;
+    let mut alpha1 = 1.0;
+    let (mut phi_a1, mut derphi_a1) = phi(alpha1)?;
+    let mut phi_a0 = phi0;
+    let mut derphi_a0 = derphi0;
+    for i in 0..WOLFE_MAX_STEPS {
+        if alpha1 == 0.0 {
+            // SciPy: "Rounding errors prevent the line search from converging".
+            return Ok(None);
+        }
+        if (phi_a1 > phi0 + WOLFE_C1 * alpha1 * derphi0) || ((phi_a1 >= phi_a0) && i > 0) {
+            return wolfe_zoom(
+                alpha0, alpha1, phi_a0, phi_a1, derphi_a0, phi, phi0, derphi0,
+            );
+        }
+        if derphi_a1.abs() <= -WOLFE_C2 * derphi0 {
+            return Ok(Some((alpha1, phi_a1, derphi_a1)));
+        }
+        if derphi_a1 >= 0.0 {
+            return wolfe_zoom(
+                alpha1, alpha0, phi_a1, phi_a0, derphi_a1, phi, phi0, derphi0,
+            );
+        }
+        let alpha2 = 2.0 * alpha1;
+        alpha0 = alpha1;
+        alpha1 = alpha2;
+        phi_a0 = phi_a1;
+        derphi_a0 = derphi_a1;
+        (phi_a1, derphi_a1) = phi(alpha1)?;
+    }
+    // SciPy: "The line search algorithm did not converge" (a step, no derivative).
+    Ok(None)
+}
+
+/// SciPy's `_zoom` (Nocedal and Wright, Algorithm 3.6): cubic interpolation through
+/// `(a_lo, a_hi, a_rec)`, else quadratic, else bisection.
+#[allow(clippy::too_many_arguments)]
+fn wolfe_zoom<F>(
+    mut a_lo: f64,
+    mut a_hi: f64,
+    mut phi_lo: f64,
+    mut phi_hi: f64,
+    mut derphi_lo: f64,
+    phi: &mut dyn FnMut(f64) -> Result<(f64, f64), F>,
+    phi0: f64,
+    derphi0: f64,
+) -> Result<Option<(f64, f64, f64)>, F> {
+    const DELTA1: f64 = 0.2; // cubic interpolant check
+    const DELTA2: f64 = 0.1; // quadratic interpolant check
+    let mut phi_rec = phi0;
+    let mut a_rec = 0.0;
+    let mut i = 0;
+    loop {
+        let dalpha = a_hi - a_lo;
+        let (a, b) = if dalpha < 0.0 {
+            (a_hi, a_lo)
+        } else {
+            (a_lo, a_hi)
+        };
+        // `cchk` and `qchk` keep the sign of `dalpha`, as in SciPy.
+        let cubic = if i > 0 {
+            let cchk = DELTA1 * dalpha;
+            cubicmin(a_lo, phi_lo, derphi_lo, a_hi, phi_hi, a_rec, phi_rec)
+                .filter(|&a_j| !((a_j > b - cchk) || (a_j < a + cchk)))
+        } else {
+            None
+        };
+        let a_j = match cubic {
+            Some(a_j) => a_j,
+            None => {
+                let qchk = DELTA2 * dalpha;
+                match quadmin(a_lo, phi_lo, derphi_lo, a_hi, phi_hi) {
+                    Some(a_j) if !((a_j > b - qchk) || (a_j < a + qchk)) => a_j,
+                    _ => a_lo + 0.5 * dalpha,
+                }
+            }
+        };
+        let (phi_aj, derphi_aj) = phi(a_j)?;
+        if (phi_aj > phi0 + WOLFE_C1 * a_j * derphi0) || (phi_aj >= phi_lo) {
+            phi_rec = phi_hi;
+            a_rec = a_hi;
+            a_hi = a_j;
+            phi_hi = phi_aj;
+        } else {
+            if derphi_aj.abs() <= -WOLFE_C2 * derphi0 {
+                return Ok(Some((a_j, phi_aj, derphi_aj)));
+            }
+            if derphi_aj * (a_hi - a_lo) >= 0.0 {
+                phi_rec = phi_hi;
+                a_rec = a_hi;
+                a_hi = a_lo;
+                phi_hi = phi_lo;
+            } else {
+                phi_rec = phi_lo;
+                a_rec = a_lo;
+            }
+            a_lo = a_j;
+            phi_lo = phi_aj;
+            derphi_lo = derphi_aj;
+        }
+        i += 1;
+        if i > WOLFE_MAX_STEPS {
+            return Ok(None);
+        }
+    }
+}
+
+/// `Some(v)` for a finite `v`. SciPy's interpolants run under
+/// `np.errstate(divide, over, invalid = 'raise')` and give up on the first raise; with
+/// finite inputs an operation raises exactly when its result is not finite, so each
+/// intermediate goes through this check.
+fn finite(v: f64) -> Option<f64> {
+    v.is_finite().then_some(v)
+}
+
+/// SciPy's `_cubicmin`: the minimizer of the cubic through `(a, fa)`, `(b, fb)`,
+/// `(c, fc)` with slope `fpa` at `a`, or `None`.
+fn cubicmin(a: f64, fa: f64, fpa: f64, b: f64, fb: f64, c: f64, fc: f64) -> Option<f64> {
+    // `x ** 2` and `x ** 3` are C `pow` in CPython and NumPy, so `powf`, not `powi`.
+    let cc = fpa;
+    let db = finite(b - a)?;
+    let dc = finite(c - a)?;
+    let denom = finite(finite(finite(db * dc)?.powf(2.0))? * finite(db - dc)?)?;
+    let d00 = finite(dc.powf(2.0))?;
+    let d01 = -finite(db.powf(2.0))?;
+    let d10 = -finite(dc.powf(3.0))?;
+    let d11 = finite(db.powf(3.0))?;
+    let v0 = finite(finite(fb - fa)? - finite(cc * db)?)?;
+    let v1 = finite(finite(fc - fa)? - finite(cc * dc)?)?;
+    // `np.dot(d1, v)`, row by row.
+    let big_a = finite(finite(d00 * v0)? + finite(d01 * v1)?)?;
+    let big_b = finite(finite(d10 * v0)? + finite(d11 * v1)?)?;
+    let big_a = finite(big_a / denom)?;
+    let big_b = finite(big_b / denom)?;
+    let radical = finite(finite(big_b * big_b)? - finite(finite(3.0 * big_a)? * cc)?)?;
+    let root = finite(radical.sqrt())?;
+    finite(a + finite(finite(-big_b + root)? / finite(3.0 * big_a)?)?)
+}
+
+/// SciPy's `_quadmin`: the minimizer of the quadratic through `(a, fa)`, `(b, fb)` with
+/// slope `fpa` at `a`, or `None`.
+fn quadmin(a: f64, fa: f64, fpa: f64, b: f64, fb: f64) -> Option<f64> {
+    let db = finite(b - a * 1.0)?;
+    let num = finite(finite(fb - fa)? - finite(fpa * db)?)?;
+    let big_b = finite(num / finite(db * db)?)?;
+    finite(a - finite(fpa / finite(2.0 * big_b)?)?)
 }
 
 /// The L-BFGS direction `−H·g` from the stored pairs (steepest descent when empty).
