@@ -1,11 +1,13 @@
 //! Optimizers for variational algorithms (`docs/optimizers.md`,
-//! `docs/optimizer-extensions.md`): gradient descent with momentum, Adam, L-BFGS, SPSA
-//! and Nelder–Mead behind one [`Optimizer`] interface over a cost function.
+//! `docs/optimizer-extensions.md`, `docs/natural-gradient-newton.md`): gradient descent
+//! with momentum, Adam, L-BFGS, SPSA, Nelder–Mead and quantum natural gradient behind one
+//! [`Optimizer`] interface over a cost function.
 //!
 //! Every optimizer is single-threaded sequential `f64` arithmetic in a fixed order, so
 //! the same cost function, start and options give the same result bit for bit. SPSA's
 //! only randomness is its own [`SeededRng`].
 
+use crate::linalg;
 use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
@@ -333,7 +335,7 @@ struct Evaluator<'a, E> {
 }
 
 /// The second-order part an optimizer reads from an [`Evaluation`].
-// Used by the natural-gradient and Newton optimizers (M24 delivery steps 3 and 4).
+// `Hessian` is read by the Newton optimizer (M24 delivery step 4).
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SecondOrder {
@@ -354,14 +356,23 @@ impl<E> Evaluator<'_, E> {
 
     /// The value, the gradient and the metric or Hessian (`P²` entries, row-major),
     /// each checked for presence, length and finite entries, in that order.
-    // Used by the natural-gradient and Newton optimizers (M24 delivery steps 3 and 4).
-    #[allow(dead_code)]
     fn call_second_order(
         &mut self,
         x: &[f64],
         need: SecondOrder,
     ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
         let evaluation = self.evaluate(x)?;
+        self.second_order_parts(evaluation, need)
+    }
+
+    /// The checked value, gradient and metric or Hessian of an evaluation already made:
+    /// a line-search trial is evaluated first and checked only once it is accepted
+    /// (`docs/natural-gradient-newton.md` D2).
+    fn second_order_parts(
+        &self,
+        evaluation: Evaluation,
+        need: SecondOrder,
+    ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
         let gradient = self.checked_gradient(evaluation.gradient)?;
         let matrix = match need {
             SecondOrder::Metric => evaluation.metric.ok_or(OptimizeError::MetricRequired)?,
@@ -1658,6 +1669,138 @@ impl NelderMead {
                     gradient_norm: None,
                 });
             }
+        }
+    }
+}
+
+/// Quantum natural gradient (`docs/natural-gradient-newton.md` D3): each step solves
+/// `(g + εI) d = ∇f` by a Cholesky factorisation, with the metric tensor `g` from the
+/// cost's [`Evaluation::metric`] (for example [`crate::metric_evaluation`]), and moves to
+/// `x − η·d`, or with [`backtracking`](Qng::backtracking) to `x − α·d` for the first
+/// `α = η, η/2, …` that satisfies the Armijo condition.
+///
+/// The cost must return a gradient and a metric at every point that becomes an iterate
+/// ([`OptimizeError::MetricRequired`] otherwise); a rejected line-search trial is
+/// evaluated but its metric is not read. `g + εI` that is not positive definite is
+/// [`OptimizeError::NotPositiveDefinite`]. QNG takes no bounds: a projected
+/// preconditioned step need not descend.
+#[derive(Clone, Debug)]
+pub struct Qng {
+    /// The step `η` (the first trial with backtracking).
+    pub learning_rate: f64,
+    /// `ε`, added to the diagonal of the metric before the solve.
+    pub regularization: f64,
+    /// Armijo backtracking on the step, halving from `η` each iteration.
+    pub backtracking: bool,
+    /// Step halvings tried per iteration before the run gives up (backtracking only).
+    pub max_line_search_steps: usize,
+    pub max_iterations: usize,
+    pub gradient_tolerance: f64,
+    pub value_tolerance: f64,
+}
+
+impl Default for Qng {
+    fn default() -> Self {
+        Self {
+            learning_rate: 0.1,
+            regularization: 1e-3,
+            backtracking: false,
+            max_line_search_steps: 30,
+            max_iterations: 1000,
+            gradient_tolerance: 1e-8,
+            value_tolerance: 0.0,
+        }
+    }
+}
+
+impl Optimizer for Qng {
+    fn minimize<E>(
+        &self,
+        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        start: &[f64],
+    ) -> Result<OptimizeResult, OptimizeError<E>> {
+        positive("learning_rate", self.learning_rate)?;
+        non_negative("regularization", self.regularization)?;
+        non_negative("gradient_tolerance", self.gradient_tolerance)?;
+        non_negative("value_tolerance", self.value_tolerance)?;
+        check_start(start)?;
+
+        let n = start.len();
+        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut x = start.to_vec();
+        let (mut value, mut gradient, mut metric) =
+            ev.call_second_order(&x, SecondOrder::Metric)?;
+        let mut history = Vec::new();
+        let mut previous = f64::NAN;
+        let mut k = 0;
+        loop {
+            let grad_norm = max_norm(&gradient);
+            history.push(Step {
+                iteration: k,
+                value,
+                gradient_norm: Some(grad_norm),
+            });
+            let stop = tolerance_stop(
+                k,
+                grad_norm,
+                self.gradient_tolerance,
+                self.value_tolerance,
+                value,
+                previous,
+            )
+            .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
+            if let Some(reason) = stop {
+                return Ok(finish(x, value, k, ev.count, reason, history));
+            }
+
+            // `(g + εI) d = ∇f`, in the order of `natural_gradient` (D3).
+            for i in 0..n {
+                metric[i * n + i] += self.regularization;
+            }
+            let l = linalg::cholesky(&metric, n)
+                .map_err(|pivot| OptimizeError::NotPositiveDefinite { pivot })?;
+            let direction = linalg::cholesky_solve(&l, &gradient, n);
+
+            let (next_x, next) = if self.backtracking {
+                let slope = dot(&gradient, &direction);
+                let mut alpha = self.learning_rate;
+                let mut accepted = None;
+                for _ in 0..=self.max_line_search_steps {
+                    let candidate: Vec<f64> = x
+                        .iter()
+                        .zip(&direction)
+                        .map(|(xi, di)| xi - alpha * di)
+                        .collect();
+                    let evaluation = ev.evaluate(&candidate)?;
+                    if evaluation.value <= value - ARMIJO * alpha * slope {
+                        let parts = ev.second_order_parts(evaluation, SecondOrder::Metric)?;
+                        accepted = Some((candidate, parts));
+                        break;
+                    }
+                    alpha *= 0.5;
+                }
+                let Some(step) = accepted else {
+                    return Ok(finish(
+                        x,
+                        value,
+                        k,
+                        ev.count,
+                        StopReason::MaxIterations,
+                        history,
+                    ));
+                };
+                step
+            } else {
+                for (xi, di) in x.iter_mut().zip(&direction) {
+                    *xi -= self.learning_rate * di;
+                }
+                let parts = ev.call_second_order(&x, SecondOrder::Metric)?;
+                (x, parts)
+            };
+            previous = value;
+            x = next_x;
+            (value, gradient, metric) = next;
+            k += 1;
         }
     }
 }
