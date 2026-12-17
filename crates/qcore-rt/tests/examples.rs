@@ -36,6 +36,9 @@ fn vqe_example_reaches_the_ground_energy() {
     let run = vqe::minimize_shots(4000).unwrap();
     assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
     assert!(run.exact < -1.3, "{}", run.exact);
+    let run = vqe::minimize_shots_calibrated(4000).unwrap();
+    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
+    assert!(run.exact < -1.3, "{}", run.exact);
 }
 
 #[test]

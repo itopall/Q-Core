@@ -159,19 +159,26 @@ differentiation; `qcore_rt::parameter_shift` estimates the gradient from shots.
 `qcore_rt::optimize` minimizes a cost function: `GradientDescent` (with momentum),
 `Adam`, `Lbfgs` and `Spsa` all implement `Optimizer`, whose `minimize` takes a closure
 returning an `Evaluation` (a value and, when the optimizer needs it, a gradient) and
-returns an `OptimizeResult` with the history. The example runs L-BFGS on exact
-gradients and SPSA on shot-based estimates.
+returns an `OptimizeResult` with the history; `NelderMead` (SciPy's downhill simplex)
+needs only values. Every extension is an optional field, off by default: `bounds:
+Some(Bounds::new(&[(Some(-1.0), Some(1.0)), (None, Some(2.0))])?)` keeps gradient
+descent, Adam, SPSA and Nelder–Mead in a box, `line_search: LineSearch::StrongWolfe`
+gives L-BFGS a strong-Wolfe search, and `Spsa`'s `resamplings` and
+`calibration: Some(SpsaCalibration { .. })` average perturbations and set the gain
+from the cost at the start; the rules are those of
+[the Python API](expectation.md#optimizers). The example runs L-BFGS on exact
+gradients and SPSA on shot-based estimates, plain and calibrated.
 
 <!-- example: crates/qcore-rt/examples/vqe.rs -->
 ```rust
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
 //! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
-//! SPSA on shot-based energy estimates.
+//! SPSA on shot-based energy estimates, plain and with gain calibration and resampling.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
-use qcore_rt::optimize::{Evaluation, Lbfgs, Optimizer, Spsa};
+use qcore_rt::optimize::{Evaluation, Lbfgs, Optimizer, Spsa, SpsaCalibration};
 
 type Problem = (Circuit, Observable);
 
@@ -215,6 +222,34 @@ pub struct ShotRun {
 
 /// SPSA on estimates of `shots` shots per energy; evaluation `i` uses seed `1000 + i`.
 pub fn minimize_shots(shots: usize) -> Result<ShotRun, Box<dyn std::error::Error>> {
+    let spsa = Spsa {
+        a: 0.6,
+        max_iterations: 300,
+        seed: 5,
+        ..Spsa::default()
+    };
+    run_spsa(&spsa, shots)
+}
+
+/// SPSA with its gain `a` calibrated from 10 perturbations at the start, so that the
+/// first step moves each parameter by about 0.3 (no `a` tuned by hand), and two
+/// perturbations averaged per step: half the iterations for about the same evaluations.
+pub fn minimize_shots_calibrated(shots: usize) -> Result<ShotRun, Box<dyn std::error::Error>> {
+    let spsa = Spsa {
+        max_iterations: 150,
+        seed: 5,
+        resamplings: 2,
+        calibration: Some(SpsaCalibration {
+            steps: 10,
+            target_magnitude: 0.3,
+            seed: 3,
+        }),
+        ..Spsa::default()
+    };
+    run_spsa(&spsa, shots)
+}
+
+fn run_spsa(spsa: &Spsa, shots: usize) -> Result<ShotRun, Box<dyn std::error::Error>> {
     let (ansatz, h) = problem()?;
     let mut calls = 0u64;
     let mut std_error = f64::NAN;
@@ -223,12 +258,6 @@ pub fn minimize_shots(shots: usize) -> Result<ShotRun, Box<dyn std::error::Error
         let e = qcore_rt::estimate(&ansatz.bind(x)?, &h, shots, 1000 + calls)?;
         std_error = e.std_error;
         Ok::<_, Box<dyn std::error::Error>>(Evaluation::value_only(e.value))
-    };
-    let spsa = Spsa {
-        a: 0.6,
-        max_iterations: 300,
-        seed: 5,
-        ..Spsa::default()
     };
     let result = spsa
         .minimize(&mut cost, &START)
@@ -251,6 +280,13 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let run = minimize_shots(4000)?;
     println!(
         "SPSA energy estimate (4000 shots): {:.4} ± {:.4}; exact at its parameters: {:.4}",
+        run.estimate, run.std_error, run.exact
+    );
+    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
+
+    let run = minimize_shots_calibrated(4000)?;
+    println!(
+        "calibrated SPSA, 2 resamplings: {:.4} ± {:.4}; exact at its parameters: {:.4}",
         run.estimate, run.std_error, run.exact
     );
     assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);

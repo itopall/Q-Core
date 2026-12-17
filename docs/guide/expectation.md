@@ -96,19 +96,21 @@ component comes with a standard error. It costs two estimates per parametric gat
 `qcore.minimize(fun, x0, method="lbfgs")` minimizes a cost function and returns an
 `OptimizeResult` (`x`, `value`, `iterations`, `evaluations`, `converged`, `reason`,
 `history`). `fun(x)` takes a list of floats and returns a float, or with `jac=True`
-(the default for every method but SPSA) a `(value, gradient)` pair, so
+(the default for every method but SPSA and Nelder–Mead) a `(value, gradient)` pair, so
 `lambda x: qcore.gradient(circuit, terms, x)` is a valid `fun`. The methods are
-`"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` (exact gradients) and
-`"spsa"` (two values per step, no gradient, so it works on shot-based estimates);
-options are keyword arguments, and a run is deterministic (SPSA's only randomness
-is its `seed`). The learning rates and SPSA gains default to starting points tuned
+`"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` (exact gradients),
+`"spsa"` (two values per step, no gradient, so it works on shot-based estimates) and
+`"nelder_mead"` (the downhill simplex, values only); options are keyword arguments,
+and a run is deterministic (SPSA's only randomness is its `seed`). The learning rates and SPSA gains default to starting points tuned
 to the example below, not recommendations.
 
-A small VQE uses L-BFGS on the exact gradient, then SPSA on shot-based energies:
+A small VQE uses L-BFGS on the exact gradient, then SPSA on shot-based energies, once
+with a hand-tuned gain and once calibrated and resampled (see the options below):
 
 <!-- example: bindings/python/examples/vqe.py -->
 ```python
-"""A small VQE: L-BFGS on exact (adjoint) gradients, then SPSA on shot-based energies."""
+"""A small VQE: L-BFGS on exact (adjoint) gradients, then SPSA on shot-based energies,
+plain and with gain calibration and resampling."""
 
 import math
 
@@ -152,6 +154,21 @@ print(
     f"SPSA energy estimate (4000 shots): {noisy.value:.4f} ± {std_error:.4f}; "
     f"exact at its parameters: {exact:.4f}"
 )
+
+
+# Calibration picks `a` from 10 perturbations at the start (first step about 0.3 per
+# parameter) and `resamplings=2` averages two perturbations per step: half the
+# iterations for about the same number of evaluations, and no `a` tuned by hand.
+calls = 0
+calibrated = qcore.minimize(
+    energy, start, method="spsa", max_iterations=150, seed=5, resamplings=2,
+    calibration_steps=10, target_magnitude=0.3, calibration_seed=3,
+)
+exact, _ = qcore.gradient(ansatz, hamiltonian, list(calibrated.x))
+print(
+    f"calibrated SPSA, 2 resamplings: {calibrated.value:.4f} ± {std_error:.4f}; "
+    f"exact at its parameters: {exact:.4f}"
+)
 ```
 
 <!-- output: bindings/python/examples/vqe.py -->
@@ -159,7 +176,35 @@ print(
 L-BFGS energy after 16 iterations: -1.414213562
 exact ground energy: -1.414213562
 SPSA energy estimate (4000 shots): -1.4090 ± 0.0157; exact at its parameters: -1.4072
+calibrated SPSA, 2 resamplings: -1.4160 ± 0.0158; exact at its parameters: -1.4128
 ```
+
+Every option below is off by default, so a call without them gives the same result as
+before.
+
+- **Box bounds.** `bounds=[(lower, upper), ...]`, one pair per parameter with `None`
+  for an open side (as in SciPy), keeps every point `fun` sees inside the box for
+  `"gradient_descent"`, `"adam"`, `"spsa"` and `"nelder_mead"`: steps are projected
+  onto the box and the gradient tolerance reads the projected gradient. A start
+  outside the box is a `ValueError` (it is not clipped silently), and `"lbfgs"` takes
+  no bounds. Near a wall SPSA clips its perturbations too, so its gradient estimate is
+  biased there.
+- **Nelder–Mead.** `method="nelder_mead"` follows SciPy's `minimize(method="Nelder-Mead")`
+  step for step, with `adaptive` (Gao and Han's dimension-dependent coefficients, meant for
+  many parameters), `xatol`, `fatol`, `max_iterations`, `max_evaluations` and
+  `initial_simplex`. It stops with `reason="simplex_tolerance"` when the simplex is
+  small in both `x` and value, or `"max_evaluations"` before an evaluation that would
+  pass the limit. It needs no gradient but many evaluations, so it suits a few
+  parameters and an exact (or very smooth) cost.
+- **Strong-Wolfe line search.** `line_search="strong_wolfe"` makes `"lbfgs"` accept a
+  step only when it meets both strong-Wolfe conditions (SciPy's search), which keeps
+  the curvature pairs well conditioned on hard problems; `"armijo"`, the default,
+  only backtracks on sufficient decrease.
+- **SPSA calibration and resampling.** `calibration_steps=k` sets the gain `a` from
+  `k` perturbations at the start so that the first step moves each parameter by about
+  `target_magnitude` (default 0.1); it has its own `calibration_seed`, so the
+  iteration draws stay those of `seed`. `resamplings=r` averages `r` perturbations per
+  step (`2r` evaluations), lowering the variance of each gradient estimate.
 
 ## Hessians, metric tensor and natural gradient
 

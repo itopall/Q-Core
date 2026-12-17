@@ -19,7 +19,8 @@ use qcore_ir::{
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
 };
 use qcore_rt::optimize::{
-    Adam, Evaluation, GradientDescent, Lbfgs, OptimizeError, Optimizer, Spsa, StopReason,
+    Adam, Bounds, Evaluation, GradientDescent, Lbfgs, LineSearch, NelderMead, OptimizeError,
+    Optimizer, Spsa, SpsaCalibration, StopReason,
 };
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
@@ -2150,7 +2151,8 @@ struct PyOptimizeResult {
     /// `True` when the run stopped on a tolerance (never for SPSA).
     #[pyo3(get)]
     converged: bool,
-    /// `"gradient_tolerance"`, `"value_tolerance"` or `"max_iterations"`.
+    /// `"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, or for
+    /// Nelder–Mead `"simplex_tolerance"` and `"max_evaluations"`.
     #[pyo3(get)]
     reason: &'static str,
     history: Vec<(usize, f64, Option<f64>)>,
@@ -2165,7 +2167,7 @@ impl PyOptimizeResult {
     }
 
     /// One `(iteration, value, gradient_norm)` per iteration, the start included;
-    /// `gradient_norm` is the max-norm of the gradient, `None` for SPSA.
+    /// `gradient_norm` is the max-norm of the gradient, `None` for SPSA and Nelder–Mead.
     #[getter]
     fn history(&self) -> Vec<(usize, f64, Option<f64>)> {
         self.history.clone()
@@ -2190,11 +2192,33 @@ fn option_count(key: &str, v: &Bound<'_, PyAny>) -> PyResult<usize> {
     })
 }
 
+fn option_seed(key: &str, v: &Bound<'_, PyAny>) -> PyResult<u64> {
+    v.extract::<u64>().map_err(|_| {
+        PyValueError::new_err(format!("option `{key}` must be a non-negative integer"))
+    })
+}
+
+fn option_bool(key: &str, v: &Bound<'_, PyAny>) -> PyResult<bool> {
+    v.extract::<bool>()
+        .map_err(|_| PyValueError::new_err(format!("option `{key}` must be a bool")))
+}
+
+/// `bounds=[(lower, upper), ...]`, `None` for an open side, as in SciPy.
+fn option_bounds(v: &Bound<'_, PyAny>) -> PyResult<Bounds> {
+    let pairs: Vec<(Option<f64>, Option<f64>)> = v.extract().map_err(|_| {
+        PyValueError::new_err(
+            "option `bounds` must be a sequence of (lower, upper) pairs of numbers or None",
+        )
+    })?;
+    Bounds::new(&pairs).map_err(|e| PyValueError::new_err(format!("option `bounds`: {e}")))
+}
+
 enum AnyOptimizer {
     GradientDescent(GradientDescent),
     Adam(Adam),
     Lbfgs(Lbfgs),
     Spsa(Spsa),
+    NelderMead(NelderMead),
 }
 
 fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<AnyOptimizer> {
@@ -2220,10 +2244,11 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
                     "max_iterations" => o.max_iterations = option_count(k, v)?,
                     "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
                     "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
                     _ => {
                         return Err(unknown(
                             k,
-                            "learning_rate, momentum, max_iterations, gradient_tolerance, value_tolerance",
+                            "learning_rate, momentum, max_iterations, gradient_tolerance, value_tolerance, bounds",
                         ))
                     }
                 }
@@ -2241,10 +2266,11 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
                     "max_iterations" => o.max_iterations = option_count(k, v)?,
                     "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
                     "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
                     _ => {
                         return Err(unknown(
                             k,
-                            "learning_rate, beta1, beta2, epsilon, max_iterations, gradient_tolerance, value_tolerance",
+                            "learning_rate, beta1, beta2, epsilon, max_iterations, gradient_tolerance, value_tolerance, bounds",
                         ))
                     }
                 }
@@ -2260,10 +2286,26 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
                     "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
                     "value_tolerance" => o.value_tolerance = option_number(k, v)?,
                     "max_line_search_steps" => o.max_line_search_steps = option_count(k, v)?,
+                    "line_search" => {
+                        o.line_search = match v.extract::<String>().ok().as_deref() {
+                            Some("armijo") => LineSearch::Armijo,
+                            Some("strong_wolfe") => LineSearch::StrongWolfe,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    "option `line_search` must be \"armijo\" or \"strong_wolfe\"",
+                                ))
+                            }
+                        }
+                    }
+                    "bounds" => {
+                        return Err(PyValueError::new_err(
+                            "method \"lbfgs\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\" or \"nelder_mead\"",
+                        ))
+                    }
                     _ => {
                         return Err(unknown(
                             k,
-                            "memory, max_iterations, gradient_tolerance, value_tolerance, max_line_search_steps",
+                            "memory, max_iterations, gradient_tolerance, value_tolerance, max_line_search_steps, line_search",
                         ))
                     }
                 }
@@ -2272,6 +2314,11 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
         }
         "spsa" => {
             let mut o = Spsa::default();
+            let mut calibration = SpsaCalibration {
+                steps: 0,
+                ..SpsaCalibration::default()
+            };
+            let mut calibration_option = None;
             for (k, v) in &items {
                 match k.as_str() {
                     "a" => o.a = option_number(k, v)?,
@@ -2280,23 +2327,64 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
                     "alpha" => o.alpha = option_number(k, v)?,
                     "gamma" => o.gamma = option_number(k, v)?,
                     "max_iterations" => o.max_iterations = option_count(k, v)?,
-                    "seed" => {
-                        o.seed = v.extract::<u64>().map_err(|_| {
-                            PyValueError::new_err("option `seed` must be a non-negative integer")
-                        })?
+                    "seed" => o.seed = option_seed(k, v)?,
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
+                    "resamplings" => o.resamplings = option_count(k, v)?,
+                    "calibration_steps" => calibration.steps = option_count(k, v)?,
+                    "target_magnitude" => {
+                        calibration.target_magnitude = option_number(k, v)?;
+                        calibration_option = Some(k.as_str());
+                    }
+                    "calibration_seed" => {
+                        calibration.seed = option_seed(k, v)?;
+                        calibration_option = Some(k.as_str());
                     }
                     _ => {
                         return Err(unknown(
                             k,
-                            "a, c, big_a, alpha, gamma, max_iterations, seed",
+                            "a, c, big_a, alpha, gamma, max_iterations, seed, bounds, resamplings, calibration_steps, target_magnitude, calibration_seed",
                         ))
                     }
                 }
             }
+            if calibration.steps > 0 {
+                o.calibration = Some(calibration);
+            } else if let Some(k) = calibration_option {
+                return Err(PyValueError::new_err(format!(
+                    "option `{k}` needs `calibration_steps` > 0"
+                )));
+            }
             Ok(AnyOptimizer::Spsa(o))
         }
+        "nelder_mead" => {
+            let mut o = NelderMead::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "adaptive" => o.adaptive = option_bool(k, v)?,
+                    "xatol" => o.xatol = option_number(k, v)?,
+                    "fatol" => o.fatol = option_number(k, v)?,
+                    "max_iterations" => o.max_iterations = Some(option_count(k, v)?),
+                    "max_evaluations" => o.max_evaluations = Some(option_count(k, v)?),
+                    "initial_simplex" => {
+                        o.initial_simplex = Some(v.extract::<Vec<Vec<f64>>>().map_err(|_| {
+                            PyValueError::new_err(
+                                "option `initial_simplex` must be a sequence of n + 1 vertices of n numbers",
+                            )
+                        })?)
+                    }
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "adaptive, xatol, fatol, max_iterations, max_evaluations, initial_simplex, bounds",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::NelderMead(o))
+        }
         other => Err(PyValueError::new_err(format!(
-            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\" or \"spsa\""
+            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\" or \"nelder_mead\""
         ))),
     }
 }
@@ -2305,14 +2393,27 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 ///
 /// `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
 /// `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
-/// `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` or
-/// `"spsa"`; `jac` defaults to `True` for every method but `"spsa"`, which never reads a
-/// gradient. The options are the keyword names of the method (`learning_rate`,
-/// `momentum`, `beta1`, `beta2`, `epsilon`, `memory`, `max_line_search_steps`, `a`, `c`,
-/// `big_a`, `alpha`, `gamma`, `seed`, and for all `max_iterations`, `gradient_tolerance`
-/// and `value_tolerance` except SPSA's); an unknown method or option is a `ValueError`,
-/// and an exception in `fun` propagates unchanged. A run is deterministic: the same
-/// `fun`, `x0` and options give the same result, and SPSA's only randomness is `seed`.
+/// `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
+/// `"spsa"` or `"nelder_mead"`; `jac` defaults to `True` for every method but `"spsa"`
+/// and `"nelder_mead"`, which never read a gradient. The options are the keyword names
+/// of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
+/// `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
+/// `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
+/// Nelder–Mead's); an unknown method or option is a `ValueError`, and an exception in
+/// `fun` propagates unchanged.
+///
+/// `bounds=[(lower, upper), ...]`, with `None` for an open side, keeps every evaluated
+/// point in the box for `"gradient_descent"`, `"adam"`, `"spsa"` and `"nelder_mead"`
+/// (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
+/// `line_search="armijo"` (the default) or `"strong_wolfe"`. `"spsa"` takes
+/// `resamplings` (perturbations averaged per step, default 1) and gain calibration,
+/// which runs when `calibration_steps > 0` with `target_magnitude` (default 0.1) and its
+/// own `calibration_seed` (default 0). `"nelder_mead"` follows SciPy's algorithm with
+/// `adaptive`, `xatol`, `fatol`, `max_iterations`, `max_evaluations` and
+/// `initial_simplex`. Every addition is off by default, so a run without these options
+/// gives the same result as before. A run is deterministic: the same `fun`, `x0` and
+/// options give the same result, and SPSA's only randomness is `seed` (and
+/// `calibration_seed`).
 #[pyfunction]
 #[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, **options))]
 fn minimize(
@@ -2324,7 +2425,7 @@ fn minimize(
 ) -> PyResult<PyOptimizeResult> {
     let py = fun.py();
     let optimizer = optimizer_for(method, options)?;
-    let jac = jac.unwrap_or(method != "spsa");
+    let jac = jac.unwrap_or(!matches!(method, "spsa" | "nelder_mead"));
     let mut cost = |x: &[f64]| -> PyResult<Evaluation> {
         let out = fun.call1((PyList::new(py, x)?,))?;
         if jac {
@@ -2344,6 +2445,7 @@ fn minimize(
         AnyOptimizer::Adam(o) => o.minimize(&mut cost, &x0),
         AnyOptimizer::Lbfgs(o) => o.minimize(&mut cost, &x0),
         AnyOptimizer::Spsa(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::NelderMead(o) => o.minimize(&mut cost, &x0),
     }
     .map_err(|e| match e {
         OptimizeError::Cost(e) => e,

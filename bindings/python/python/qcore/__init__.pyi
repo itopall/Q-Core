@@ -44,6 +44,16 @@ _Estimate = dict[str, Union[float, int, list[int]]]
 """A shot-based estimate: `value`, `std_error` (floats), `groups`, `shots` (ints),
 `group_shots` (list of ints)."""
 
+_OptimizerOption = Union[
+    float,
+    bool,
+    str,
+    Sequence[tuple[Optional[float], Optional[float]]],
+    Sequence[Sequence[float]],
+]
+"""A `minimize` option: a number, `adaptive` (bool), `line_search` (str), `bounds`
+(`(lower, upper)` pairs, `None` for an open side) or `initial_simplex` (vertices)."""
+
 @final
 class Param:
     """A circuit parameter: the angle `coeff × values[index]` once bound."""
@@ -271,11 +281,12 @@ class OptimizeResult:
         """`True` when the run stopped on a tolerance (never for SPSA)."""
     @property
     def reason(self) -> Literal["gradient_tolerance", "value_tolerance", "max_iterations"]:
-        """`"gradient_tolerance"`, `"value_tolerance"` or `"max_iterations"`."""
+        """`"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, or for
+        Nelder–Mead `"simplex_tolerance"` and `"max_evaluations"`."""
     @property
     def history(self) -> list[tuple[int, float, Optional[float]]]:
         """One `(iteration, value, gradient_norm)` per iteration, the start included;
-        `gradient_norm` is the max-norm of the gradient, `None` for SPSA."""
+        `gradient_norm` is the max-norm of the gradient, `None` for SPSA and Nelder–Mead."""
 
 @final
 class AmplitudeEstimate:
@@ -908,22 +919,35 @@ def natural_gradient(
 def minimize(
     fun: Callable[[list[float]], Union[float, tuple[float, Sequence[float]]]],
     x0: Sequence[float],
-    method: Literal["gradient_descent", "adam", "lbfgs", "spsa"] = "lbfgs",
+    method: Literal["gradient_descent", "adam", "lbfgs", "spsa", "nelder_mead"] = "lbfgs",
     jac: Optional[bool] = None,
-    **options: float,
+    **options: _OptimizerOption,
 ) -> OptimizeResult:
     """Minimizes `fun` from `x0` and returns an `OptimizeResult`.
 
     `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
     `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
-    `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` or
-    `"spsa"`; `jac` defaults to `True` for every method but `"spsa"`, which never reads a
-    gradient. The options are the keyword names of the method (`learning_rate`,
-    `momentum`, `beta1`, `beta2`, `epsilon`, `memory`, `max_line_search_steps`, `a`, `c`,
-    `big_a`, `alpha`, `gamma`, `seed`, and for all `max_iterations`, `gradient_tolerance`
-    and `value_tolerance` except SPSA's); an unknown method or option is a `ValueError`,
-    and an exception in `fun` propagates unchanged. A run is deterministic: the same
-    `fun`, `x0` and options give the same result, and SPSA's only randomness is `seed`."""
+    `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
+    `"spsa"` or `"nelder_mead"`; `jac` defaults to `True` for every method but `"spsa"`
+    and `"nelder_mead"`, which never read a gradient. The options are the keyword names
+    of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
+    `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
+    `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
+    Nelder–Mead's); an unknown method or option is a `ValueError`, and an exception in
+    `fun` propagates unchanged.
+
+    `bounds=[(lower, upper), ...]`, with `None` for an open side, keeps every evaluated
+    point in the box for `"gradient_descent"`, `"adam"`, `"spsa"` and `"nelder_mead"`
+    (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
+    `line_search="armijo"` (the default) or `"strong_wolfe"`. `"spsa"` takes
+    `resamplings` (perturbations averaged per step, default 1) and gain calibration,
+    which runs when `calibration_steps > 0` with `target_magnitude` (default 0.1) and its
+    own `calibration_seed` (default 0). `"nelder_mead"` follows SciPy's algorithm with
+    `adaptive`, `xatol`, `fatol`, `max_iterations`, `max_evaluations` and
+    `initial_simplex`. Every addition is off by default, so a run without these options
+    gives the same result as before. A run is deterministic: the same `fun`, `x0` and
+    options give the same result, and SPSA's only randomness is `seed` (and
+    `calibration_seed`)."""
 
 def trotter(
     terms: _PauliTerms,
