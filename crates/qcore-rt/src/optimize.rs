@@ -114,6 +114,58 @@ impl<E: std::error::Error + 'static> std::error::Error for OptimizeError<E> {
     }
 }
 
+/// A box: one closed interval per parameter, where either side may be infinite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bounds {
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+}
+
+impl Bounds {
+    /// Builds box bounds from `(lower, upper)` pairs.
+    ///
+    /// `None` leaves that side open (`-inf` for lower, `+inf` for upper). Fails if any
+    /// bound is `NaN` or if `lower > upper`. `lower == upper` is allowed and fixes that
+    /// parameter.
+    pub fn new(pairs: &[(Option<f64>, Option<f64>)]) -> Result<Self, String> {
+        let mut lower = Vec::with_capacity(pairs.len());
+        let mut upper = Vec::with_capacity(pairs.len());
+        for (i, &(lo, hi)) in pairs.iter().enumerate() {
+            let lo = lo.unwrap_or(f64::NEG_INFINITY);
+            let hi = hi.unwrap_or(f64::INFINITY);
+            if lo.is_nan() || hi.is_nan() {
+                return Err(format!("bound {i} is NaN"));
+            }
+            if lo > hi {
+                return Err(format!("bound {i} has lower ({lo}) > upper ({hi})"));
+            }
+            lower.push(lo);
+            upper.push(hi);
+        }
+        Ok(Self { lower, upper })
+    }
+
+    /// The lower bound of each parameter (`-inf` where open).
+    pub fn lower(&self) -> &[f64] {
+        &self.lower
+    }
+
+    /// The upper bound of each parameter (`+inf` where open).
+    pub fn upper(&self) -> &[f64] {
+        &self.upper
+    }
+
+    /// Number of parameters covered by this box.
+    pub fn len(&self) -> usize {
+        self.lower.len()
+    }
+
+    /// `true` when the box has zero parameters.
+    pub fn is_empty(&self) -> bool {
+        self.lower.is_empty()
+    }
+}
+
 /// A minimizer of a cost function over a parameter vector.
 pub trait Optimizer {
     /// Minimizes `cost` from `start`. The cost function is called at least once.
@@ -164,6 +216,56 @@ fn check_start<E>(start: &[f64]) -> Result<(), Failure<E>> {
     Ok(())
 }
 
+fn check_bounds<E>(bounds: Option<&Bounds>, start: &[f64]) -> Result<(), Failure<E>> {
+    let Some(bounds) = bounds else {
+        return Ok(());
+    };
+    if bounds.len() != start.len() {
+        return Err(invalid(format!(
+            "bounds has {} entries for {} parameters",
+            bounds.len(),
+            start.len()
+        )));
+    }
+    for (i, (&x, (&lo, &hi))) in start
+        .iter()
+        .zip(bounds.lower.iter().zip(&bounds.upper))
+        .enumerate()
+    {
+        if x < lo || x > hi {
+            return Err(invalid(format!(
+                "start[{i}] = {x} is outside bounds [{lo}, {hi}]"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn clip_value(v: f64, lower: f64, upper: f64) -> f64 {
+    if v.is_nan() {
+        v
+    } else {
+        v.max(lower).min(upper)
+    }
+}
+
+fn projected_max_norm(x: &[f64], gradient: &[f64], bounds: &Bounds) -> f64 {
+    let mut m = 0.0f64;
+    for ((&xi, &gi), (&lo, &hi)) in x
+        .iter()
+        .zip(gradient)
+        .zip(bounds.lower.iter().zip(&bounds.upper))
+    {
+        let pg = if (xi == lo && gi > 0.0) || (xi == hi && gi < 0.0) {
+            0.0
+        } else {
+            gi
+        };
+        m = m.max(pg.abs());
+    }
+    m
+}
+
 /// Calls the cost function, counts the calls and checks what comes back.
 struct Evaluator<'a, E> {
     cost: &'a mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
@@ -208,16 +310,16 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// The stopping tests shared by the gradient-based optimizers, run on the point of
-/// iteration `k` once its value and gradient are known.
+/// iteration `k` once its value and gradient norm are known.
 fn tolerance_stop(
     k: usize,
-    gradient: &[f64],
+    gradient_norm: f64,
     gradient_tolerance: f64,
     value_tolerance: f64,
     value: f64,
     previous: f64,
 ) -> Option<StopReason> {
-    if max_norm(gradient) <= gradient_tolerance {
+    if gradient_norm <= gradient_tolerance {
         return Some(StopReason::GradientTolerance);
     }
     if k > 0
@@ -260,6 +362,8 @@ pub struct GradientDescent {
     pub max_iterations: usize,
     pub gradient_tolerance: f64,
     pub value_tolerance: f64,
+    /// Optional box bounds on the parameters.
+    pub bounds: Option<Bounds>,
 }
 
 impl Default for GradientDescent {
@@ -270,6 +374,7 @@ impl Default for GradientDescent {
             max_iterations: 1000,
             gradient_tolerance: 1e-8,
             value_tolerance: 0.0,
+            bounds: None,
         }
     }
 }
@@ -285,6 +390,7 @@ impl Optimizer for GradientDescent {
         non_negative("gradient_tolerance", self.gradient_tolerance)?;
         non_negative("value_tolerance", self.value_tolerance)?;
         check_start(start)?;
+        check_bounds(self.bounds.as_ref(), start)?;
 
         let mut ev = Evaluator {
             cost,
@@ -298,14 +404,18 @@ impl Optimizer for GradientDescent {
         let mut k = 0;
         loop {
             let (value, gradient) = ev.call(&x, true)?;
+            let grad_norm = match &self.bounds {
+                Some(bounds) => projected_max_norm(&x, &gradient, bounds),
+                None => max_norm(&gradient),
+            };
             history.push(Step {
                 iteration: k,
                 value,
-                gradient_norm: Some(max_norm(&gradient)),
+                gradient_norm: Some(grad_norm),
             });
             let stop = tolerance_stop(
                 k,
-                &gradient,
+                grad_norm,
                 self.gradient_tolerance,
                 self.value_tolerance,
                 value,
@@ -315,9 +425,23 @@ impl Optimizer for GradientDescent {
             if let Some(reason) = stop {
                 return Ok(finish(x, value, k, ev.count, reason, history));
             }
-            for ((xi, vi), gi) in x.iter_mut().zip(&mut velocity).zip(&gradient) {
-                *vi = self.momentum * *vi - self.learning_rate * gi;
-                *xi += *vi;
+            if let Some(bounds) = &self.bounds {
+                for (((xi, vi), gi), (&lo, &hi)) in x
+                    .iter_mut()
+                    .zip(&mut velocity)
+                    .zip(&gradient)
+                    .zip(bounds.lower.iter().zip(&bounds.upper))
+                {
+                    *vi = self.momentum * *vi - self.learning_rate * gi;
+                    let next = clip_value(*xi + *vi, lo, hi);
+                    *vi = next - *xi;
+                    *xi = next;
+                }
+            } else {
+                for ((xi, vi), gi) in x.iter_mut().zip(&mut velocity).zip(&gradient) {
+                    *vi = self.momentum * *vi - self.learning_rate * gi;
+                    *xi += *vi;
+                }
             }
             previous = value;
             k += 1;
@@ -335,6 +459,8 @@ pub struct Adam {
     pub max_iterations: usize,
     pub gradient_tolerance: f64,
     pub value_tolerance: f64,
+    /// Optional box bounds on the parameters.
+    pub bounds: Option<Bounds>,
 }
 
 impl Default for Adam {
@@ -347,6 +473,7 @@ impl Default for Adam {
             max_iterations: 1000,
             gradient_tolerance: 1e-8,
             value_tolerance: 0.0,
+            bounds: None,
         }
     }
 }
@@ -364,6 +491,7 @@ impl Optimizer for Adam {
         non_negative("gradient_tolerance", self.gradient_tolerance)?;
         non_negative("value_tolerance", self.value_tolerance)?;
         check_start(start)?;
+        check_bounds(self.bounds.as_ref(), start)?;
 
         let mut ev = Evaluator {
             cost,
@@ -380,14 +508,18 @@ impl Optimizer for Adam {
         let mut k = 0;
         loop {
             let (value, gradient) = ev.call(&x, true)?;
+            let grad_norm = match &self.bounds {
+                Some(bounds) => projected_max_norm(&x, &gradient, bounds),
+                None => max_norm(&gradient),
+            };
             history.push(Step {
                 iteration: k,
                 value,
-                gradient_norm: Some(max_norm(&gradient)),
+                gradient_norm: Some(grad_norm),
             });
             let stop = tolerance_stop(
                 k,
-                &gradient,
+                grad_norm,
                 self.gradient_tolerance,
                 self.value_tolerance,
                 value,
@@ -399,13 +531,25 @@ impl Optimizer for Adam {
             }
             b1t *= self.beta1;
             b2t *= self.beta2;
-            for i in 0..x.len() {
-                let g = gradient[i];
-                first[i] = self.beta1 * first[i] + (1.0 - self.beta1) * g;
-                second[i] = self.beta2 * second[i] + (1.0 - self.beta2) * g * g;
-                let m_hat = first[i] / (1.0 - b1t);
-                let s_hat = second[i] / (1.0 - b2t);
-                x[i] -= self.learning_rate * m_hat / (s_hat.sqrt() + self.epsilon);
+            if let Some(bounds) = &self.bounds {
+                for i in 0..x.len() {
+                    let g = gradient[i];
+                    first[i] = self.beta1 * first[i] + (1.0 - self.beta1) * g;
+                    second[i] = self.beta2 * second[i] + (1.0 - self.beta2) * g * g;
+                    let m_hat = first[i] / (1.0 - b1t);
+                    let s_hat = second[i] / (1.0 - b2t);
+                    let next = x[i] - self.learning_rate * m_hat / (s_hat.sqrt() + self.epsilon);
+                    x[i] = clip_value(next, bounds.lower[i], bounds.upper[i]);
+                }
+            } else {
+                for i in 0..x.len() {
+                    let g = gradient[i];
+                    first[i] = self.beta1 * first[i] + (1.0 - self.beta1) * g;
+                    second[i] = self.beta2 * second[i] + (1.0 - self.beta2) * g * g;
+                    let m_hat = first[i] / (1.0 - b1t);
+                    let s_hat = second[i] / (1.0 - b2t);
+                    x[i] -= self.learning_rate * m_hat / (s_hat.sqrt() + self.epsilon);
+                }
             }
             previous = value;
             k += 1;
@@ -466,14 +610,15 @@ impl Optimizer for Lbfgs {
         let mut previous = f64::NAN;
         let mut k = 0;
         loop {
+            let grad_norm = max_norm(&gradient);
             history.push(Step {
                 iteration: k,
                 value,
-                gradient_norm: Some(max_norm(&gradient)),
+                gradient_norm: Some(grad_norm),
             });
             let stop = tolerance_stop(
                 k,
-                &gradient,
+                grad_norm,
                 self.gradient_tolerance,
                 self.value_tolerance,
                 value,
@@ -582,6 +727,8 @@ pub struct Spsa {
     pub gamma: f64,
     pub max_iterations: usize,
     pub seed: u64,
+    /// Optional box bounds on the parameters.
+    pub bounds: Option<Bounds>,
 }
 
 impl Default for Spsa {
@@ -594,6 +741,7 @@ impl Default for Spsa {
             gamma: 0.101,
             max_iterations: 200,
             seed: 0,
+            bounds: None,
         }
     }
 }
@@ -610,6 +758,7 @@ impl Optimizer for Spsa {
         positive("alpha", self.alpha)?;
         positive("gamma", self.gamma)?;
         check_start(start)?;
+        check_bounds(self.bounds.as_ref(), start)?;
 
         let mut ev = Evaluator {
             cost,
@@ -626,8 +775,25 @@ impl Optimizer for Spsa {
             let delta: Vec<f64> = (0..x.len())
                 .map(|_| if rng.next_u64() & 1 == 0 { -1.0 } else { 1.0 })
                 .collect();
-            let plus: Vec<f64> = x.iter().zip(&delta).map(|(v, d)| v + c_k * d).collect();
-            let minus: Vec<f64> = x.iter().zip(&delta).map(|(v, d)| v - c_k * d).collect();
+            let (plus, minus): (Vec<f64>, Vec<f64>) = if let Some(bounds) = &self.bounds {
+                let plus = x
+                    .iter()
+                    .zip(&delta)
+                    .zip(bounds.lower.iter().zip(&bounds.upper))
+                    .map(|((v, d), (&lo, &hi))| clip_value(v + c_k * d, lo, hi))
+                    .collect();
+                let minus = x
+                    .iter()
+                    .zip(&delta)
+                    .zip(bounds.lower.iter().zip(&bounds.upper))
+                    .map(|((v, d), (&lo, &hi))| clip_value(v - c_k * d, lo, hi))
+                    .collect();
+                (plus, minus)
+            } else {
+                let plus = x.iter().zip(&delta).map(|(v, d)| v + c_k * d).collect();
+                let minus = x.iter().zip(&delta).map(|(v, d)| v - c_k * d).collect();
+                (plus, minus)
+            };
             let (f_plus, _) = ev.call(&plus, false)?;
             let (f_minus, _) = ev.call(&minus, false)?;
             history.push(Step {
@@ -637,8 +803,18 @@ impl Optimizer for Spsa {
             });
             // 1/Δᵢ = Δᵢ for a ±1 draw.
             let slope = (f_plus - f_minus) / (2.0 * c_k);
-            for (xi, di) in x.iter_mut().zip(&delta) {
-                *xi -= a_k * slope * di;
+            if let Some(bounds) = &self.bounds {
+                for ((xi, di), (&lo, &hi)) in x
+                    .iter_mut()
+                    .zip(&delta)
+                    .zip(bounds.lower.iter().zip(&bounds.upper))
+                {
+                    *xi = clip_value(*xi - a_k * slope * di, lo, hi);
+                }
+            } else {
+                for (xi, di) in x.iter_mut().zip(&delta) {
+                    *xi -= a_k * slope * di;
+                }
             }
         }
         let (value, _) = ev.call(&x, false)?;
