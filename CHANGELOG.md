@@ -7,6 +7,39 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M23, second-order gradients and higher-accuracy time evolution, designed in
+[docs/variational-extensions.md](docs/variational-extensions.md)
+([#318](https://github.com/itopall/Q-Core/issues/318),
+[#321](https://github.com/itopall/Q-Core/pull/321)). Counts per seed of existing
+circuits are unchanged.
+
+### Added
+
+- **Hessians, metric tensor and natural gradient**
+  ([#331](https://github.com/itopall/Q-Core/issues/331),
+  [#335](https://github.com/itopall/Q-Core/pull/335)): `qcore_rt::hessian` (exact,
+  parameter-shift on the adjoint gradient, `StateVector::adjoint_hessian`),
+  `qcore_rt::parameter_shift_hessian` (second-order shift rule on the estimator, with
+  standard errors), `qcore_rt::metric_tensor` (Fubini–Study metric,
+  `StateVector::metric_tensor`) and `qcore_rt::natural_gradient` (Cholesky solve of
+  `(g + εI) x = ∇⟨O⟩`); results are bitwise independent of the thread count.
+- **Suzuki product formulas above order 2 and iterative phase estimation**
+  ([#333](https://github.com/itopall/Q-Core/issues/333),
+  [#340](https://github.com/itopall/Q-Core/pull/340), M23 D5–D6 in
+  [docs/variational-extensions.md](docs/variational-extensions.md)):
+  `TrotterOrder::Suzuki(k)` for even `4 ≤ k ≤ 12` (`MAX_SUZUKI_ORDER`), Suzuki's
+  recursion over the second-order step, rotation for rotation as Qiskit's
+  `SuzukiTrotter`; `iterative_phase_estimation` and `iterative_phase_estimation_from`,
+  one ancilla with single-clbit corrections and the count keys of `phase_estimation`.
+  **Breaking:** `TrotterOrder` gains a variant, so exhaustive `match`es on it need an
+  arm; an unsupported Suzuki order is the new `AlgoError::InvalidTrotterOrder`.
+
+### Changed
+
+- `SimError` gains `NotPositiveDefinite { pivot }` and `InvalidRegularization`
+  ([#331](https://github.com/itopall/Q-Core/issues/331)); an exhaustive `match` on
+  `SimError` needs the two new arms.
+
 Milestone M21, float variables, `Index` and loop-variable angles, designed in
 [docs/classical-extensions.md](docs/classical-extensions.md)
 ([#319](https://github.com/itopall/Q-Core/issues/319),
@@ -66,15 +99,6 @@ to the OpenQASM 3 subset; counts per seed of existing circuits are unchanged.
 
 ### Added
 
-- **Suzuki product formulas above order 2 and iterative phase estimation**
-  ([#333](https://github.com/itopall/Q-Core/issues/333), M23 D5–D6 in
-  [docs/variational-extensions.md](docs/variational-extensions.md)):
-  `TrotterOrder::Suzuki(k)` for even `4 ≤ k ≤ 12` (`MAX_SUZUKI_ORDER`), Suzuki's
-  recursion over the second-order step, rotation for rotation as Qiskit's
-  `SuzukiTrotter`; `iterative_phase_estimation` and `iterative_phase_estimation_from`,
-  one ancilla with single-clbit corrections and the count keys of `phase_estimation`.
-  **Breaking:** `TrotterOrder` gains a variant, so exhaustive `match`es on it need an
-  arm; an unsupported Suzuki order is the new `AlgoError::InvalidTrotterOrder`.
 - **Keyed stream seeds and `prepare_distribution`**
   ([#275](https://github.com/itopall/Q-Core/issues/275),
   [#276](https://github.com/itopall/Q-Core/pull/276)): `crates/qcore-director` with

@@ -525,6 +525,60 @@ fn adjoint_gradients_do_not_depend_on_threads_or_simd() {
     assert_eq!(grad(SEQUENTIAL_FULL_FUSION), reference);
 }
 
+#[test]
+fn hessians_and_metrics_do_not_depend_on_threads_or_simd() {
+    // Every parametric op kind, a parameter used several times and coefficients other
+    // than 1 (docs/variational-extensions.md, D4).
+    let n = 12;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.h(q).unwrap();
+        c.ry(Angle::param(q % 3), q).unwrap();
+    }
+    for q in 0..n - 1 {
+        c.cx(q, q + 1).unwrap();
+        c.rz(
+            Angle::Param {
+                index: (q + 1) % 3,
+                coeff: -0.5,
+            },
+            q + 1,
+        )
+        .unwrap();
+    }
+    c.rx(Angle::param(2), 4).unwrap();
+    c.p(Angle::param(1), 7).unwrap();
+    c.mcp(Angle::param(0), &[0, 5, 11]).unwrap();
+    c.cp(Angle::param(2), 3, 9).unwrap();
+    let values = [0.31, -1.2, 0.77];
+    let observable = qcore_ir::Observable::from_labels(&[
+        ("ZIIIIIIIIIIZ", 0.7),
+        ("IIIIXXIIIIII", -0.3),
+        ("IIYIIIIIZIII", 0.25),
+    ])
+    .unwrap();
+    let both = |options: SimOptions| {
+        (
+            StateVector::adjoint_hessian(&c, &observable, &values, options).unwrap(),
+            StateVector::metric_tensor(&c, &values, options).unwrap(),
+        )
+    };
+    let in_pool = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| both(FORCED_PARALLEL))
+    };
+    let reference = both(SimOptions::PLAIN);
+    assert!(reference.0.hessian.iter().all(|h| h.abs() > 1e-9));
+    assert!(reference.1.iter().all(|g| g.abs() > 1e-9));
+    // Bitwise equality, not a tolerance.
+    assert_eq!(in_pool(1), reference);
+    assert_eq!(in_pool(4), reference);
+    assert_eq!(both(SEQUENTIAL_FULL_FUSION), reference);
+}
+
 /// The ops of [`carried_state_circuit`] after its first layer: a stretch on the high
 /// qubits chosen by `c0`, a loop body run once per value of `n` below 4, a
 /// measurement into `c1`, and an `x q3` when the carried `c2` is set.

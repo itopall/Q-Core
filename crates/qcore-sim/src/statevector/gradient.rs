@@ -83,7 +83,7 @@ impl StateVector {
 
     /// Applies one bound unitary op (or its inverse) straight to the amplitudes, with no
     /// fusion or queuing. `Barrier` and `Delay` are the identity.
-    fn apply_unitary_op(&mut self, op: &Op, inverse: bool) -> Result<(), SimError> {
+    pub(super) fn apply_unitary_op(&mut self, op: &Op, inverse: bool) -> Result<(), SimError> {
         match *op {
             Op::Gate { gate, target } => {
                 let m = gates::matrix(gate)?;
@@ -107,7 +107,7 @@ impl StateVector {
 
     /// Multiplies the state by `−iG` for the generator `G` of a parametric op (D1); any
     /// other op leaves it unchanged (never called for one).
-    fn apply_minus_i_generator(&mut self, op: &Op) {
+    pub(super) fn apply_minus_i_generator(&mut self, op: &Op) {
         let h = 0.5;
         let m: Mat2 = match *op {
             Op::Gate { gate, .. } => match gate {
@@ -211,7 +211,7 @@ impl StateVector {
     }
 
     /// `⟨self|other⟩`, summed sequentially in index order.
-    fn inner(&self, other: &StateVector) -> Complex64 {
+    pub(super) fn inner(&self, other: &StateVector) -> Complex64 {
         self.amps
             .iter()
             .zip(&other.amps)
