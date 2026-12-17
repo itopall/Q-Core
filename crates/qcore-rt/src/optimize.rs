@@ -716,7 +716,8 @@ fn two_loop(gradient: &[f64], pairs: &[(Vec<f64>, Vec<f64>, f64)]) -> Vec<f64> {
 }
 
 /// Simultaneous perturbation stochastic approximation (Spall): two cost evaluations
-/// per iteration whatever the number of parameters, and no gradient needed.
+/// per iteration and resampling whatever the number of parameters, and no gradient
+/// needed.
 #[derive(Clone, Debug)]
 pub struct Spsa {
     pub a: f64,
@@ -729,6 +730,12 @@ pub struct Spsa {
     pub seed: u64,
     /// Optional box bounds on the parameters.
     pub bounds: Option<Bounds>,
+    /// Perturbations averaged per iteration (`r`, at least 1): `2r` evaluations per
+    /// iteration.
+    pub resamplings: usize,
+    /// When set, `minimize` first sets `a` from the cost at `start`
+    /// ([`Spsa::calibrated`]).
+    pub calibration: Option<SpsaCalibration>,
 }
 
 impl Default for Spsa {
@@ -742,7 +749,138 @@ impl Default for Spsa {
             max_iterations: 200,
             seed: 0,
             bounds: None,
+            resamplings: 1,
+            calibration: None,
         }
+    }
+}
+
+/// Gain calibration for [`Spsa`] (Spall 1998): `a` is chosen so that the first step
+/// moves each parameter by about `target_magnitude`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpsaCalibration {
+    /// Perturbations drawn at `start` (at least 1): `2·steps` evaluations.
+    pub steps: usize,
+    pub target_magnitude: f64,
+    /// Seed of the calibration's own random stream, separate from [`Spsa::seed`].
+    pub seed: u64,
+}
+
+impl Default for SpsaCalibration {
+    fn default() -> Self {
+        Self {
+            steps: 25,
+            target_magnitude: 0.1,
+            seed: 0,
+        }
+    }
+}
+
+/// A `±1` perturbation of `n` entries drawn from `rng`.
+fn spsa_delta(rng: &mut SeededRng, n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|_| if rng.next_u64() & 1 == 0 { -1.0 } else { 1.0 })
+        .collect()
+}
+
+/// `x + step·Δ` (or `x − step·Δ` when `minus`), clipped to the box when there is one.
+fn spsa_point(
+    x: &[f64],
+    delta: &[f64],
+    step: f64,
+    minus: bool,
+    bounds: Option<&Bounds>,
+) -> Vec<f64> {
+    let raw = x
+        .iter()
+        .zip(delta)
+        .map(|(v, d)| if minus { v - step * d } else { v + step * d });
+    match bounds {
+        Some(bounds) => raw
+            .zip(bounds.lower.iter().zip(&bounds.upper))
+            .map(|(v, (&lo, &hi))| clip_value(v, lo, hi))
+            .collect(),
+        None => raw.collect(),
+    }
+}
+
+impl Spsa {
+    /// Checks every option a run reads except `a`, which calibration may replace.
+    fn check_options<E>(&self, start: &[f64]) -> Result<(), Failure<E>> {
+        positive("c", self.c)?;
+        non_negative("big_a", self.big_a)?;
+        positive("alpha", self.alpha)?;
+        positive("gamma", self.gamma)?;
+        if self.resamplings == 0 {
+            return Err(invalid("resamplings must be at least 1"));
+        }
+        if let Some(calibration) = &self.calibration {
+            if calibration.steps == 0 {
+                return Err(invalid("calibration steps must be at least 1"));
+            }
+            positive("calibration target_magnitude", calibration.target_magnitude)?;
+        }
+        check_start(start)?;
+        check_bounds(self.bounds.as_ref(), start)
+    }
+
+    /// The calibrated gain `a = target_magnitude · (A + 1)^α / m̄`, with
+    /// `m̄` the mean of `|f(x₀ + cΔ) − f(x₀ − cΔ)|/(2c)` over the calibration draws.
+    fn calibrate<E>(
+        &self,
+        calibration: &SpsaCalibration,
+        ev: &mut Evaluator<'_, E>,
+        start: &[f64],
+    ) -> Result<f64, Failure<E>> {
+        let mut rng = SeededRng::new(calibration.seed);
+        let mut sum = 0.0;
+        for _ in 0..calibration.steps {
+            let delta = spsa_delta(&mut rng, start.len());
+            let plus = spsa_point(start, &delta, self.c, false, self.bounds.as_ref());
+            let minus = spsa_point(start, &delta, self.c, true, self.bounds.as_ref());
+            let (f_plus, _) = ev.call(&plus, false)?;
+            let (f_minus, _) = ev.call(&minus, false)?;
+            sum += (f_plus - f_minus).abs() / (2.0 * self.c);
+        }
+        let mean = sum / calibration.steps as f64;
+        if mean == 0.0 {
+            return Err(invalid(
+                "calibration found a flat cost at start (mean slope 0); set `a` instead",
+            ));
+        }
+        let a = calibration.target_magnitude * (self.big_a + 1.0).powf(self.alpha) / mean;
+        if !(a.is_finite() && a > 0.0) {
+            return Err(invalid(format!(
+                "calibration gave a = {a}, which is not positive and finite"
+            )));
+        }
+        Ok(a)
+    }
+
+    /// A copy with `a` calibrated from `cost` at `start` and `calibration` cleared, so
+    /// `self.minimize(cost, start)` is `self.calibrated(cost, start)?.minimize(cost,
+    /// start)` apart from the count of evaluations. Without `calibration` it is an
+    /// unchanged copy and evaluates nothing.
+    pub fn calibrated<E>(
+        &self,
+        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        start: &[f64],
+    ) -> Result<Spsa, OptimizeError<E>> {
+        self.check_options(start)?;
+        let Some(calibration) = &self.calibration else {
+            return Ok(self.clone());
+        };
+        let mut ev = Evaluator {
+            cost,
+            n: start.len(),
+            count: 0,
+        };
+        let a = self.calibrate(calibration, &mut ev, start)?;
+        Ok(Spsa {
+            a,
+            calibration: None,
+            ..self.clone()
+        })
     }
 }
 
@@ -752,68 +890,76 @@ impl Optimizer for Spsa {
         cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
-        positive("a", self.a)?;
-        positive("c", self.c)?;
-        non_negative("big_a", self.big_a)?;
-        positive("alpha", self.alpha)?;
-        positive("gamma", self.gamma)?;
-        check_start(start)?;
-        check_bounds(self.bounds.as_ref(), start)?;
+        if self.calibration.is_none() {
+            positive("a", self.a)?;
+        }
+        self.check_options(start)?;
 
         let mut ev = Evaluator {
             cost,
             n: start.len(),
             count: 0,
         };
+        let gain = match &self.calibration {
+            Some(calibration) => self.calibrate(calibration, &mut ev, start)?,
+            None => self.a,
+        };
+        let r = self.resamplings;
+        let bounds = self.bounds.as_ref();
         let mut rng = SeededRng::new(self.seed);
         let mut x = start.to_vec();
         let mut history = Vec::new();
         for k in 0..self.max_iterations {
             let kf = k as f64;
-            let a_k = self.a / (self.big_a + kf + 1.0).powf(self.alpha);
+            let a_k = gain / (self.big_a + kf + 1.0).powf(self.alpha);
             let c_k = self.c / (kf + 1.0).powf(self.gamma);
-            let delta: Vec<f64> = (0..x.len())
-                .map(|_| if rng.next_u64() & 1 == 0 { -1.0 } else { 1.0 })
-                .collect();
-            let (plus, minus): (Vec<f64>, Vec<f64>) = if let Some(bounds) = &self.bounds {
-                let plus = x
-                    .iter()
-                    .zip(&delta)
-                    .zip(bounds.lower.iter().zip(&bounds.upper))
-                    .map(|((v, d), (&lo, &hi))| clip_value(v + c_k * d, lo, hi))
-                    .collect();
-                let minus = x
-                    .iter()
-                    .zip(&delta)
-                    .zip(bounds.lower.iter().zip(&bounds.upper))
-                    .map(|((v, d), (&lo, &hi))| clip_value(v - c_k * d, lo, hi))
-                    .collect();
-                (plus, minus)
-            } else {
-                let plus = x.iter().zip(&delta).map(|(v, d)| v + c_k * d).collect();
-                let minus = x.iter().zip(&delta).map(|(v, d)| v - c_k * d).collect();
-                (plus, minus)
-            };
-            let (f_plus, _) = ev.call(&plus, false)?;
-            let (f_minus, _) = ev.call(&minus, false)?;
+            let deltas: Vec<Vec<f64>> = (0..r).map(|_| spsa_delta(&mut rng, x.len())).collect();
+            // Sums start from their first term, not from 0.0, so that with r = 1 the
+            // value and the estimate round (and sign their zeros) exactly as M14's.
+            let mut value_sum = 0.0;
+            let mut estimate = Vec::new();
+            for (j, delta) in deltas.iter().enumerate() {
+                let plus = spsa_point(&x, delta, c_k, false, bounds);
+                let minus = spsa_point(&x, delta, c_k, true, bounds);
+                let (f_plus, _) = ev.call(&plus, false)?;
+                let (f_minus, _) = ev.call(&minus, false)?;
+                // 1/Δᵢ = Δᵢ for a ±1 draw.
+                let slope = (f_plus - f_minus) / (2.0 * c_k);
+                if j == 0 {
+                    value_sum = f_plus + f_minus;
+                    estimate = delta.iter().map(|d| slope * d).collect();
+                } else {
+                    // In evaluation order: (s + f₊) + f₋.
+                    value_sum += f_plus;
+                    value_sum += f_minus;
+                    for (gi, d) in estimate.iter_mut().zip(delta) {
+                        *gi += slope * d;
+                    }
+                }
+            }
+            let rf = r as f64;
+            for gi in &mut estimate {
+                *gi /= rf;
+            }
             history.push(Step {
                 iteration: k,
-                value: 0.5 * (f_plus + f_minus),
+                value: value_sum / (2.0 * rf),
                 gradient_norm: None,
             });
-            // 1/Δᵢ = Δᵢ for a ±1 draw.
-            let slope = (f_plus - f_minus) / (2.0 * c_k);
-            if let Some(bounds) = &self.bounds {
-                for ((xi, di), (&lo, &hi)) in x
-                    .iter_mut()
-                    .zip(&delta)
-                    .zip(bounds.lower.iter().zip(&bounds.upper))
-                {
-                    *xi = clip_value(*xi - a_k * slope * di, lo, hi);
+            match bounds {
+                Some(bounds) => {
+                    for ((xi, gi), (&lo, &hi)) in x
+                        .iter_mut()
+                        .zip(&estimate)
+                        .zip(bounds.lower.iter().zip(&bounds.upper))
+                    {
+                        *xi = clip_value(*xi - a_k * gi, lo, hi);
+                    }
                 }
-            } else {
-                for (xi, di) in x.iter_mut().zip(&delta) {
-                    *xi -= a_k * slope * di;
+                None => {
+                    for (xi, gi) in x.iter_mut().zip(&estimate) {
+                        *xi -= a_k * gi;
+                    }
                 }
             }
         }
