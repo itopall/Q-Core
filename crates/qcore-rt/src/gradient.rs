@@ -4,6 +4,8 @@
 //! D1–D3): exact and shot-based Hessians, the metric tensor and the natural gradient.
 
 use crate::estimate::{estimate_with_options, EstimateError, EstimateOptions};
+use crate::linalg;
+use crate::optimize::Evaluation;
 use qcore_ir::{Angle, Circuit, Gate, Observable, Op};
 use qcore_sim::{Backend, SeededRng, SimError, SimOptions, StateVector};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -158,7 +160,8 @@ pub fn natural_gradient(
     for i in 0..n {
         a[i * n + i] += regularization;
     }
-    let direction = cholesky_solve(&a, &gradient, n)?;
+    let l = linalg::cholesky(&a, n).map_err(|pivot| SimError::NotPositiveDefinite { pivot })?;
+    let direction = linalg::cholesky_solve(&l, &gradient, n);
     Ok(NaturalGradient {
         value,
         gradient,
@@ -167,45 +170,18 @@ pub fn natural_gradient(
     })
 }
 
-/// Solves `A x = b` for a symmetric row-major `n × n` matrix `A` by `A = L Lᵀ`, refusing a
-/// pivot at or below `1e-12` times the largest diagonal entry.
-fn cholesky_solve(a: &[f64], b: &[f64], n: usize) -> Result<Vec<f64>, SimError> {
-    let scale = (0..n).map(|i| a[i * n + i].abs()).fold(0.0, f64::max);
-    let floor = 1e-12 * scale;
-    let mut l = vec![0.0; n * n];
-    for i in 0..n {
-        for j in 0..=i {
-            let mut sum = a[i * n + j];
-            for k in 0..j {
-                sum -= l[i * n + k] * l[j * n + k];
-            }
-            if i == j {
-                if sum.is_nan() || sum <= floor {
-                    return Err(SimError::NotPositiveDefinite { pivot: i });
-                }
-                l[i * n + i] = sum.sqrt();
-            } else {
-                l[i * n + j] = sum / l[j * n + j];
-            }
-        }
-    }
-    let mut y = vec![0.0; n];
-    for i in 0..n {
-        let mut sum = b[i];
-        for k in 0..i {
-            sum -= l[i * n + k] * y[k];
-        }
-        y[i] = sum / l[i * n + i];
-    }
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        let mut sum = y[i];
-        for k in i + 1..n {
-            sum -= l[k * n + i] * x[k];
-        }
-        x[i] = sum / l[i * n + i];
-    }
-    Ok(x)
+/// `⟨O⟩`, its gradient and the metric tensor of the final state of `circuit` at
+/// `values`, as one [`Evaluation`]: the cost of a quantum natural-gradient run
+/// (`docs/natural-gradient-newton.md` D1). It calls [`gradient`] and then
+/// [`metric_tensor`], as [`natural_gradient`] does, and fails as they do.
+pub fn metric_evaluation(
+    circuit: &Circuit,
+    observable: &Observable,
+    values: &[f64],
+) -> Result<Evaluation, SimError> {
+    let Gradient { value, gradient } = gradient(circuit, observable, values)?;
+    let metric = metric_tensor(circuit, values)?;
+    Ok(Evaluation::with_metric(value, gradient, metric))
 }
 
 /// A shot-based Hessian from the second-order parameter-shift rule.

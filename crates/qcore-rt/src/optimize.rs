@@ -6,7 +6,7 @@
 //! the same cost function, start and options give the same result bit for bit. SPSA's
 //! only randomness is its own [`SeededRng`].
 
-use qcore_sim::SeededRng;
+use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
 /// The value of a cost function at one point, and its gradient when it can give one.
@@ -15,6 +15,13 @@ pub struct Evaluation {
     pub value: f64,
     /// One entry per parameter, or `None` for a value-only cost.
     pub gradient: Option<Vec<f64>>,
+    /// The metric tensor `g`, row-major `P × P`, or `None`. Read only by the quantum
+    /// natural-gradient optimizer (`docs/natural-gradient-newton.md` D1), which reads
+    /// its lower triangle.
+    pub metric: Option<Vec<f64>>,
+    /// The Hessian, row-major `P × P`, or `None`. Read only by the Newton optimizer
+    /// (`docs/natural-gradient-newton.md` D1), which reads its lower triangle.
+    pub hessian: Option<Vec<f64>>,
 }
 
 impl Evaluation {
@@ -23,6 +30,8 @@ impl Evaluation {
         Self {
             value,
             gradient: None,
+            metric: None,
+            hessian: None,
         }
     }
 
@@ -31,7 +40,37 @@ impl Evaluation {
         Self {
             value,
             gradient: Some(gradient),
+            metric: None,
+            hessian: None,
         }
+    }
+
+    /// A value with its gradient and the metric tensor (row-major `P × P`).
+    pub fn with_metric(value: f64, gradient: Vec<f64>, metric: Vec<f64>) -> Self {
+        Self {
+            value,
+            gradient: Some(gradient),
+            metric: Some(metric),
+            hessian: None,
+        }
+    }
+
+    /// A value with its gradient and the Hessian (row-major `P × P`).
+    pub fn with_hessian(value: f64, gradient: Vec<f64>, hessian: Vec<f64>) -> Self {
+        Self {
+            value,
+            gradient: Some(gradient),
+            metric: None,
+            hessian: Some(hessian),
+        }
+    }
+}
+
+/// The value, gradient and Hessian of [`crate::hessian`], so
+/// `qcore_rt::hessian(..).map(Evaluation::from)` is a Newton cost.
+impl From<Hessian> for Evaluation {
+    fn from(h: Hessian) -> Self {
+        Self::with_hessian(h.value, h.gradient, h.hessian)
     }
 }
 
@@ -88,8 +127,17 @@ pub enum OptimizeError<E> {
     Cost(E),
     /// A gradient-based optimizer got a value-only evaluation.
     GradientRequired,
-    /// A gradient whose length is not the number of parameters.
+    /// The quantum natural-gradient optimizer got an evaluation without a metric.
+    MetricRequired,
+    /// The Newton optimizer got an evaluation without a Hessian.
+    HessianRequired,
+    /// A gradient whose length is not the number of parameters `P`, or a metric or
+    /// Hessian whose length is not `P²`.
     DimensionMismatch { expected: usize, got: usize },
+    /// A matrix the optimizer factorises (`g + εI` for the natural gradient) is not
+    /// positive definite: the Cholesky pivot `pivot` is not above `1e-12` times the
+    /// largest diagonal entry.
+    NotPositiveDefinite { pivot: usize },
     /// A parameter, value or gradient that is not finite.
     NonFinite,
     /// An option out of range, or an empty start.
@@ -101,8 +149,14 @@ impl<E: fmt::Display> fmt::Display for OptimizeError<E> {
         match self {
             Self::Cost(e) => write!(f, "cost function failed: {e}"),
             Self::GradientRequired => write!(f, "this optimizer needs a gradient"),
-            Self::DimensionMismatch { expected, got } => {
-                write!(f, "gradient has {got} entries for {expected} parameters")
+            Self::MetricRequired => write!(f, "this optimizer needs a metric tensor"),
+            Self::HessianRequired => write!(f, "this optimizer needs a Hessian"),
+            Self::DimensionMismatch { expected, got } => write!(
+                f,
+                "gradient, metric or Hessian has {got} entries, expected {expected}"
+            ),
+            Self::NotPositiveDefinite { pivot } => {
+                write!(f, "matrix is not positive definite at pivot {pivot}")
             }
             Self::NonFinite => write!(f, "a parameter, value or gradient is not finite"),
             Self::InvalidOptions(m) => write!(f, "invalid options: {m}"),
@@ -278,9 +332,56 @@ struct Evaluator<'a, E> {
     count: usize,
 }
 
+/// The second-order part an optimizer reads from an [`Evaluation`].
+// Used by the natural-gradient and Newton optimizers (M24 delivery steps 3 and 4).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecondOrder {
+    Metric,
+    Hessian,
+}
+
 impl<E> Evaluator<'_, E> {
     /// The value, and the gradient when `need_gradient` (an empty vector otherwise).
     fn call(&mut self, x: &[f64], need_gradient: bool) -> Result<(f64, Vec<f64>), Failure<E>> {
+        let evaluation = self.evaluate(x)?;
+        if !need_gradient {
+            return Ok((evaluation.value, Vec::new()));
+        }
+        let gradient = self.checked_gradient(evaluation.gradient)?;
+        Ok((evaluation.value, gradient))
+    }
+
+    /// The value, the gradient and the metric or Hessian (`P²` entries, row-major),
+    /// each checked for presence, length and finite entries, in that order.
+    // Used by the natural-gradient and Newton optimizers (M24 delivery steps 3 and 4).
+    #[allow(dead_code)]
+    fn call_second_order(
+        &mut self,
+        x: &[f64],
+        need: SecondOrder,
+    ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
+        let evaluation = self.evaluate(x)?;
+        let gradient = self.checked_gradient(evaluation.gradient)?;
+        let matrix = match need {
+            SecondOrder::Metric => evaluation.metric.ok_or(OptimizeError::MetricRequired)?,
+            SecondOrder::Hessian => evaluation.hessian.ok_or(OptimizeError::HessianRequired)?,
+        };
+        let expected = self.n * self.n;
+        if matrix.len() != expected {
+            return Err(OptimizeError::DimensionMismatch {
+                expected,
+                got: matrix.len(),
+            });
+        }
+        if matrix.iter().any(|v| !v.is_finite()) {
+            return Err(OptimizeError::NonFinite);
+        }
+        Ok((evaluation.value, gradient, matrix))
+    }
+
+    /// One counted call of the cost at a finite `x`, with a finite value.
+    fn evaluate(&mut self, x: &[f64]) -> Result<Evaluation, Failure<E>> {
         if x.iter().any(|v| !v.is_finite()) {
             return Err(OptimizeError::NonFinite);
         }
@@ -289,10 +390,12 @@ impl<E> Evaluator<'_, E> {
         if !evaluation.value.is_finite() {
             return Err(OptimizeError::NonFinite);
         }
-        if !need_gradient {
-            return Ok((evaluation.value, Vec::new()));
-        }
-        let gradient = evaluation.gradient.ok_or(OptimizeError::GradientRequired)?;
+        Ok(evaluation)
+    }
+
+    /// The gradient of an evaluation: present, `P` entries, all finite.
+    fn checked_gradient(&self, gradient: Option<Vec<f64>>) -> Result<Vec<f64>, Failure<E>> {
+        let gradient = gradient.ok_or(OptimizeError::GradientRequired)?;
         if gradient.len() != self.n {
             return Err(OptimizeError::DimensionMismatch {
                 expected: self.n,
@@ -302,7 +405,7 @@ impl<E> Evaluator<'_, E> {
         if gradient.iter().any(|v| !v.is_finite()) {
             return Err(OptimizeError::NonFinite);
         }
-        Ok((evaluation.value, gradient))
+        Ok(gradient)
     }
 }
 
@@ -1556,5 +1659,82 @@ impl NelderMead {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::convert::Infallible;
+
+    /// Calls `call_second_order` once on a cost that always returns `evaluation`.
+    fn check(
+        evaluation: Evaluation,
+        need: SecondOrder,
+    ) -> Result<(f64, Vec<f64>, Vec<f64>), OptimizeError<Infallible>> {
+        let mut cost = |_: &[f64]| -> Result<Evaluation, Infallible> { Ok(evaluation.clone()) };
+        let mut ev = Evaluator {
+            cost: &mut cost,
+            n: 2,
+            count: 0,
+        };
+        ev.call_second_order(&[0.0, 0.0], need)
+    }
+
+    const M: [f64; 4] = [2.0, 0.5, 0.5, 1.0];
+
+    #[test]
+    fn second_order_parts_are_returned() {
+        let (v, g, m) = check(
+            Evaluation::with_metric(1.5, vec![0.1, 0.2], M.to_vec()),
+            SecondOrder::Metric,
+        )
+        .unwrap();
+        assert_eq!((v, g, m), (1.5, vec![0.1, 0.2], M.to_vec()));
+        let (_, _, h) = check(
+            Evaluation::with_hessian(1.5, vec![0.1, 0.2], M.to_vec()),
+            SecondOrder::Hessian,
+        )
+        .unwrap();
+        assert_eq!(h, M.to_vec());
+    }
+
+    #[test]
+    fn a_missing_part_is_named() {
+        let metric_only = Evaluation::with_metric(1.0, vec![0.0, 0.0], M.to_vec());
+        let hessian_only = Evaluation::with_hessian(1.0, vec![0.0, 0.0], M.to_vec());
+        assert!(matches!(
+            check(hessian_only, SecondOrder::Metric),
+            Err(OptimizeError::MetricRequired)
+        ));
+        assert!(matches!(
+            check(metric_only, SecondOrder::Hessian),
+            Err(OptimizeError::HessianRequired)
+        ));
+        assert!(matches!(
+            check(Evaluation::value_only(1.0), SecondOrder::Hessian),
+            Err(OptimizeError::GradientRequired)
+        ));
+    }
+
+    #[test]
+    fn a_matrix_of_the_wrong_length_is_a_mismatch() {
+        let short = Evaluation::with_hessian(1.0, vec![0.0, 0.0], vec![1.0, 0.0, 1.0]);
+        assert!(matches!(
+            check(short, SecondOrder::Hessian),
+            Err(OptimizeError::DimensionMismatch {
+                expected: 4,
+                got: 3
+            })
+        ));
+    }
+
+    #[test]
+    fn a_non_finite_matrix_entry_is_refused() {
+        let nan = Evaluation::with_metric(1.0, vec![0.0, 0.0], vec![1.0, f64::NAN, 0.0, 1.0]);
+        assert!(matches!(
+            check(nan, SecondOrder::Metric),
+            Err(OptimizeError::NonFinite)
+        ));
     }
 }
