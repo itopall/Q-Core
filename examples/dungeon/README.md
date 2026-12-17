@@ -103,7 +103,8 @@ A run is saved as a text file in `user://runs/` when it ends (on Enter) or on
 **F8**. The format is hand-written and adds no dependency:
 
 ```text
-dungeon-run 1
+dungeon-run 2
+rules <game-rules version>
 godot <Godot version>
 seed <run seed>
 inputs m:N m:E a:S w p ...
@@ -123,9 +124,13 @@ director
 - A file written by a different Godot version gets a warning, because the map
   comes from Godot's generator. `QCoreDirector.replay` itself rejects a log
   from a different Q-Core version.
-- A run file replays only under the game rules it was recorded with. After a
-  tuning change (such as #297), an older file fails F9 at the first input that
-  no longer applies.
+- A run file replays only under the game rules it was recorded with. The
+  `rules` line holds `RunState.RULES_VERSION`, and a file saved under other
+  rules is rejected at line 2 before any replay: `run file was saved with rules
+  version X, this build uses Y`. A file in the older `dungeon-run 1` format has
+  no rules line and is rejected at line 1 with `run file has no rules version`.
+  Bump `RULES_VERSION` with every change that can make saved inputs replay
+  differently (`docs/dungeon.md`, D6).
 
 ## How a run stays reproducible
 
@@ -180,7 +185,8 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
 - The run files of the winning and the losing bot runs pass both checks. A
   saved file reads back unchanged. A tampered decision is rejected at exactly
   the changed line. A changed input fails the full-run replay. A file without
-  the header is rejected at line 1.
+  the header is rejected at line 1. A file with another rules version, or with
+  none, is rejected by name at the rules line or the header.
 - `scenes/main.tscn` loads and shows the new-run screen. Starting seed 42
   hides it, and Space spends a turn. F3 and F4 turn on the overlays. F9 reports
   the replay OK, and F10 shows the rejection at the changed line. P without
