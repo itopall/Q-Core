@@ -637,8 +637,8 @@ Known follow-ups:
   reference pins its iterates), CMA-ES and population optimizers, L-BFGS-B, adaptive
   shot schedules and automatic choice of the gradient method (they need a cost that
   takes a shot budget), and an optimizer that consumes the metric or the Hessian
-  (natural gradient, Newton) stay out. `strong_wolfe_search` is a `#[doc(hidden)]`
-  hook for the SciPy fixture tests; making it a documented API is the owner's call.
+  (natural gradient, Newton) stay out. `strong_wolfe_search` stays a `#[doc(hidden)]`
+  hook for the SciPy fixture tests, not stable API (owner's decision, #364).
 - Density matrix: with fusion on, noisy gates fold into superoperator passes (#139,
   decision 6, `docs/benchmarks/density-matrix-fold.md`), after the batched 16×16
   error kernel (#93, `docs/benchmarks/density-matrix-noise.md`). Noisy runs now cost

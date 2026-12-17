@@ -294,8 +294,7 @@ Where the delivery departs from or adds to D1–D8:
   entry and does not count, as in SciPy.
 - **Strong-Wolfe search as a hook.** `strong_wolfe_search` is `#[doc(hidden)] pub` so
   the fixture tests can drive it with SciPy's points and directions; D1 does not list
-  it, and whether it becomes documented API is open (`docs/DESIGN.md`, known
-  follow-ups). Trial steps after a cubic step differ from SciPy by a few ULP (about
+  it, and the owner decided it stays a hidden hook, not stable API (#364). Trial steps after a cubic step differ from SciPy by a few ULP (about
   1.3e-18 in `α`), because NumPy's `np.dot` in `_cubicmin` fuses a product and
   Q-Core never uses FMA; D6's 1e-12 margin covers it.
 - **Bounds with momentum.** Gradient descent sets its velocity to the step actually
