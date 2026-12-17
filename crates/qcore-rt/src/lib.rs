@@ -3,6 +3,7 @@
 
 mod estimate;
 mod gradient;
+mod linalg;
 pub mod optimize;
 mod session;
 
@@ -11,8 +12,8 @@ pub use estimate::{
     EstimateError, EstimateOptions, Grouping,
 };
 pub use gradient::{
-    gradient, hessian, metric_tensor, natural_gradient, parameter_shift, parameter_shift_hessian,
-    Gradient, Hessian, NaturalGradient, ShiftGradient, ShiftHessian,
+    gradient, hessian, metric_evaluation, metric_tensor, natural_gradient, parameter_shift,
+    parameter_shift_hessian, Gradient, Hessian, NaturalGradient, ShiftGradient, ShiftHessian,
 };
 pub use session::Session;
 
