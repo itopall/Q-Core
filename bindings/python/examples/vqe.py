@@ -1,4 +1,5 @@
-"""A small VQE: L-BFGS on exact (adjoint) gradients, then SPSA on shot-based energies."""
+"""A small VQE: L-BFGS on exact (adjoint) gradients, then SPSA on shot-based energies,
+plain and with gain calibration and resampling."""
 
 import math
 
@@ -40,5 +41,20 @@ noisy = qcore.minimize(energy, start, method="spsa", a=0.6, max_iterations=300, 
 exact, _ = qcore.gradient(ansatz, hamiltonian, list(noisy.x))
 print(
     f"SPSA energy estimate (4000 shots): {noisy.value:.4f} ± {std_error:.4f}; "
+    f"exact at its parameters: {exact:.4f}"
+)
+
+
+# Calibration picks `a` from 10 perturbations at the start (first step about 0.3 per
+# parameter) and `resamplings=2` averages two perturbations per step: half the
+# iterations for about the same number of evaluations, and no `a` tuned by hand.
+calls = 0
+calibrated = qcore.minimize(
+    energy, start, method="spsa", max_iterations=150, seed=5, resamplings=2,
+    calibration_steps=10, target_magnitude=0.3, calibration_seed=3,
+)
+exact, _ = qcore.gradient(ansatz, hamiltonian, list(calibrated.x))
+print(
+    f"calibrated SPSA, 2 resamplings: {calibrated.value:.4f} ± {std_error:.4f}; "
     f"exact at its parameters: {exact:.4f}"
 )

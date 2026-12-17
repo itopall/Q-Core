@@ -391,6 +391,25 @@ class MinimizeTests(unittest.TestCase):
         self.assertLessEqual(abs(r.value - exact), 5 * last["std_error"])
         self.assertLess(exact, -1.3)
 
+    def test_vqe_with_calibrated_resampled_spsa(self):
+        ansatz, hamiltonian = vqe_problem()
+        calls = [0]
+        last = {}
+
+        def energy(x):
+            calls[0] += 1
+            e = qcore.estimate(ansatz.bind(x), hamiltonian, shots=4000, seed=1000 + calls[0])
+            last["std_error"] = e["std_error"]
+            return e["value"]
+
+        r = qcore.minimize(energy, [0.5, -0.5, 0.5, -0.5], method="spsa",
+                           max_iterations=150, seed=5, resamplings=2, calibration_steps=10,
+                           target_magnitude=0.3, calibration_seed=3)
+        self.assertEqual(r.evaluations, 2 * 10 + 2 * 2 * 150 + 1)
+        exact, _ = qcore.gradient(ansatz, hamiltonian, list(r.x))
+        self.assertLessEqual(abs(r.value - exact), 5 * last["std_error"])
+        self.assertLess(exact, -1.3)
+
     def test_errors(self):
         with self.assertRaisesRegex(ValueError, "unknown method"):
             qcore.minimize(quadratic([1.0]), [1.0], method="bfgs")

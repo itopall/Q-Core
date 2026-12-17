@@ -7,6 +7,51 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M22, optimizers beyond M14, designed in
+[docs/optimizer-extensions.md](docs/optimizer-extensions.md)
+([#349](https://github.com/itopall/Q-Core/issues/349)). Every addition is off by
+default: with default options each M14 optimizer gives the same result bit for bit.
+
+**Breaking changes** (allowed before 1.0): `StopReason` gains `SimplexTolerance` and
+`MaxEvaluations`, so an exhaustive `match` on it needs new arms; `GradientDescent`,
+`Adam` and `Spsa` gain a `bounds` field, `Lbfgs` a `line_search` field and `Spsa`
+`resamplings` and `calibration` fields, so a struct literal without
+`..Default::default()` no longer compiles.
+
+### Added
+
+- **Box bounds** ([#350](https://github.com/itopall/Q-Core/issues/350),
+  [#351](https://github.com/itopall/Q-Core/pull/351)): `Bounds` (one closed interval
+  per parameter, either side open) for gradient descent, Adam and SPSA by projection;
+  the cost never sees a point outside the box, the gradient tolerance reads the
+  projected gradient, and a start outside the box is `InvalidOptions`. L-BFGS takes no
+  bounds.
+- **Nelder–Mead** ([#353](https://github.com/itopall/Q-Core/issues/353),
+  [#357](https://github.com/itopall/Q-Core/pull/357)): `NelderMead` behind
+  `Optimizer`, following SciPy 1.15.3's `_minimize_neldermead` step for step
+  (standard and adaptive coefficients, initial simplex, bounds), checked against
+  `fixtures/scipy/nelder_mead.json` within 1e-12; it stops before an evaluation that
+  would pass `max_evaluations`, leaving a consistent simplex.
+- **Strong-Wolfe line search for L-BFGS**
+  ([#354](https://github.com/itopall/Q-Core/issues/354),
+  [#355](https://github.com/itopall/Q-Core/pull/355)): `LineSearch::StrongWolfe`
+  beside the Armijo default, SciPy's `scalar_search_wolfe2` with its zoom, checked
+  against `fixtures/scipy/wolfe.json`; `strong_wolfe_search` is public.
+- **SPSA gain calibration and resampling**
+  ([#352](https://github.com/itopall/Q-Core/issues/352),
+  [#356](https://github.com/itopall/Q-Core/pull/356)): `Spsa::resamplings` averages
+  `r` perturbations per step; `SpsaCalibration` (and `Spsa::calibrated`) sets `a` from
+  the cost at the start so that the first step moves each parameter by about
+  `target_magnitude`, from its own seeded stream so the iteration draws are unchanged.
+- **Python API, VQE example and guide**
+  ([#358](https://github.com/itopall/Q-Core/issues/358)):
+  `qcore.minimize(method="nelder_mead")`, `bounds=[(lower, upper), ...]` (`None` for an
+  open side; a `ValueError` with `"lbfgs"`), `line_search="strong_wolfe"`, and SPSA's
+  `resamplings`, `calibration_steps`, `target_magnitude` and `calibration_seed`;
+  `reason` gains `"simplex_tolerance"` and `"max_evaluations"`. `vqe.py` and `vqe.rs`
+  add a calibrated SPSA run with two resamplings, and the expectation and Rust guide
+  pages describe the new options.
+
 ## [0.15.0] — 2026-12-17
 
 Milestones M18 to M21 and M23 ship together: the first game consumer (a Godot extension
