@@ -1,6 +1,6 @@
-//! Optimizers for variational algorithms (`docs/optimizers.md`): gradient descent with
-//! momentum, Adam, L-BFGS and SPSA behind one [`Optimizer`] interface over a cost
-//! function.
+//! Optimizers for variational algorithms (`docs/optimizers.md`,
+//! `docs/optimizer-extensions.md`): gradient descent with momentum, Adam, L-BFGS, SPSA
+//! and Nelder–Mead behind one [`Optimizer`] interface over a cost function.
 //!
 //! Every optimizer is single-threaded sequential `f64` arithmetic in a fixed order, so
 //! the same cost function, start and options give the same result bit for bit. SPSA's
@@ -44,6 +44,11 @@ pub enum StopReason {
     ValueTolerance,
     /// The iteration limit, or (L-BFGS) a line search that found no acceptable step.
     MaxIterations,
+    /// Nelder–Mead: the simplex is within `xatol` of its best vertex in every component
+    /// and its values within `fatol` of the best value.
+    SimplexTolerance,
+    /// Nelder–Mead: the next evaluation would pass `max_evaluations`.
+    MaxEvaluations,
 }
 
 /// One entry of [`OptimizeResult::history`].
@@ -347,7 +352,9 @@ fn finish(
         evaluations,
         converged: matches!(
             reason,
-            StopReason::GradientTolerance | StopReason::ValueTolerance
+            StopReason::GradientTolerance
+                | StopReason::ValueTolerance
+                | StopReason::SimplexTolerance
         ),
         reason,
         history,
@@ -1190,5 +1197,364 @@ impl Optimizer for Spsa {
             StopReason::MaxIterations,
             history,
         ))
+    }
+}
+
+/// The Nelder–Mead downhill simplex method, value only (a gradient the cost returns is
+/// ignored). It follows SciPy 1.15.3's `_minimize_neldermead` step for step, with its
+/// arithmetic in the same order (`docs/optimizer-extensions.md`, D2).
+#[derive(Clone, Debug)]
+pub struct NelderMead {
+    /// Gao and Han's dimension-dependent coefficients instead of the standard ones.
+    pub adaptive: bool,
+    /// Stop when every component of every vertex is within `xatol` of the best vertex…
+    pub xatol: f64,
+    /// …and every vertex value is within `fatol` of the best value.
+    pub fatol: f64,
+    /// Limit on completed simplex updates. With both limits `None`, SciPy's defaults
+    /// apply: `200·n − 1` updates (SciPy's `maxiter = 200·n`, its count starting at 1)
+    /// and `200·n` evaluations. A limit that is set applies alone.
+    pub max_iterations: Option<usize>,
+    /// Limit on cost evaluations, the initial simplex included; at least `n + 1`. The
+    /// run stops before an evaluation that would pass it.
+    pub max_evaluations: Option<usize>,
+    /// `n + 1` vertices of length `n` replacing the default simplex around `start`.
+    pub initial_simplex: Option<Vec<Vec<f64>>>,
+    /// Optional box bounds: trial points are clipped to the box before evaluation.
+    pub bounds: Option<Bounds>,
+}
+
+impl Default for NelderMead {
+    fn default() -> Self {
+        Self {
+            adaptive: false,
+            xatol: 1e-4,
+            fatol: 1e-4,
+            max_iterations: None,
+            max_evaluations: None,
+            initial_simplex: None,
+            bounds: None,
+        }
+    }
+}
+
+/// Reflection, expansion, contraction and shrink coefficients `(ρ, χ, ψ, σ)`.
+struct SimplexCoefficients {
+    rho: f64,
+    chi: f64,
+    psi: f64,
+    sigma: f64,
+}
+
+impl SimplexCoefficients {
+    fn new(adaptive: bool, n: usize) -> Self {
+        if adaptive {
+            // SciPy: `dim = float(len(x0))`, then the expressions below in this order.
+            let dim = n as f64;
+            Self {
+                rho: 1.0,
+                chi: 1.0 + 2.0 / dim,
+                psi: 0.75 - 1.0 / (2.0 * dim),
+                sigma: 1.0 - 1.0 / dim,
+            }
+        } else {
+            Self {
+                rho: 1.0,
+                chi: 2.0,
+                psi: 0.5,
+                sigma: 0.5,
+            }
+        }
+    }
+}
+
+fn clip_point(x: &mut [f64], bounds: Option<&Bounds>) {
+    if let Some(bounds) = bounds {
+        for ((xi, &lo), &hi) in x.iter_mut().zip(&bounds.lower).zip(&bounds.upper) {
+            *xi = clip_value(*xi, lo, hi);
+        }
+    }
+}
+
+/// `a·x̄ − b·v` component-wise, SciPy's `a * xbar - b * sim[-1]`.
+fn affine(a: f64, xbar: &[f64], b: f64, v: &[f64]) -> Vec<f64> {
+    xbar.iter().zip(v).map(|(x, w)| a * x - b * w).collect()
+}
+
+/// Sorts the vertices by value with a stable sort (equal values keep their order).
+fn sort_simplex(sim: &mut Vec<Vec<f64>>, fsim: &mut Vec<f64>) {
+    let mut order: Vec<usize> = (0..fsim.len()).collect();
+    // The values are finite (the evaluator rejects others), so `partial_cmp` always
+    // answers; `Equal` keeps `-0.0` and `0.0` tied, as NumPy's comparison does.
+    order.sort_by(|&a, &b| {
+        fsim[a]
+            .partial_cmp(&fsim[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    *sim = order.iter().map(|&j| sim[j].clone()).collect();
+    *fsim = order.iter().map(|&j| fsim[j]).collect();
+}
+
+impl NelderMead {
+    /// The `(max updates, max evaluations)` pair after SciPy's defaulting rules.
+    fn limits(&self, n: usize) -> (usize, usize) {
+        let default = n.saturating_mul(200);
+        match (self.max_iterations, self.max_evaluations) {
+            (None, None) => (default - 1, default),
+            (Some(m), None) => (m, usize::MAX),
+            (None, Some(e)) => (usize::MAX, e),
+            (Some(m), Some(e)) => (m, e),
+        }
+    }
+
+    /// The initial simplex, before bounds are applied.
+    fn initial<E>(&self, start: &[f64]) -> Result<Vec<Vec<f64>>, Failure<E>> {
+        let n = start.len();
+        if let Some(given) = &self.initial_simplex {
+            if given.len() != n + 1 || given.iter().any(|v| v.len() != n) {
+                return Err(invalid(format!(
+                    "initial_simplex must have {} vertices of length {n}",
+                    n + 1
+                )));
+            }
+            if given.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(OptimizeError::NonFinite);
+            }
+            return Ok(given.clone());
+        }
+        let mut sim = vec![start.to_vec()];
+        for k in 0..n {
+            let mut y = start.to_vec();
+            y[k] = if y[k] != 0.0 {
+                (1.0 + 0.05) * y[k]
+            } else {
+                0.00025
+            };
+            sim.push(y);
+        }
+        Ok(sim)
+    }
+}
+
+/// Evaluates `x` unless the evaluation limit is reached (`None` then).
+fn limited_value<E>(
+    ev: &mut Evaluator<'_, E>,
+    x: &[f64],
+    limit: usize,
+) -> Result<Option<f64>, Failure<E>> {
+    if ev.count >= limit {
+        return Ok(None);
+    }
+    ev.call(x, false).map(|(value, _)| Some(value))
+}
+
+/// One simplex update on a sorted simplex. `Ok(false)` when it stopped before an
+/// evaluation that would pass `limit`; the simplex then holds only evaluated vertices.
+fn simplex_update<E>(
+    sim: &mut [Vec<f64>],
+    fsim: &mut [f64],
+    ev: &mut Evaluator<'_, E>,
+    c: &SimplexCoefficients,
+    bounds: Option<&Bounds>,
+    limit: usize,
+) -> Result<bool, Failure<E>> {
+    let n = sim.len() - 1;
+    // SciPy: `np.add.reduce(sim[:-1], 0) / N`, rows added in vertex order.
+    let mut xbar = sim[0].clone();
+    for vertex in &sim[1..n] {
+        for (s, v) in xbar.iter_mut().zip(vertex) {
+            *s += v;
+        }
+    }
+    let nf = n as f64;
+    for s in &mut xbar {
+        *s /= nf;
+    }
+    let worst = sim[n].clone();
+
+    let mut xr = affine(1.0 + c.rho, &xbar, c.rho, &worst);
+    clip_point(&mut xr, bounds);
+    let Some(fxr) = limited_value(ev, &xr, limit)? else {
+        return Ok(false);
+    };
+
+    if fxr < fsim[0] {
+        let mut xe = affine(1.0 + c.rho * c.chi, &xbar, c.rho * c.chi, &worst);
+        clip_point(&mut xe, bounds);
+        let Some(fxe) = limited_value(ev, &xe, limit)? else {
+            return Ok(false);
+        };
+        if fxe < fxr {
+            sim[n] = xe;
+            fsim[n] = fxe;
+        } else {
+            sim[n] = xr;
+            fsim[n] = fxr;
+        }
+        return Ok(true);
+    }
+    if fxr < fsim[n - 1] {
+        sim[n] = xr;
+        fsim[n] = fxr;
+        return Ok(true);
+    }
+    if fxr < fsim[n] {
+        // Outside contraction.
+        let mut xc = affine(1.0 + c.psi * c.rho, &xbar, c.psi * c.rho, &worst);
+        clip_point(&mut xc, bounds);
+        let Some(fxc) = limited_value(ev, &xc, limit)? else {
+            return Ok(false);
+        };
+        if fxc <= fxr {
+            sim[n] = xc;
+            fsim[n] = fxc;
+            return Ok(true);
+        }
+    } else {
+        // Inside contraction: `(1 − ψ)·x̄ + ψ·v_n`.
+        let mut xcc: Vec<f64> = xbar
+            .iter()
+            .zip(&worst)
+            .map(|(x, w)| (1.0 - c.psi) * x + c.psi * w)
+            .collect();
+        clip_point(&mut xcc, bounds);
+        let Some(fxcc) = limited_value(ev, &xcc, limit)? else {
+            return Ok(false);
+        };
+        if fxcc < fsim[n] {
+            sim[n] = xcc;
+            fsim[n] = fxcc;
+            return Ok(true);
+        }
+    }
+    // Shrink toward the best vertex. Each vertex moves only once it is evaluated
+    // (owner decision 6: SciPy moves it first and may leave a stale value).
+    for j in 1..=n {
+        let mut v: Vec<f64> = sim[0]
+            .iter()
+            .zip(&sim[j])
+            .map(|(b, x)| b + c.sigma * (x - b))
+            .collect();
+        clip_point(&mut v, bounds);
+        let Some(fv) = limited_value(ev, &v, limit)? else {
+            return Ok(false);
+        };
+        sim[j] = v;
+        fsim[j] = fv;
+    }
+    Ok(true)
+}
+
+/// The simplex a Nelder–Mead run ended with (SciPy's `final_simplex`), sorted by value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Simplex {
+    /// The `n + 1` vertices, best first.
+    pub vertices: Vec<Vec<f64>>,
+    /// The cost at each vertex, in the same order.
+    pub values: Vec<f64>,
+}
+
+impl Optimizer for NelderMead {
+    fn minimize<E>(
+        &self,
+        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        start: &[f64],
+    ) -> Result<OptimizeResult, OptimizeError<E>> {
+        self.minimize_with_simplex(cost, start)
+            .map(|(result, _)| result)
+    }
+}
+
+impl NelderMead {
+    /// [`Optimizer::minimize`], also returning the final simplex. Every vertex's value
+    /// was computed at that vertex, whatever stopped the run.
+    pub fn minimize_with_simplex<E>(
+        &self,
+        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        start: &[f64],
+    ) -> Result<(OptimizeResult, Simplex), OptimizeError<E>> {
+        non_negative("xatol", self.xatol)?;
+        non_negative("fatol", self.fatol)?;
+        check_start(start)?;
+        check_bounds(self.bounds.as_ref(), start)?;
+        let n = start.len();
+        let (max_updates, max_evaluations) = self.limits(n);
+        if max_evaluations < n + 1 {
+            return Err(invalid(format!(
+                "max_evaluations must be at least {} (the initial simplex)",
+                n + 1
+            )));
+        }
+        let mut sim = self.initial(start)?;
+        if let Some(bounds) = &self.bounds {
+            // Reflect components above the upper bound into the box, then clip.
+            for vertex in &mut sim {
+                for ((v, &lo), &hi) in vertex.iter_mut().zip(&bounds.lower).zip(&bounds.upper) {
+                    if *v > hi {
+                        *v = 2.0 * hi - *v;
+                    }
+                    *v = clip_value(*v, lo, hi);
+                }
+            }
+        }
+        let coefficients = SimplexCoefficients::new(self.adaptive, n);
+
+        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut fsim = Vec::with_capacity(n + 1);
+        for vertex in &sim {
+            fsim.push(ev.call(vertex, false)?.0);
+        }
+        sort_simplex(&mut sim, &mut fsim);
+        let mut history = vec![Step {
+            iteration: 0,
+            value: fsim[0],
+            gradient_norm: None,
+        }];
+        let mut k = 0;
+        loop {
+            let stop = if ev.count >= max_evaluations {
+                Some(StopReason::MaxEvaluations)
+            } else if k >= max_updates {
+                Some(StopReason::MaxIterations)
+            } else {
+                let spread = sim[1..]
+                    .iter()
+                    .flat_map(|v| v.iter().zip(&sim[0]).map(|(a, b)| (a - b).abs()))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let value_spread = fsim[1..]
+                    .iter()
+                    .map(|f| (fsim[0] - f).abs())
+                    .fold(f64::NEG_INFINITY, f64::max);
+                (spread <= self.xatol && value_spread <= self.fatol)
+                    .then_some(StopReason::SimplexTolerance)
+            };
+            if let Some(reason) = stop {
+                let result = finish(sim[0].clone(), fsim[0], k, ev.count, reason, history);
+                return Ok((
+                    result,
+                    Simplex {
+                        vertices: sim,
+                        values: fsim,
+                    },
+                ));
+            }
+            let completed = simplex_update(
+                &mut sim,
+                &mut fsim,
+                &mut ev,
+                &coefficients,
+                self.bounds.as_ref(),
+                max_evaluations,
+            )?;
+            sort_simplex(&mut sim, &mut fsim);
+            if completed {
+                k += 1;
+                history.push(Step {
+                    iteration: k,
+                    value: fsim[0],
+                    gradient_norm: None,
+                });
+            }
+        }
     }
 }
