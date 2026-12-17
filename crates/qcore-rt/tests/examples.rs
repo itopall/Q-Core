@@ -4,6 +4,8 @@
 mod backends_and_noise;
 #[path = "../examples/bell.rs"]
 mod bell;
+#[path = "../examples/natural_gradient.rs"]
+mod natural_gradient;
 #[path = "../examples/session.rs"]
 mod session;
 #[path = "../examples/vqe.rs"]
@@ -34,4 +36,20 @@ fn vqe_example_reaches_the_ground_energy() {
     let run = vqe::minimize_shots(4000).unwrap();
     assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
     assert!(run.exact < -1.3, "{}", run.exact);
+}
+
+#[test]
+fn natural_gradient_example_needs_fewer_steps() {
+    natural_gradient::main().unwrap();
+    let ground = -std::f64::consts::SQRT_2;
+    let (plain, e_plain) = natural_gradient::descend(false).unwrap();
+    let (natural, e_natural) = natural_gradient::descend(true).unwrap();
+    for e in [e_plain, e_natural] {
+        assert!(
+            e - ground < natural_gradient::TOLERANCE && e >= ground - 1e-12,
+            "{e}"
+        );
+    }
+    // Measured: 353 and 78 steps.
+    assert!(natural * 3 < plain, "natural {natural}, plain {plain}");
 }

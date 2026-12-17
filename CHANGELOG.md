@@ -7,6 +7,95 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M23, second-order gradients and higher-accuracy time evolution, designed in
+[docs/variational-extensions.md](docs/variational-extensions.md)
+([#318](https://github.com/itopall/Q-Core/issues/318),
+[#321](https://github.com/itopall/Q-Core/pull/321)). Counts per seed of existing
+circuits are unchanged.
+
+### Added
+
+- **Hessians, metric tensor and natural gradient**
+  ([#331](https://github.com/itopall/Q-Core/issues/331),
+  [#335](https://github.com/itopall/Q-Core/pull/335)): `qcore_rt::hessian` (exact,
+  parameter-shift on the adjoint gradient, `StateVector::adjoint_hessian`),
+  `qcore_rt::parameter_shift_hessian` (second-order shift rule on the estimator, with
+  standard errors), `qcore_rt::metric_tensor` (Fubini–Study metric,
+  `StateVector::metric_tensor`) and `qcore_rt::natural_gradient` (Cholesky solve of
+  `(g + εI) x = ∇⟨O⟩`); results are bitwise independent of the thread count.
+- **Suzuki product formulas above order 2 and iterative phase estimation**
+  ([#333](https://github.com/itopall/Q-Core/issues/333),
+  [#340](https://github.com/itopall/Q-Core/pull/340), M23 D5–D6 in
+  [docs/variational-extensions.md](docs/variational-extensions.md)):
+  `TrotterOrder::Suzuki(k)` for even `4 ≤ k ≤ 12` (`MAX_SUZUKI_ORDER`), Suzuki's
+  recursion over the second-order step, rotation for rotation as Qiskit's
+  `SuzukiTrotter`; `iterative_phase_estimation` and `iterative_phase_estimation_from`,
+  one ancilla with single-clbit corrections and the count keys of `phase_estimation`.
+  **Breaking:** `TrotterOrder` gains a variant, so exhaustive `match`es on it need an
+  arm; an unsupported Suzuki order is the new `AlgoError::InvalidTrotterOrder`.
+- **Python API, guide section and natural-gradient example**
+  ([#337](https://github.com/itopall/Q-Core/issues/337),
+  [#338](https://github.com/itopall/Q-Core/pull/338)): `qcore.hessian`,
+  `qcore.parameter_shift_hessian`, `qcore.metric_tensor` and `qcore.natural_gradient`
+  (Hessians and metrics as `(P, P)` NumPy arrays), a section in the expectation and Rust
+  guide pages, and `natural_gradient.py` / `natural_gradient.rs` comparing plain and
+  natural-gradient descent on the VQE ansatz; `qcore.trotter(order=4..12)` (even
+  orders) and `qcore.iterative_phase_estimation` / `iterative_phase_estimation_from`.
+
+### Changed
+
+- `SimError` gains `NotPositiveDefinite { pivot }` and `InvalidRegularization`
+  ([#331](https://github.com/itopall/Q-Core/issues/331)); an exhaustive `match` on
+  `SimError` needs the two new arms.
+
+Milestone M21, float variables, `Index` and loop-variable angles, designed in
+[docs/classical-extensions.md](docs/classical-extensions.md)
+([#319](https://github.com/itopall/Q-Core/issues/319),
+[#322](https://github.com/itopall/Q-Core/pull/322)). Counts per seed of existing
+circuits are unchanged.
+
+### Added
+
+- **Float variables, unary minus and `Index`**
+  ([#332](https://github.com/itopall/Q-Core/issues/332),
+  [#334](https://github.com/itopall/Q-Core/pull/334)): `ClassicalType::Float` (IEEE
+  binary64, stored as bits), `UnaryOp::Negate`, `Expr::Index` and `Target::Index` on
+  every backend and in `Session`; a float-to-`uint` cast that does not fit and a
+  computed index past the width fail the run.
+- **Loop-variable angles**
+  ([#336](https://github.com/itopall/Q-Core/issues/336),
+  [#339](https://github.com/itopall/Q-Core/pull/339)): `Angle::Loop { up, coeff,
+  offset }`, bound per iteration of the enclosing `for`; the stabilizer refuses it as
+  `NotClifford`.
+- **OpenQASM 3**
+  ([#341](https://github.com/itopall/Q-Core/issues/341),
+  [#342](https://github.com/itopall/Q-Core/pull/342)): `parse` and `to_qasm3` for
+  `float[64]` variables and literals (written as Python's `repr`), `-x`,
+  `float[64](e)`, `u[k]`, `u[k] = e;` and the loop variable in gate angles, matching
+  Qiskit's `qasm3.dumps` text.
+- **Python**
+  ([#343](https://github.com/itopall/Q-Core/issues/343),
+  [#344](https://github.com/itopall/Q-Core/pull/344)): `Circuit.var(..., "float")`,
+  float literals, `-x`, `/`, `u[k]`, `expr.negate`, `expr.index`,
+  `Circuit.store(v[k], …)` and `qcore.LoopVar`; a guide section and the
+  `loop_angles.py` example.
+- An Aer fixture for all of it
+  ([#327](https://github.com/itopall/Q-Core/issues/327),
+  [#330](https://github.com/itopall/Q-Core/pull/330)).
+
+### Changed
+
+- In Python, a `float` in a classical expression is now a float literal: `a + 1.5`
+  builds an expression and the circuit refuses it with `ValueError` when it reaches a
+  store or condition, instead of raising `TypeError` at once.
+- `float` and `_loop_i_<k>` are reserved variable names in OpenQASM 3 text.
+
+### Known limitations
+
+- The loop variable cannot enter an expression, a qubit index or `pow`, and a float
+  variable cannot be a gate angle (Qiskit has neither); Qiskit 2.6.2 exports a
+  negative-step `range` with a wrong end (see `docs/DESIGN.md`, known follow-ups).
+
 Milestone M19, the quantum director for games, designed in
 [docs/director.md](docs/director.md)
 ([#273](https://github.com/itopall/Q-Core/issues/273),

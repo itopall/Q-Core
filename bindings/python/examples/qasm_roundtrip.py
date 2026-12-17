@@ -34,6 +34,6 @@ same = np.allclose(qcore.statevector(again.bind([0.7])), qcore.statevector(ansat
 print("round trip keeps the state:", same)
 
 try:
-    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nfloat[64] theta = 0.5;\nrx(theta) q;\n')
+    qcore.from_qasm3('OPENQASM 3.0;\nqubit q;\nangle[20] theta = 0.5;\nrx(theta) q;\n')
 except ValueError as err:
-    print("ValueError:", err)  # floating-point variables are outside the subset
+    print("ValueError:", err)  # angle variables are outside the subset
