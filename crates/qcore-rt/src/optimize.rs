@@ -1,7 +1,7 @@
 //! Optimizers for variational algorithms (`docs/optimizers.md`,
 //! `docs/optimizer-extensions.md`, `docs/natural-gradient-newton.md`): gradient descent
-//! with momentum, Adam, L-BFGS, SPSA, Nelder–Mead and quantum natural gradient behind one
-//! [`Optimizer`] interface over a cost function.
+//! with momentum, Adam, L-BFGS, SPSA, Nelder–Mead, quantum natural gradient and damped
+//! Newton behind one [`Optimizer`] interface over a cost function.
 //!
 //! Every optimizer is single-threaded sequential `f64` arithmetic in a fixed order, so
 //! the same cost function, start and options give the same result bit for bit. SPSA's
@@ -335,8 +335,6 @@ struct Evaluator<'a, E> {
 }
 
 /// The second-order part an optimizer reads from an [`Evaluation`].
-// `Hessian` is read by the Newton optimizer (M24 delivery step 4).
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SecondOrder {
     Metric,
@@ -1800,6 +1798,151 @@ impl Optimizer for Qng {
             previous = value;
             x = next_x;
             (value, gradient, metric) = next;
+            k += 1;
+        }
+    }
+}
+
+/// Damped Newton (`docs/natural-gradient-newton.md` D4): each step solves
+/// `(H + τI) p = −∇f` by a Cholesky factorisation, with the Hessian `H` from the cost's
+/// [`Evaluation::hessian`] (for example `qcore_rt::hessian(...).map(Evaluation::from)`),
+/// and moves to `x + α·p` for the first `α = 1, 1/2, …` that satisfies the Armijo
+/// condition.
+///
+/// `τ` follows Nocedal and Wright's Algorithm 3.3 with `β = 10⁻³·max(1, maxᵢ|Hᵢᵢ|)`:
+/// `τ = 0` when every `Hᵢᵢ > 0`, else `−minᵢ Hᵢᵢ + β`, then `τ ← max(2τ, β)` until the
+/// factorisation succeeds, at most 64 tries ([`OptimizeError::NotPositiveDefinite`]
+/// after that). `p` is then a descent direction even where `H` is indefinite, and the
+/// pure Newton step where `H` is positive definite. Only the lower triangle of `H` is
+/// read.
+///
+/// The cost must return a gradient and a Hessian at every point that becomes an iterate
+/// ([`OptimizeError::HessianRequired`] otherwise); a rejected line-search trial is
+/// evaluated but its Hessian is not read. A line search that finds no step stops the run
+/// with [`StopReason::MaxIterations`]. Newton takes no bounds: a projected Newton step
+/// need not descend.
+#[derive(Clone, Debug)]
+pub struct Newton {
+    pub max_iterations: usize,
+    pub gradient_tolerance: f64,
+    pub value_tolerance: f64,
+    /// Step halvings tried per iteration before the run gives up.
+    pub max_line_search_steps: usize,
+}
+
+impl Default for Newton {
+    fn default() -> Self {
+        Self {
+            max_iterations: 100,
+            gradient_tolerance: 1e-8,
+            value_tolerance: 0.0,
+            max_line_search_steps: 30,
+        }
+    }
+}
+
+/// Factorisation attempts per Newton iteration before the run fails (D4).
+const MAX_DAMPING_TRIES: usize = 64;
+
+/// The Cholesky factor of `H + τI` for the first `τ` of Algorithm 3.3 (D4) that
+/// factorises, or the failed pivot of the last try.
+fn damped_cholesky(hessian: &[f64], n: usize) -> Result<Vec<f64>, usize> {
+    let diagonal = || (0..n).map(|i| hessian[i * n + i]);
+    let beta = 1e-3 * diagonal().fold(1.0, |m: f64, h| m.max(h.abs()));
+    let min_diagonal = diagonal().fold(f64::INFINITY, f64::min);
+    let mut tau = if min_diagonal > 0.0 {
+        0.0
+    } else {
+        -min_diagonal + beta
+    };
+    let mut pivot = 0;
+    for _ in 0..MAX_DAMPING_TRIES {
+        let mut damped = hessian.to_vec();
+        for i in 0..n {
+            damped[i * n + i] += tau;
+        }
+        match linalg::cholesky(&damped, n) {
+            Ok(l) => return Ok(l),
+            Err(p) => pivot = p,
+        }
+        tau = (2.0 * tau).max(beta);
+    }
+    Err(pivot)
+}
+
+impl Optimizer for Newton {
+    fn minimize<E>(
+        &self,
+        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        start: &[f64],
+    ) -> Result<OptimizeResult, OptimizeError<E>> {
+        non_negative("gradient_tolerance", self.gradient_tolerance)?;
+        non_negative("value_tolerance", self.value_tolerance)?;
+        check_start(start)?;
+
+        let n = start.len();
+        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut x = start.to_vec();
+        let (mut value, mut gradient, mut hessian) =
+            ev.call_second_order(&x, SecondOrder::Hessian)?;
+        let mut history = Vec::new();
+        let mut previous = f64::NAN;
+        let mut k = 0;
+        loop {
+            let grad_norm = max_norm(&gradient);
+            history.push(Step {
+                iteration: k,
+                value,
+                gradient_norm: Some(grad_norm),
+            });
+            let stop = tolerance_stop(
+                k,
+                grad_norm,
+                self.gradient_tolerance,
+                self.value_tolerance,
+                value,
+                previous,
+            )
+            .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
+            if let Some(reason) = stop {
+                return Ok(finish(x, value, k, ev.count, reason, history));
+            }
+
+            let l = damped_cholesky(&hessian, n)
+                .map_err(|pivot| OptimizeError::NotPositiveDefinite { pivot })?;
+            let negative: Vec<f64> = gradient.iter().map(|g| -g).collect();
+            let direction = linalg::cholesky_solve(&l, &negative, n);
+            let slope = dot(&gradient, &direction);
+
+            let mut alpha = 1.0;
+            let mut accepted = None;
+            for _ in 0..=self.max_line_search_steps {
+                let candidate: Vec<f64> = x
+                    .iter()
+                    .zip(&direction)
+                    .map(|(xi, pi)| xi + alpha * pi)
+                    .collect();
+                let evaluation = ev.evaluate(&candidate)?;
+                if evaluation.value <= value + ARMIJO * alpha * slope {
+                    let parts = ev.second_order_parts(evaluation, SecondOrder::Hessian)?;
+                    accepted = Some((candidate, parts));
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            let Some((next_x, next)) = accepted else {
+                return Ok(finish(
+                    x,
+                    value,
+                    k,
+                    ev.count,
+                    StopReason::MaxIterations,
+                    history,
+                ));
+            };
+            previous = value;
+            x = next_x;
+            (value, gradient, hessian) = next;
             k += 1;
         }
     }

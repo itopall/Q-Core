@@ -1,11 +1,12 @@
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
 //! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
-//! SPSA on shot-based energy estimates, plain and with gain calibration and resampling.
+//! damped Newton on the exact Hessian, then with SPSA on shot-based energy estimates,
+//! plain and with gain calibration and resampling.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
-use qcore_rt::optimize::{Evaluation, Lbfgs, Optimizer, Spsa, SpsaCalibration};
+use qcore_rt::optimize::{Evaluation, Lbfgs, Newton, Optimizer, Spsa, SpsaCalibration};
 
 type Problem = (Circuit, Observable);
 
@@ -34,6 +35,14 @@ pub fn minimize_exact() -> Result<(f64, usize), Box<dyn std::error::Error>> {
         Ok::<_, qcore_sim::SimError>(Evaluation::with_gradient(g.value, g.gradient))
     };
     let result = Lbfgs::default().minimize(&mut cost, &START)?;
+    Ok((result.value, result.iterations))
+}
+
+/// Damped Newton on the exact Hessian: the energy it reaches and the iterations it took.
+pub fn minimize_newton() -> Result<(f64, usize), Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let mut cost = |x: &[f64]| qcore_rt::hessian(&ansatz, &h, x).map(Evaluation::from);
+    let result = Newton::default().minimize(&mut cost, &START)?;
     Ok((result.value, result.iterations))
 }
 
@@ -102,6 +111,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (energy, iterations) = minimize_exact()?;
     println!("L-BFGS energy after {iterations} iterations: {energy:.9}");
     println!("exact ground energy: {exact:.9}");
+    assert!((energy - exact).abs() < 1e-6);
+
+    let (energy, iterations) = minimize_newton()?;
+    println!("Newton energy after {iterations} iterations: {energy:.9}");
     assert!((energy - exact).abs() < 1e-6);
 
     let run = minimize_shots(4000)?;

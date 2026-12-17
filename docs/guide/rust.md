@@ -160,25 +160,28 @@ differentiation; `qcore_rt::parameter_shift` estimates the gradient from shots.
 `Adam`, `Lbfgs` and `Spsa` all implement `Optimizer`, whose `minimize` takes a closure
 returning an `Evaluation` (a value and, when the optimizer needs it, a gradient) and
 returns an `OptimizeResult` with the history; `NelderMead` (SciPy's downhill simplex)
-needs only values. Every extension is an optional field, off by default: `bounds:
+needs only values, and `Newton` (damped Newton with an Armijo line search) also needs
+the Hessian, which `qcore_rt::hessian(..).map(Evaluation::from)` hands over. Every extension is an optional field, off by default: `bounds:
 Some(Bounds::new(&[(Some(-1.0), Some(1.0)), (None, Some(2.0))])?)` keeps gradient
 descent, Adam, SPSA and Nelder–Mead in a box, `line_search: LineSearch::StrongWolfe`
 gives L-BFGS a strong-Wolfe search, and `Spsa`'s `resamplings` and
 `calibration: Some(SpsaCalibration { .. })` average perturbations and set the gain
 from the cost at the start; the rules are those of
 [the Python API](expectation.md#optimizers). The example runs L-BFGS on exact
-gradients and SPSA on shot-based estimates, plain and calibrated.
+gradients, Newton on the exact Hessian, and SPSA on shot-based estimates, plain and
+calibrated.
 
 <!-- example: crates/qcore-rt/examples/vqe.rs -->
 ```rust
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
 //! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
-//! SPSA on shot-based energy estimates, plain and with gain calibration and resampling.
+//! damped Newton on the exact Hessian, then with SPSA on shot-based energy estimates,
+//! plain and with gain calibration and resampling.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
-use qcore_rt::optimize::{Evaluation, Lbfgs, Optimizer, Spsa, SpsaCalibration};
+use qcore_rt::optimize::{Evaluation, Lbfgs, Newton, Optimizer, Spsa, SpsaCalibration};
 
 type Problem = (Circuit, Observable);
 
@@ -207,6 +210,14 @@ pub fn minimize_exact() -> Result<(f64, usize), Box<dyn std::error::Error>> {
         Ok::<_, qcore_sim::SimError>(Evaluation::with_gradient(g.value, g.gradient))
     };
     let result = Lbfgs::default().minimize(&mut cost, &START)?;
+    Ok((result.value, result.iterations))
+}
+
+/// Damped Newton on the exact Hessian: the energy it reaches and the iterations it took.
+pub fn minimize_newton() -> Result<(f64, usize), Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let mut cost = |x: &[f64]| qcore_rt::hessian(&ansatz, &h, x).map(Evaluation::from);
+    let result = Newton::default().minimize(&mut cost, &START)?;
     Ok((result.value, result.iterations))
 }
 
@@ -275,6 +286,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (energy, iterations) = minimize_exact()?;
     println!("L-BFGS energy after {iterations} iterations: {energy:.9}");
     println!("exact ground energy: {exact:.9}");
+    assert!((energy - exact).abs() < 1e-6);
+
+    let (energy, iterations) = minimize_newton()?;
+    println!("Newton energy after {iterations} iterations: {energy:.9}");
     assert!((energy - exact).abs() < 1e-6);
 
     let run = minimize_shots(4000)?;
