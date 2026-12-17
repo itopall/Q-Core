@@ -1,8 +1,8 @@
 # Optimizers beyond M14 (M22): design record
 
 **Status:** approved by the owner (#317, PR #320) with the proposed answer to each
-open point (recorded at the end). Scope approved in #311 (2026-12-16). Not implemented
-yet.
+open point (recorded at the end). Scope approved in #311 (2026-12-16). Delivered in
+#325, #351, #357, #355, #356 and #359 (see "Delivery record").
 
 **Goal.** The M14 optimizers (`qcore_rt::optimize`, `docs/optimizers.md`) gain a
 derivative-free simplex method (Nelder–Mead), box bounds by projection, a strong-Wolfe
@@ -271,6 +271,53 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 
 PRs 4, 5 and 6 touch separate parts of `optimize.rs` and can be drafted in parallel
 once their prerequisites land.
+
+### Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #317 / #320 | This record, with the owner's decisions. |
+| 2 | #323 / #325 | `tools/gen_scipy_fixtures.py`, the `scipy==1.15.3` and `numpy==2.2.6` pins, `fixtures/scipy/nelder_mead.json` (11 runs) and `fixtures/scipy/wolfe.json` (9 searches) (D6). |
+| 3 | #350 / #351 | `Bounds` and `bounds: Option<Bounds>` on `GradientDescent`, `Adam` and `Spsa`, by projection (D1, D3). |
+| 4 | #353 / #357 | `NelderMead`, `StopReason::{SimplexTolerance, MaxEvaluations}`, `Simplex` and `NelderMead::minimize_with_simplex` (D1, D2). |
+| 5 | #354 / #355 | `LineSearch::{Armijo, StrongWolfe}` and `Lbfgs::line_search` (D1, D4). |
+| 6 | #352 / #356 | `Spsa::resamplings`, `SpsaCalibration`, `Spsa::calibration` and `Spsa::calibrated` (D1, D5). |
+| 7 | #358 / #359 | The Python API of D8, a calibrated SPSA run with two resamplings in `vqe.rs` / `vqe.py`, and the guide's expectation and Rust pages. |
+| 8 | #360 | This close-out. |
+
+Where the delivery departs from or adds to D1–D8:
+
+- **Final simplex.** `OptimizeResult` has no place for it, but the fixture tests check
+  it, so `Simplex` and `NelderMead::minimize_with_simplex` (SciPy's `final_simplex`)
+  were added; `minimize` drops the simplex. `max_evaluations < n + 1` is
+  `InvalidOptions`, and an iteration cut off by the evaluation limit adds no history
+  entry and does not count, as in SciPy.
+- **Strong-Wolfe search as a hook.** `strong_wolfe_search` is `#[doc(hidden)] pub` so
+  the fixture tests can drive it with SciPy's points and directions; D1 does not list
+  it, and whether it becomes documented API is open (`docs/DESIGN.md`, known
+  follow-ups). Trial steps after a cubic step differ from SciPy by a few ULP (about
+  1.3e-18 in `α`), because NumPy's `np.dot` in `_cubicmin` fuses a product and
+  Q-Core never uses FMA; D6's 1e-12 margin covers it.
+- **Bounds with momentum.** Gradient descent sets its velocity to the step actually
+  taken after clipping, so a wall stops it; Adam leaves its moments unchanged. An open
+  box (`(None, None)` on every side) takes the projected path and agrees with a run
+  without bounds to rounding (1 ULP seen), not bit for bit; the bit-for-bit promise
+  holds when `bounds` is not given.
+- **SPSA calibration.** `calibrated()` with no calibration returns an unchanged copy;
+  calibration points are clipped to the box (owner decision 3); a flat cost at the
+  start (`m̄ = 0`) is `InvalidOptions`. With resampling, `history.value` is the mean of
+  the `2r` evaluations in evaluation order.
+- **Python options.** `target_magnitude` or `calibration_seed` without
+  `calibration_steps > 0` is a `ValueError` rather than a silent no-op.
+- **The VQE example.** The calibrated run uses `target_magnitude = 0.3`, ten calibration
+  steps and 150 iterations of two resamplings (621 evaluations against the plain run's
+  601); with 0.1 it reached only −1.349. It ends within 5σ of the exact energy at its
+  parameters (−1.413), and Rust and Python print the same numbers.
+- **Mutation checks.** Every mutation listed above failed a test and was reverted (the
+  PR bodies say which). Three survived the first tests and got one of their own: the
+  unstable sort (`tied_vertices_keep_their_order`), `≤` at the expansion choice
+  (`an_expansion_that_only_ties_the_reflection_is_rejected`) and `c₂` without the
+  absolute value in the zoom only (`zoom_rejects_a_step_that_is_still_steep`).
 
 ## Owner decisions (2026-12-16)
 
