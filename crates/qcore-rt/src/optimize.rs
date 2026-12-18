@@ -11,6 +11,13 @@ use crate::linalg;
 use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
+mod dcsrch;
+
+/// MINPACK-2's `dcsrch` line search (`docs/newton-cg-lbfgsb.md` D3). Public for the
+/// SciPy fixture tests; not part of the stable API.
+#[doc(hidden)]
+pub use dcsrch::{dcsrch, Dcsrch, DcsrchOptions, DcsrchResult, DcsrchTask};
+
 /// The value of a cost function at one point, and its gradient when it can give one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evaluation {
@@ -79,7 +86,7 @@ impl From<Hessian> for Evaluation {
 /// Why a run ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
-    /// `‖g‖∞ ≤ gradient_tolerance`.
+    /// The optimizer's gradient test (see its `gradient_tolerance`).
     GradientTolerance,
     /// `|f_k − f_{k−1}| ≤ value_tolerance · max(1, |f_k|)`.
     ValueTolerance,
@@ -90,6 +97,9 @@ pub enum StopReason {
     SimplexTolerance,
     /// Nelder–Mead: the next evaluation would pass `max_evaluations`.
     MaxEvaluations,
+    /// Newton-CG: the step just taken has `‖Δx‖₁ ≤ P · step_tolerance` (SciPy's `xtol`
+    /// test, `docs/newton-cg-lbfgsb.md` D1).
+    StepTolerance,
 }
 
 /// One entry of [`OptimizeResult::history`].

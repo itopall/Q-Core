@@ -1,5 +1,6 @@
-//! Dense symmetric solves shared by the natural gradient and the second-order optimizers
-//! (`docs/variational-extensions.md` D3, `docs/natural-gradient-newton.md` D3 and D4).
+//! Dense symmetric solves and products shared by the natural gradient and the
+//! second-order optimizers (`docs/variational-extensions.md` D3,
+//! `docs/natural-gradient-newton.md` D3 and D4, `docs/newton-cg-lbfgsb.md` D2).
 //!
 //! Sequential loops in a fixed order, so the same input gives the same bits on every
 //! machine and thread count.
@@ -54,6 +55,27 @@ pub(crate) fn cholesky_solve(l: &[f64], b: &[f64], n: usize) -> Vec<f64> {
     x
 }
 
+/// The product `A v` of the symmetric row-major `n × n` matrix `a` with `v`, reading
+/// only the lower triangle of `a` (entry `(i, j)` comes from `a[max(i, j)·n + min(i, j)]`)
+/// and summing each row in index order (`docs/newton-cg-lbfgsb.md` D2). For a symmetric
+/// `a` this is the ordinary matrix–vector product.
+///
+/// The Newton-CG methods (M25) use the Hessian only through this product.
+// Called by TrustNcg and NewtonCg, which land in the next M25 slices.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn symmetric_mul_vec(a: &[f64], v: &[f64], n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|i| {
+            let mut sum = 0.0;
+            for (j, vj) in v.iter().enumerate().take(n) {
+                let entry = if j <= i { a[i * n + j] } else { a[j * n + i] };
+                sum += entry * vj;
+            }
+            sum
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +100,24 @@ mod tests {
         assert_eq!(cholesky(&[-1.0, 0.0, 0.0, 1.0], 2), Err(0));
         // NaN on the diagonal.
         assert_eq!(cholesky(&[f64::NAN], 1), Err(0));
+    }
+
+    #[test]
+    fn symmetric_product_reads_the_lower_triangle() {
+        // The lower triangle is the symmetric matrix [[2, -1, 0.5], [-1, 3, 4], [0.5, 4, -6]];
+        // the upper triangle holds unrelated entries that must not be read.
+        let a = [
+            2.0, 100.0, 200.0, //
+            -1.0, 3.0, 300.0, //
+            0.5, 4.0, -6.0,
+        ];
+        let v = [1.0, -2.0, 0.25];
+        let want = [
+            2.0 * 1.0 + -1.0 * -2.0 + 0.5 * 0.25,
+            -1.0 + 3.0 * -2.0 + 4.0 * 0.25,
+            0.5 * 1.0 + 4.0 * -2.0 + -6.0 * 0.25,
+        ];
+        assert_eq!(symmetric_mul_vec(&a, &v, 3), want);
+        assert_eq!(symmetric_mul_vec(&[], &[], 0), Vec::<f64>::new());
     }
 }

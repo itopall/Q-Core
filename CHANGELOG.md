@@ -30,9 +30,18 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   piece, `bit[3] c0; bit[1] c1; bit[1] c2;`, instead of failing, so such text
   round-trips; circuits that read no register other than the whole are written as
   before ([#396](https://github.com/itopall/Q-Core/issues/396)).
+- `StopReason::StepTolerance` (Newton-CG's step test, SciPy's `xtol`; M25,
+  `docs/newton-cg-lbfgsb.md` D1), reported as `"step_tolerance"` in Python. No
+  optimizer stops with it yet; Newton-CG will. The groundwork for Newton-CG and
+  L-BFGS-B also lands: a port of SciPy's `dcsrch` line search (MINPACK-2, D3), checked
+  trial for trial against SciPy 1.15.3 within `1e-12`, and a Hessian–vector product
+  that reads the lower triangle (D2). Both are internal (`dcsrch` is public only for
+  the fixture tests and hidden from the docs); every existing optimizer gives the same
+  result bit for bit ([#402](https://github.com/itopall/Q-Core/issues/402)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
-field, so a struct literal of it needs `noise: None`.
+field, so a struct literal of it needs `noise: None`. `StopReason` gains
+`StepTolerance`, so an exhaustive `match` on it needs a new arm.
 
 ## [0.17.0] — 2026-12-18
 
