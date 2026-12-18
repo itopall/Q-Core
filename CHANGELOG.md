@@ -7,6 +7,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- The circuit puzzle's campaign (M26 slice 1, `docs/game-noise.md`): eight levels after
+  the four of M18 (`two-coins`, `anti-bell`, `ghz`, `half-turns`, `eighth-turns`,
+  `kickback`, `fragile-bell`, `fragile-ghz`), `qcore_game::chapters()` grouping all
+  twelve, and noisy levels: `LevelNoise` puts a depolarizing error after every gate and
+  `evaluate` then runs on the density matrix, still on exact probabilities with no draws.
+  The four M18 levels keep their index and give the same results bit for bit
+  ([#390](https://github.com/itopall/Q-Core/issues/390)).
+
+**Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
+field, so a struct literal of it needs `noise: None`.
+
 ## [0.17.0] — 2026-12-18
 
 Milestone M24 ships: quantum natural gradient and damped Newton behind the `Optimizer`

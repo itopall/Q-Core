@@ -36,8 +36,9 @@ fn gate_parse_and_display_round_trip() {
 
 #[test]
 fn reference_solutions_match_analytic_targets_and_solve_all_levels() {
+    // The first four levels keep their M18 data; tests/campaign.rs covers the rest.
     let all_levels = levels();
-    assert_eq!(all_levels.len(), 4);
+    assert_eq!(all_levels.len(), 12);
 
     let expected_targets: [(&str, &[f64]); 4] = [
         ("flip", &[0.0, 1.0]),
@@ -119,6 +120,7 @@ fn win_comparison_respects_tolerance_boundary() {
         target: vec![0.0, 1.0],
         tolerance: 0.4,
         solution: vec![],
+        noise: None,
     };
 
     let mut board = base.board().expect("board constructs");
@@ -159,6 +161,7 @@ fn outcome_index_uses_little_endian_qubit_ordering() {
         target: vec![0.0, 1.0, 0.0, 0.0],
         tolerance: DEFAULT_TOLERANCE,
         solution: vec![],
+        noise: None,
     };
     let eval0 = evaluate(&board_q0, &level_q0).expect("evaluates");
     assert!(eval0.solved);
@@ -465,6 +468,7 @@ fn two_qubit_gate_keeps_control_and_target_when_control_is_the_higher_qubit() {
         target: vec![0.0, 0.0, 0.0, 1.0],
         tolerance: DEFAULT_TOLERANCE,
         solution: Vec::new(),
+        noise: None,
     };
     let evaluation = evaluate(&board, &level).expect("evaluate");
     assert!(evaluation.solved, "max_diff {}", evaluation.max_diff);
