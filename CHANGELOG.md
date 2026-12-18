@@ -7,6 +7,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-18
+
+Milestone M24 ships: quantum natural gradient and damped Newton behind the `Optimizer`
+trait, in Rust and in Python, with the metric tensor or Hessian handed over in
+`Evaluation`. Every existing optimizer gives the same result bit for bit, and counts per
+seed of existing circuits are unchanged. Like 0.16.0, it ships as prebuilt wheels and the
+sdist attached to the GitHub release; nothing is published to crates.io or PyPI. The
+Godot extension (`bindings/godot`) is not part of the wheels: build it from the tag (see
+[docs/guide/godot.md](docs/guide/godot.md)).
+
 Milestone M24, natural-gradient and Newton optimizers, designed in
 [docs/natural-gradient-newton.md](docs/natural-gradient-newton.md)
 ([#368](https://github.com/itopall/Q-Core/issues/368),
@@ -1486,7 +1496,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/itopall/Q-Core/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/itopall/Q-Core/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/itopall/Q-Core/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/itopall/Q-Core/compare/v0.13.0...v0.14.0
