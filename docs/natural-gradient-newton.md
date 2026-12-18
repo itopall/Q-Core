@@ -1,7 +1,8 @@
 # Natural-gradient and Newton optimizers (M24): design record
 
-**Status:** approved by the owner (#368) with the proposed answer to each open point
-(recorded at the end). Scope approved in #366 (2026-12-17).
+**Status:** approved by the owner (#368, PR #369) with the proposed answer to each open
+point (recorded at the end). Scope approved in #366 (2026-12-17). Delivered in #371,
+#373, #375 and #377 (see "Delivery record").
 
 **Goal.** The optimizers of M14 and M22 (`qcore_rt::optimize`, `docs/optimizers.md`,
 `docs/optimizer-extensions.md`) gain two methods that use second-order information
@@ -242,6 +243,49 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 
 PRs 3 and 4 touch separate parts of `optimize.rs` and can be drafted in parallel once
 2 lands.
+
+### Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #366 / #367, #368 / #369 | The proposal, then this record with the owner's decisions. |
+| 2 | #370 / #371 | `Evaluation::{metric, hessian}`, `with_metric`, `with_hessian`, `From<Hessian>`, `qcore_rt::metric_evaluation`, `OptimizeError::{MetricRequired, HessianRequired, NotPositiveDefinite}`, the crate-private `linalg` module (`cholesky`, `cholesky_solve`) shared with `natural_gradient`, and the `Evaluator`'s second-order checks (D1, D2). |
+| 3 | #372 / #373 | `Qng` (D3), and `natural_gradient.rs` on `GradientDescent` and `Qng` (353 and 78 steps, as before). |
+| 4 | #374 / #375 | `Newton` (D4), and a Newton run in `vqe.rs` on `qcore_rt::hessian` (11 iterations to −√2). |
+| 5 | #376 / #377 | `qcore.minimize(method="qng" / "newton")`, `qcore.metric_evaluation`, `natural_gradient.py` and `vqe.py` on them, the guide's expectation and Rust pages (D6). |
+| 6 | #378 | This close-out. |
+
+Where the delivery departs from or adds to D1–D6:
+
+- **Error text reaches Python.** The new `DimensionMismatch` message ("gradient, metric
+  or Hessian has …") changed a `ValueError` that a Python test matched; step 2 updated
+  the test after CI caught it.
+- **No acceptable step.** When backtracking finds no step within
+  `max_line_search_steps` halvings, `Qng` and `Newton` stop with `MaxIterations` at the
+  last iterate, as L-BFGS does; neither validates `max_line_search_steps` (0 means one
+  trial).
+- **Newton's options.** `Newton` checks only its tolerances; a zero `max_iterations`
+  returns the start after one evaluation, as the other optimizers do.
+- **Quadratic convergence.** On Rosenbrock the ratio `‖e_{k+1}‖ / ‖e_k‖²` near the
+  minimum was 2 to 18; the test bounds it by 100 on at least two steps.
+- **Python matrices.** `fun`'s matrix is read through `numpy.asarray(..., float64)`, so
+  any array-like of numbers works; a matrix that is not two-dimensional and square is a
+  `ValueError` naming the method's expected return, and a square one of the wrong size
+  is Rust's `DimensionMismatch`. `jac=False` with either method is refused before the
+  first evaluation. The `bounds` refusal message is shared by `"lbfgs"`, `"qng"` and
+  `"newton"`.
+- **The rounding floor.** On the VQE cost, a backtracking QNG run at
+  `gradient_tolerance = 1e-8` reaches an energy within about `1e-16` of the ground with
+  a gradient still near `1e-8`; there no trial passes the Armijo test, and whether the
+  last steps still do depends on the platform's `libm`. The Python test passed locally
+  and ended on `max_iterations` on CI, so it stops at `1e-6` (#377). The Rust tests use
+  analytic costs for the Armijo runs and are not affected.
+- **Mutation checks.** Every mutation listed above failed a test and was reverted:
+  stepping along `∇f`, dropping `ε` and flipping the Armijo sign in QNG (#373); `τ`
+  always `0`, `τ` grown without the `β` floor, a skipped Hessian length check and
+  `From<Hessian>` dropping the gradient (#375). Step 2 also checked a reversed forward
+  substitution and a skipped metric length check (#371), and step 5 a swapped metric
+  and Hessian dispatch in `minimize` (#377).
 
 ## Owner decisions (2026-12-17)
 
