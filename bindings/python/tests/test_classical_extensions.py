@@ -33,6 +33,7 @@ class FloatVariableTests(unittest.TestCase):
             ("b", "float", "1.0", "takes a float"),
             ("c", "uint[3]", 1.5, "not a float"),
             ("d", "float[32]", 0.0, "classical type"),
+            ("e", "float", math.nan, "does not fit"),
         ):
             with self.subTest(ty=ty, init=init), self.assertRaises(ValueError) as cm:
                 c.var(name, ty, init)
@@ -266,6 +267,20 @@ class QasmTests(unittest.TestCase):
         back = qcore.from_qasm3(text)
         self.assertEqual(back.to_qasm3(), text)
         self.assertEqual(qcore.run(back, 200, seed=4), qcore.run(c, 200, seed=4))
+
+    def test_infinite_floats_round_trip_as_inf(self):
+        c = qcore.Circuit(1, 1)
+        big = c.var("big", "float", math.inf)
+        c.store(big, big + -math.inf)
+        text = c.to_qasm3()
+        self.assertIn("big = inf;\nbig = big + -inf;\n", text)
+        back = qcore.from_qasm3(text)
+        self.assertEqual(back.vars[0].init, math.inf)
+        self.assertEqual(back.to_qasm3(), text)
+        qc = QuantumCircuit(1, 1)
+        qc.add_var("x", -math.inf)
+        self.assertIn("x_0 = -inf;", qasm3.dumps(qc))
+        self.assertEqual(qcore.from_qasm3(qasm3.dumps(qc)).vars[0].init, -math.inf)
 
     def test_qiskit_loop_parameter_text_runs_as_loop_var(self):
         theta = Parameter("i")

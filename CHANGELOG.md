@@ -11,6 +11,11 @@ Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonica
 iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
 `docs/guide/rust.md`). Documentation only; no code or behaviour changes.
 
+- OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
+  float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
+  as a float literal or initial value (`Circuit::declare_float_var`, Python
+  `Circuit.var(..., "float", math.inf)`); NaN is still refused
+  ([#395](https://github.com/itopall/Q-Core/issues/395)).
 - OpenQASM 3: `to_qasm3` writes a circuit that reads one of several registers whole
   (as parsed Qiskit text with registers `c`, `k` and `out` does) with one register per
   piece, `bit[3] c0; bit[1] c1; bit[1] c2;`, instead of failing, so such text

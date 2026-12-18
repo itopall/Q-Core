@@ -3321,6 +3321,8 @@ def _float_checks(qc):
     trunc = qc.add_var("trunc", expr.lift(2.9))
     flag = qc.add_var("flag", expr.lift(True))
     u8 = qc.add_var("u8", expr.lift(200, types.Uint(8)))
+    inf = float("inf")
+    infinity = qc.add_var("infinity", expr.lift(inf))
     return [
         ("0.1 + 0.2 != 0.3", expr.not_equal(expr.add(x1, x2), expr.lift(0.3))),
         ("0.1 + 0.2 == 0.30000000000000004", expr.equal(expr.add(x1, x2), expr.lift(0.30000000000000004))),
@@ -3348,6 +3350,10 @@ def _float_checks(qc):
          expr.equal(expr.cast(expr.lift(2**53 + 1, types.Uint(54)), f), expr.lift(9007199254740992.0))),
         ("float(true) == 1.0", expr.equal(expr.cast(flag, f), expr.lift(1.0))),
         ("float(uint 200) / 8 == 25", expr.equal(expr.div(expr.cast(u8, f), expr.lift(8.0)), expr.lift(25.0))),
+        ("1 / 0 == the literal inf", expr.equal(expr.div(expr.lift(1.0), zero), expr.lift(inf))),
+        ("-1 / 0 == the literal -inf", expr.equal(expr.div(expr.lift(-1.0), zero), expr.lift(-inf))),
+        ("an inf initial value: 1 / inf == 0", expr.equal(expr.div(expr.lift(1.0), infinity), zero)),
+        ("inf + -inf is NaN", expr.not_equal(expr.add(infinity, expr.lift(-inf)), expr.add(infinity, expr.lift(-inf)))),
     ], x1
 
 
