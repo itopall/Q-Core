@@ -1,8 +1,7 @@
 # Newton-CG, trust-region and L-BFGS-B optimizers (M25): design record
 
-**Status:** proposed (#386), for the scope proposed in #383. Each open point has a
-proposed answer and the first alternative not taken; the owner's decisions are
-recorded at the end once given.
+**Status:** approved by the owner (#386) with the proposed answer to each open point
+(recorded at the end), for the scope proposed in #383.
 
 **Goal.** The optimizers of M14, M22 and M24 (`qcore_rt::optimize`,
 `docs/optimizers.md`, `docs/optimizer-extensions.md`,
@@ -122,7 +121,7 @@ pub struct LbfgsB {
   so a later cost that supplies only products (the request signature of the next
   optimizer milestone) can feed them without changing their steps.
 - **Wasted work.** A rejected trust-region step and a rejected line-search trial were
-  evaluated in full (M24 D2, owner decision 5); a rejected trust-region step's
+  evaluated in full (M24 D2 and its owner decision 5); a rejected trust-region step's
   Hessian is not read. `OptimizeResult::evaluations` counts every call, so it is not
   SciPy's `nfev`, which counts values only; the fixtures compare points, not counts.
 
@@ -325,26 +324,29 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 PRs 4, 5 and 6 touch separate parts of `optimize.rs` and can be drafted in parallel
 once 3 lands; they still merge one at a time.
 
-## Open points (proposed answers)
+## Owner decisions (2026-12-18)
 
-1. **Line search for Newton-CG and L-BFGS-B.** Proposed: port `dcsrch` from SciPy's
+The owner took the proposed answer to each point; the first alternative not taken is
+named.
+
+1. **Line search for Newton-CG and L-BFGS-B.** Port `dcsrch` from SciPy's
    `_dcsrch.py` (about 300 lines of logic) and share it, so both methods match
-   SciPy's iterates (D3, D5). (Alternative: reuse M22's `strong_wolfe_search` for
+   SciPy's iterates (D3, D5). (Not taken: reuse M22's `strong_wolfe_search` for
    both, which avoids the port but changes every step length, so the fixtures could
    compare only final points.)
-2. **L-BFGS-B's subspace step.** Proposed: follow the reference's routines one by one
+2. **L-BFGS-B's subspace step.** Follow the reference's routines one by one
    (compact matrices, `cauchy`, `subsm` with the 2011 correction), so the iterates
-   match (D5). (Alternative: a simpler projected-quasi-Newton step, about half the
+   match (D5). (Not taken: a simpler projected-quasi-Newton step, about half the
    code, checked against SciPy's final points within `1e-8` only.)
-3. **Fixture tolerance.** Proposed: `1e-12` relative for the pure-Python references
+3. **Fixture tolerance.** `1e-12` relative for the pure-Python references
    and `dcsrch`, `1e-10` for the compiled L-BFGS-B, with near-threshold cases
-   rejected by the generator (D6). (Alternative: final points only for L-BFGS-B,
+   rejected by the generator (D6). (Not taken: final points only for L-BFGS-B,
    which tolerates any BLAS but no longer checks the path.)
-4. **Stop reasons.** Proposed: one new variant, `StepTolerance`; runs without an
+4. **Stop reasons.** One new variant, `StepTolerance`; runs without an
    acceptable step stop with `MaxIterations`, as L-BFGS, QNG and Newton do (D1).
-   (Alternative: also a `NoProgress` variant for those runs across all optimizers,
+   (Not taken: also a `NoProgress` variant for those runs across all optimizers,
    clearer but a change to existing optimizers' reported reasons.)
-5. **Shared CG.** Proposed: two routines, as SciPy has, since the stopping rules,
+5. **Shared CG.** Two routines, as SciPy has, since the stopping rules,
    norms and negative-curvature handling differ in every branch; only the
-   Hessian–vector product is shared (D2). (Alternative: one CG with the rules as
+   Hessian–vector product is shared (D2). (Not taken: one CG with the rules as
    parameters, less code but harder to compare line by line with SciPy.)
