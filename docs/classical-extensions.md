@@ -73,6 +73,8 @@ pub enum Angle {
   `Circuit::declare_var(name, Float, init)` takes the bits, and a `declare_float_var(name,
   v)` convenience takes an `f64`. A non-finite initial value or literal is refused
   (`InitOutOfRange`, `ExprType`), since OpenQASM has no literal for it (open point 2).
+  *Amended after M21 (395):* ±∞ is accepted, written `inf` as Qiskit does; only
+  NaN is refused.
 - **Typing** follows the table: `Float` with `Float` for `Add`, `Sub`, `Mul`, `Div` and
   the comparisons; `Negate` on `Float` only; `Cast` between `Float` and `Uint(n)` and
   between `Float` and `Bool`; everything else that touches a `Float` is `ExprType`. A
@@ -158,7 +160,8 @@ pub enum Angle {
     (`x = 1.5;`), read as M15 reads `uint[n]`; `float` without a width and other widths
     are errors;
   - float literals in the forms Python's `repr` writes (`1.5`, `3.0`, `1e-05`,
-    `1e+20`); `inf` and `nan` are errors (D1);
+    `1e+20`); `inf` and `nan` are errors (D1; *amended after M21 (395)*: `inf`
+    is the infinite float literal, `nan` stays an error);
   - unary minus on a float operand (`-x`, `-(x + 1.0)`); `-1.5` is the literal −1.5;
     unary minus on a `uint` stays an error;
   - casts `float[64](e)`, and `bool(e)` / `uint[n](e)` of a float;

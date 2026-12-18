@@ -20,6 +20,11 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   `evaluate` then runs on the density matrix, still on exact probabilities with no draws.
   The four M18 levels keep their index and give the same results bit for bit
   ([#390](https://github.com/itopall/Q-Core/issues/390)).
+- OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
+  float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
+  as a float literal or initial value (`Circuit::declare_float_var`, Python
+  `Circuit.var(..., "float", math.inf)`); NaN is still refused
+  ([#395](https://github.com/itopall/Q-Core/issues/395)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`.
