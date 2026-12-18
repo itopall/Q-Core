@@ -7,6 +7,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+- OpenQASM 3: `to_qasm3` writes a circuit that reads one of several registers whole
+  (as parsed Qiskit text with registers `c`, `k` and `out` does) with one register per
+  piece, `bit[3] c0; bit[1] c1; bit[1] c2;`, instead of failing, so such text
+  round-trips; circuits that read no register other than the whole are written as
+  before ([#396](https://github.com/itopall/Q-Core/issues/396)).
+
 ## [0.17.0] — 2026-12-18
 
 Milestone M24 ships: quantum natural gradient and damped Newton behind the `Optimizer`

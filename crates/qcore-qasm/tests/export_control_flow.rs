@@ -250,13 +250,27 @@ fn switch_with_unsupported_clbit_list_is_export_error() {
         .switch(vec![0, 2], vec![Case::new(vec![1], vec![x(0)])], vec![])
         .unwrap();
     let err = to_qasm3(&subset).unwrap_err();
-    assert!(err.message.contains("whole register or one clbit"), "{err}");
+    assert!(err.message.contains("not consecutive"), "{err}");
 
     let mut reversed = Circuit::new(1, 2);
     reversed
         .switch(vec![1, 0], vec![Case::new(vec![1], vec![x(0)])], vec![])
         .unwrap();
     assert!(to_qasm3(&reversed).is_err());
+}
+
+#[test]
+fn switch_on_one_of_several_registers_names_it() {
+    let mut c = Circuit::new(1, 3);
+    c.switch(vec![1, 2], vec![Case::new(vec![1], vec![x(0)])], vec![])
+        .unwrap();
+    let text = to_qasm3(&c).unwrap();
+    assert!(
+        text.contains("bit[1] c0;\nbit[2] c1;\nint switch_dummy;\n")
+            && text.contains("switch_dummy = c1;\nswitch (switch_dummy) {\n"),
+        "{text}"
+    );
+    assert_eq!(parse(&text).unwrap(), c);
 }
 
 #[test]

@@ -416,6 +416,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
       definition's body already holds the expression and the call passes it again,
       so the text applies it twice (and two parameters in one angle fail to
       export). Q-Core reads such text as written; the fixtures use bare parameters.
+    - `to_qasm3` writes one register `c`, except when an expression, a store or a
+      `switch` reads a register other than the whole `c` (text with several
+      registers that reads one of them whole): then it declares consecutive registers
+      `c0`, `c1`, … split at both ends of every register read, so each has a name
+      and the text reads back to the same circuit (396). A register read whose
+      clbits are not consecutive in order, or that overlaps another, still fails.
 11. **Noise is simulated with quantum trajectories on the state vector**
     (`qcore_sim::noise`):
     - A `NoiseModel` holds all-gate slots, one channel after every one-qubit gate
@@ -613,8 +619,7 @@ Known follow-ups:
 
 - After M21 (`docs/classical-extensions.md`, "Out of scope" and "Delivery record"): the
   `for` loop variable in expressions, qubit indices and `pow`, and `float` variables in
-  gate angles (Qiskit cannot express either); `to_qasm3` of a whole register when the
-  circuit had several (M15's limit, met again by the `index_reads` fixture case);
+  gate angles (Qiskit cannot express either);
   the `inf` literal, which Qiskit writes for an infinite float and `parse` refuses. Qiskit 2.6.2 exports a negative-step `range` with a wrong end
   (`range(4, 0, -2)` as `[4:-2:-1]`); report it upstream and re-check on each Qiskit
   bump.

@@ -427,17 +427,32 @@ fn export_refuses_what_it_cannot_name() {
         build(&mut c);
         to_qasm3(&c).unwrap_err().message
     };
-    // A register that is not the whole register `c`.
+    // A register whose clbits are not consecutive in order has no declaration.
+    for clbits in [vec![0, 2], vec![1, 0]] {
+        let e = refused(&|c| {
+            c.store(Target::Register(clbits.clone()), Expr::uint(1))
+                .unwrap();
+        });
+        assert!(e.contains("not consecutive"), "{clbits:?}: {e}");
+    }
+    // Two registers that overlap, or one beside the whole register, cannot both be
+    // declared.
+    for (first, second) in [(vec![0, 1], vec![1, 2]), (vec![0, 1], vec![0, 1, 2])] {
+        let e = refused(&|c| {
+            let a = c.declare_var("a", ClassicalType::Uint(3), 0).unwrap();
+            c.store(Target::Var(a), Expr::register(first.clone()))
+                .unwrap();
+            c.store(Target::Var(a), Expr::register(second.clone()))
+                .unwrap();
+        });
+        assert!(e.contains("overlap"), "{first:?} {second:?}: {e}");
+    }
+    // A variable named like a register the split export declares.
     let e = refused(&|c| {
-        c.store(Target::Register(vec![0, 1]), Expr::uint(1))
-            .unwrap();
-    });
-    assert!(e.contains("whole register"), "{e}");
-    let e = refused(&|c| {
-        let a = c.declare_var("a", ClassicalType::Uint(2), 0).unwrap();
+        let a = c.declare_var("c1", ClassicalType::Uint(2), 0).unwrap();
         c.store(Target::Var(a), Expr::register(vec![1, 2])).unwrap();
     });
-    assert!(e.contains("whole register"), "{e}");
+    assert!(e.contains("c1"), "{e}");
     // A contradiction `parse` would refuse.
     let e = refused(&|c| {
         let cond = bin(
@@ -471,6 +486,67 @@ fn export_refuses_what_it_cannot_name() {
         });
         assert!(e.contains("cannot be written"), "{name}: {e}");
     }
+}
+
+#[test]
+fn export_names_each_register_read_when_there_are_several() {
+    // Stores and reads of registers other than the whole: the clbits split into
+    // consecutive registers `c0`, `c1`, … at both ends of every register read.
+    let mut c = Circuit::new(2, 4);
+    let a = c.declare_var("a", ClassicalType::Uint(2), 0).unwrap();
+    c.measure(0, 0).unwrap().measure(1, 3).unwrap();
+    c.store(Target::Register(vec![0]), Expr::uint(1)).unwrap();
+    c.store(Target::Var(a), Expr::register(vec![1, 2])).unwrap();
+    c.store(
+        Target::Clbit(2),
+        Expr::index(Expr::register(vec![1, 2]), Expr::var(a)),
+    )
+    .unwrap();
+    c.push(Op::IfElse {
+        condition: Condition::register(vec![1, 2], 2),
+        then_ops: vec![x(0)],
+        else_ops: vec![],
+    })
+    .unwrap();
+    c.push(Op::IfElse {
+        condition: Condition::register(vec![0, 3], 1),
+        then_ops: vec![x(1)],
+        else_ops: vec![],
+    })
+    .unwrap();
+    let text = to_qasm3(&c).unwrap();
+    assert_eq!(
+        text,
+        "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[1] c0;\nbit[2] c1;\nbit[1] c2;\n\
+         qubit[2] q;\nuint[2] a;\na = 0;\nc0[0] = measure q[0];\nc2[0] = measure q[1];\n\
+         c0 = 1;\na = c1;\nc1[1] = c1[a];\nif (c1 == 2) {\n  x q[0];\n}\n\
+         if (c0[0] && !c2[0]) {\n  x q[1];\n}\n"
+    );
+    let back = parse(&text).unwrap();
+    assert_eq!(back, c, "{text}");
+    assert_eq!(to_qasm3(&back).unwrap(), text);
+}
+
+#[test]
+fn qiskit_text_with_several_registers_round_trips() {
+    // As `qasm3.dumps` writes a circuit with registers `c`, `k` and `out` that reads
+    // `c` and `k` whole (the `index_reads` fixture case).
+    let text = "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nbit[3] c;\nbit[1] k;\nbit[1] out;\n\
+                qubit[2] q;\nuint[3] u;\nu = 0;\nk[0] = measure q[1];\nu = c;\n\
+                switch_dummy = 0;\nif (c[uint[2](k) + 1]) {\n  x q[0];\n}\nout[0] = u[2];\n";
+    let text = text.replace("switch_dummy = 0;\n", "");
+    let c = parse(&text).unwrap();
+    let written = to_qasm3(&c).unwrap();
+    assert!(
+        written.contains("bit[3] c0;\nbit[1] c1;\nbit[1] c2;\n")
+            && written.contains("u = c0;\n")
+            && written.contains("if (c0[uint[2](c1) + 1]) {\n")
+            && written.contains("c2[0] = u[2];\n"),
+        "{written}"
+    );
+    let again = parse(&written).unwrap();
+    assert_eq!(again, c);
+    assert_eq!(to_qasm3(&again).unwrap(), written);
 }
 
 // ---------------------------------------------------------------- round trips

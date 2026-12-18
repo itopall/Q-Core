@@ -581,15 +581,12 @@ fn parsed_qiskit_text_matches_the_reference_and_the_builders() {
             let b = run_on(backend.as_ref(), &built, 500, 17).unwrap();
             assert_eq!(a, b, "{name} on {}", backend.name());
         }
-        // `to_qasm3` writes one register `c` of every clbit, so a program that reads one
-        // of several registers whole (`u = c;` beside `k` and `out`) has no name for it.
-        let text = match qcore_qasm::to_qasm3(&parsed) {
-            Err(e) if name.starts_with("index_reads") => {
-                assert!(e.message.contains("whole register"), "{name}: {e}");
-                continue;
-            }
-            text => text.unwrap_or_else(|e| panic!("{name}: {e}")),
-        };
+        // A program that reads one of several registers whole (`u = c;` beside `k` and
+        // `out`) is written with one register per piece (`c0`, `c1`, `c2`).
+        let text = qcore_qasm::to_qasm3(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if name.starts_with("index_reads") {
+            assert!(text.contains("u = c0;"), "{name}: {text}");
+        }
         let again = qcore_qasm::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
         assert_eq!(qcore_qasm::to_qasm3(&again).unwrap(), text, "{name}");
         check_outcome_average(name, &again, &case);

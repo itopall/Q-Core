@@ -241,8 +241,9 @@ print([line for line in c.to_qasm3().splitlines() if "tries" in line])  # OpenQA
 
 `to_qasm3` writes variables, stores and expressions as Qiskit's `qasm3.dumps` does and
 `from_qasm3` reads them back, so a Qiskit circuit built with `add_var` and `store` runs
-here; an expression or store may name the whole register `c` or single clbits in the
-text, not a part of the register.
+here. Text with several bit registers that reads one of them whole is written back
+with one register per piece (`bit[3] c0; bit[1] c1;`), since a circuit keeps no
+register names.
 
 ### Floats, single bits and loop angles
 
