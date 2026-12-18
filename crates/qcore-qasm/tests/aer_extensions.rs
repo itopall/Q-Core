@@ -257,6 +257,8 @@ fn float_checks(q: &mut Circuit) -> (Vec<Expr>, qcore_ir::Var) {
     let trunc = Expr::var(q.declare_float_var("trunc", 2.9).unwrap());
     let flag = Expr::var(q.declare_var("flag", ClassicalType::Bool, 1).unwrap());
     let u8v = Expr::var(q.declare_var("u8", ClassicalType::Uint(8), 200).unwrap());
+    let infinity = Expr::var(q.declare_float_var("infinity", f64::INFINITY).unwrap());
+    let inf_sum = || bin(Add, infinity.clone(), float(f64::NEG_INFINITY));
     let uint4 = |e: Expr| Expr::cast(ClassicalType::Uint(4), e);
     let checks = vec![
         bin(Ne, bin(Add, x1.clone(), x2.clone()), float(0.3)),
@@ -291,7 +293,7 @@ fn float_checks(q: &mut Circuit) -> (Vec<Expr>, qcore_ir::Var) {
         bin(Gt, bin(Mul, float(2.5e-300), float(1e-10)), zero.clone()),
         bin(Eq, bin(Div, float(1e-320), float(1e10)), zero.clone()),
         Expr::cast(ClassicalType::Bool, nan),
-        not(Expr::cast(ClassicalType::Bool, neg(zero))),
+        not(Expr::cast(ClassicalType::Bool, neg(zero.clone()))),
         Expr::cast(ClassicalType::Bool, x1),
         bin(Eq, uint4(trunc), Expr::uint(2)),
         bin(Eq, uint4(float(15.99)), Expr::uint(15)),
@@ -308,6 +310,14 @@ fn float_checks(q: &mut Circuit) -> (Vec<Expr>, qcore_ir::Var) {
         ),
         bin(Eq, to_float(flag), float(1.0)),
         bin(Eq, bin(Div, to_float(u8v), float(8.0)), float(25.0)),
+        bin(Eq, bin(Div, float(1.0), zero.clone()), float(f64::INFINITY)),
+        bin(
+            Eq,
+            bin(Div, float(-1.0), zero.clone()),
+            float(f64::NEG_INFINITY),
+        ),
+        bin(Eq, bin(Div, float(1.0), infinity.clone()), zero),
+        bin(Ne, inf_sum(), inf_sum()),
     ];
     let x1 = qcore_ir::Var(0);
     (checks, x1)

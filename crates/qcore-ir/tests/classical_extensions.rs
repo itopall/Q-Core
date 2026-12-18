@@ -89,15 +89,23 @@ fn float_typing_follows_qiskit() {
 }
 
 #[test]
-fn float_literals_and_initial_values_must_be_finite() {
+fn float_literals_and_initial_values_may_be_infinite_but_not_nan() {
     let (c, ..) = circuit();
-    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    // A NaN payload of either sign is refused: OpenQASM (and Qiskit) has no literal for it.
+    for v in [f64::NAN, -f64::NAN] {
         assert!(refused(ty(&c, &f(v))), "{v}");
         let mut d = Circuit::new(1, 0);
         assert!(matches!(
             d.declare_float_var("v", v),
             Err(IrError::InitOutOfRange { .. })
         ));
+    }
+    // Qiskit writes an infinite value as `inf` / `-inf`, so both are literals.
+    for v in [f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(ty(&c, &f(v)), Ok(F), "{v}");
+        let mut d = Circuit::new(1, 0);
+        let var = d.declare_float_var("v", v).unwrap();
+        assert_eq!(d.vars()[var.0 as usize].init, v.to_bits());
     }
     assert_eq!(ty(&c, &f(-0.0)), Ok(F));
     assert_eq!(ty(&c, &f(5e-324)), Ok(F));

@@ -639,7 +639,8 @@ pub enum IrError {
     DuplicateVar {
         name: String,
     },
-    /// A variable's initial value does not fit its type, or its type is not valid.
+    /// A variable's initial value does not fit its type (or is a NaN `Float`), or its
+    /// type is not valid.
     InitOutOfRange {
         name: String,
         init: u64,
@@ -832,8 +833,8 @@ impl Circuit {
         init: u64,
     ) -> Result<Var, IrError> {
         let name = name.into();
-        let non_finite = ty == ClassicalType::Float && !f64::from_bits(init).is_finite();
-        if !ty.is_valid() || !ty.fits(init) || non_finite {
+        let nan = ty == ClassicalType::Float && f64::from_bits(init).is_nan();
+        if !ty.is_valid() || !ty.fits(init) || nan {
             return Err(IrError::InitOutOfRange { name, init });
         }
         if self.vars.iter().any(|d| d.name == name) {
@@ -844,7 +845,7 @@ impl Circuit {
         Ok(var)
     }
 
-    /// Declares a `Float` variable holding `init` (finite) when a run starts; the same as
+    /// Declares a `Float` variable holding `init` (any value but NaN) when a run starts; the same as
     /// `declare_var(name, ClassicalType::Float, init.to_bits())`.
     pub fn declare_float_var(
         &mut self,
