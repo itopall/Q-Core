@@ -25,6 +25,11 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   as a float literal or initial value (`Circuit::declare_float_var`, Python
   `Circuit.var(..., "float", math.inf)`); NaN is still refused
   ([#395](https://github.com/itopall/Q-Core/issues/395)).
+- OpenQASM 3: `to_qasm3` writes a circuit that reads one of several registers whole
+  (as parsed Qiskit text with registers `c`, `k` and `out` does) with one register per
+  piece, `bit[3] c0; bit[1] c1; bit[1] c2;`, instead of failing, so such text
+  round-trips; circuits that read no register other than the whole are written as
+  before ([#396](https://github.com/itopall/Q-Core/issues/396)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`.

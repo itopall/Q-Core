@@ -96,7 +96,9 @@ The parser reads what `qiskit.qasm3.dumps` emits:
   parentheses, unary `-` on a float, `bool(e)`, `uint[n](e)` and `float[64](e)`) over
   clbits, registers, variables, bits `u[k]`, integer and float literals, as `if` /
   `while` conditions and `switch` values. `to_qasm3` writes them
-  the same way (an expression or store may name the whole register `c` or single clbits).
+  the same way; a register read other than the whole `c` (from text with several
+  registers) is written as one of consecutive registers `c0`, `c1`, … split at the ends
+  of every register read.
 
 Gates outside Q-Core's own set are lowered to it, so `to_qasm3` and noise models see
 the lowered ops (a `ccx` becomes phases and one-qubit gates). Everything else —

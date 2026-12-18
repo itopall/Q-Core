@@ -454,6 +454,21 @@ class QiskitTests(unittest.TestCase):
         c.store(1, expr.equal(n, 3))
         self.assertEqual(c.to_qasm3(), qiskit_text)
 
+    def test_one_of_several_registers_read_whole_round_trips(self):
+        q, a, b = QuantumRegister(2, "q"), ClassicalRegister(2, "a"), ClassicalRegister(1, "b")
+        qc = QuantumCircuit(q, a, b)
+        qc.x(0)
+        qc.measure([0, 1], a)
+        n = qc.add_var("n", qexpr.lift(0, types.Uint(2)))
+        qc.store(n, a)
+        qc.store(b[0], qexpr.equal(n, 1))
+        circuit = qcore.from_qasm3(qasm3.dumps(qc))
+        text = circuit.to_qasm3()
+        self.assertIn("bit[2] c0;\nbit[1] c1;\n", text)
+        self.assertIn("n = c0;\n", text)
+        self.assertEqual(qcore.from_qasm3(text).to_qasm3(), text)
+        self.assertEqual(qcore.run(qcore.from_qasm3(text), 5, seed=2), {"101": 5})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -305,7 +305,9 @@ Where the delivery departs from or adds to D1–D6:
   first of its three bit registers whole (`u = c;`); Q-Core flattens the registers into
   one, so `to_qasm3` cannot name that part and refuses it, M15's export rule
   (`docs/classical-variables.md`: the whole register `c` or single clbits).
-  The QASM test asserts that refusal.
+  The QASM test asserts that refusal. *Amended after M21 (396):* `to_qasm3` now
+  splits the clbits into registers `c0`, `c1`, … at the ends of every register read,
+  so the case round-trips.
 - **A loop and its unrolled copy.** A `for` with loop angles runs the same kernels as its
   unrolled body, bitwise (D3), but the sampler takes another path for a circuit with a
   loop than for a loop-free one, so a loop-free copy draws differently for the same seed. The
