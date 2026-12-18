@@ -7,6 +7,64 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M24, natural-gradient and Newton optimizers, designed in
+[docs/natural-gradient-newton.md](docs/natural-gradient-newton.md)
+([#368](https://github.com/itopall/Q-Core/issues/368),
+[#369](https://github.com/itopall/Q-Core/pull/369)). The `Optimizer` trait is
+unchanged: the cost hands the metric tensor or the Hessian over in new `Evaluation`
+fields. Every existing
+optimizer gives the same result bit for bit, and counts per seed of existing circuits
+are unchanged.
+
+**Breaking changes** (allowed before 1.0): `Evaluation` gains `metric` and `hessian`
+fields, so a struct literal of it no longer compiles (use `value_only`,
+`with_gradient`, `with_metric` or `with_hessian`); `OptimizeError` gains
+`MetricRequired`, `HessianRequired` and `NotPositiveDefinite`, so an exhaustive
+`match` on it needs new arms; the `DimensionMismatch` message reads "gradient, metric
+or Hessian has … entries" (also in Python's `ValueError`).
+
+### Added
+
+- **Second-order evaluations** ([#370](https://github.com/itopall/Q-Core/issues/370),
+  [#371](https://github.com/itopall/Q-Core/pull/371)): `Evaluation::{metric, hessian}` (row-major
+  `P × P`, lower triangle read) with `with_metric` and `with_hessian`,
+  `From<Hessian> for Evaluation`, and `qcore_rt::metric_evaluation` (value, adjoint
+  gradient and metric tensor in one call). A cost that omits the matrix an optimizer
+  needs fails with `MetricRequired` / `HessianRequired` after one evaluation, before
+  any step. `natural_gradient` keeps its arithmetic bit for bit.
+- **Quantum natural gradient** ([#372](https://github.com/itopall/Q-Core/issues/372),
+  [#373](https://github.com/itopall/Q-Core/pull/373)): `Qng` behind `Optimizer`, solving
+  `(g + εI) d = ∇f` by Cholesky and stepping `x − η·d`, or with `backtracking` halving
+  from `η` until the Armijo condition holds; `g + εI` that is not positive definite is
+  `NotPositiveDefinite`. No bounds (#368). With a fixed step it reproduces the M23
+  natural-gradient example loop bit for bit, and `natural_gradient.rs` now runs on it.
+- **Damped Newton** ([#374](https://github.com/itopall/Q-Core/issues/374),
+  [#375](https://github.com/itopall/Q-Core/pull/375)): `Newton` behind `Optimizer`, solving
+  `(H + τI) p = −∇f` with `τ` from Nocedal and Wright's Algorithm 3.3 (so every step
+  descends, even where `H` is indefinite) and an Armijo search from a full step; no
+  bounds. It solves a convex quadratic in one step, converges quadratically on
+  Rosenbrock, passes saddles to the minima of indefinite functions, and reaches the VQE
+  ground energy on `qcore_rt::hessian` in 11 iterations (`vqe.rs`).
+- **Python API, examples and guide** ([#376](https://github.com/itopall/Q-Core/issues/376),
+  [#377](https://github.com/itopall/Q-Core/pull/377)): `qcore.minimize(method="qng")`
+  (`fun` returns `(value, gradient, metric)`) and `method="newton"` (`fun` returns
+  `(value, gradient, hessian)`, so `qcore.hessian` is a valid `fun`), the matrix a
+  `(P, P)` NumPy array or nested lists; `qcore.metric_evaluation`. `natural_gradient.py`
+  runs on `minimize`, `vqe.py` adds a Newton run, and the expectation and Rust guide
+  pages describe both methods.
+
+### Known limitations
+
+- QNG and Newton take no bounds; no shot-based metric or QN-SPSA, no trust-region or
+  Newton-CG method, and metrics and Hessians stay exact on the state vector.
+- A rejected line-search trial is evaluated in full (the cost cannot learn that only
+  the value is wanted), so a QNG trial with backtracking costs a metric and a Newton
+  trial a Hessian.
+- On a quantum cost a line-search run at `gradient_tolerance = 1e-8` can end on
+  `max_iterations` at the ground energy: the energy is then within rounding of the
+  minimum and no trial passes the Armijo test. Use a looser tolerance (1e-6 in the
+  tests) or read `value` rather than `converged`.
+
 ## [0.16.0] — 2026-12-17
 
 Milestone M22 ships: Nelder–Mead, box bounds, a strong-Wolfe line search for L-BFGS,
