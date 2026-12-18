@@ -61,8 +61,6 @@ pub(crate) fn cholesky_solve(l: &[f64], b: &[f64], n: usize) -> Vec<f64> {
 /// `a` this is the ordinary matrix–vector product.
 ///
 /// The Newton-CG methods (M25) use the Hessian only through this product.
-// Called by TrustNcg and NewtonCg, which land in the next M25 slices.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn symmetric_mul_vec(a: &[f64], v: &[f64], n: usize) -> Vec<f64> {
     (0..n)
         .map(|i| {
