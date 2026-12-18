@@ -483,8 +483,12 @@ fn reads_loop_value(body: &[Op], up: u8) -> bool {
 /// `x` as Python's `repr` writes it, which is how Qiskit's `qasm3.dumps` writes a float
 /// literal: the shortest digits that read back as `x`, positional from 1e-4 up to 1e16
 /// (with `.0` on a whole number), else in exponent form with a sign and at least two
-/// exponent digits (`1e-05`, `2.5e+20`).
+/// exponent digits (`1e-05`, `2.5e+20`); `inf` / `-inf` for an infinity. The IR refuses a
+/// NaN literal or initial value, so none reaches here.
 fn python_float(x: f64) -> String {
+    if x.is_infinite() {
+        return if x < 0.0 { "-inf" } else { "inf" }.into();
+    }
     // `{:e}` writes the shortest round-tripping digits as `d.ddde<exp>`.
     let sci = format!("{:e}", x.abs());
     let (mantissa, exp) = sci.split_once('e').expect("`{:e}` writes an exponent");

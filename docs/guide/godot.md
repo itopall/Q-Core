@@ -89,8 +89,10 @@ checklist in the project's README.
 
 ## Limits
 
-- Up to four qubits on the state-vector engine; no noise, no other backend.
-- One puzzle and four levels; more levels are data in `qcore-game`, not new code.
+- Up to four qubits; noiseless levels run on the state vector, the two noisy levels on
+  the density matrix with a depolarizing error after every gate.
+- One puzzle with twelve levels in four chapters (`qcore_game::chapters()`); the window
+  does not group them by chapter or show the noise yet (M26, `docs/game-noise.md`).
 - No Unity, C ABI or WebAssembly binding.
 - Linux only has been built and loaded.
 

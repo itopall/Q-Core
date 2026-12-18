@@ -895,7 +895,7 @@ impl PyCircuit {
     /// Declares a classical variable of type `ty` (`"bool"`, `"uint[n]"` with n from 1 to
     /// 64, or `"float"`, a 64-bit IEEE float) that holds `init` when every run (and every
     /// `Session.apply`, unless the session shares it: `Session.share`) starts, and
-    /// returns it. `init` is an `int` for a `bool` or `uint` and a finite number for a
+    /// returns it. `init` is an `int` for a `bool` or `uint` and any number but NaN for a
     /// float. Names are distinct, and a variable belongs to the whole circuit.
     /// Declare it before building the ops that use it; bodies take it from
     /// `Circuit.body()`.

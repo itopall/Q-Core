@@ -53,7 +53,9 @@ const UNSUPPORTED: &[&str] = &[
 const MODIFIERS: &[&str] = &["ctrl", "negctrl", "inv", "pow"];
 
 /// Built-in constants, which cannot be redeclared.
-const CONSTANTS: &[&str] = &["pi", "π", "tau", "τ", "euler", "ℇ"];
+/// Built-in constants. `inf` is the infinite float Qiskit writes for `float("inf")`; in an
+/// angle it reads as a number like the others, so the angle is refused as not finite.
+const CONSTANTS: &[&str] = &["pi", "π", "tau", "τ", "euler", "ℇ", "inf"];
 
 const NOT_LINEAR: &str =
     "angle must be a constant or a sum of constant multiples of `input` parameters and `for` loop variables";
@@ -765,6 +767,7 @@ impl Parser {
                     "pi" | "π" => Ok(Val::num(PI)),
                     "tau" | "τ" => Ok(Val::num(TAU)),
                     "euler" | "ℇ" => Ok(Val::num(E)),
+                    "inf" => Ok(Val::num(f64::INFINITY)),
                     _ if !self.frames.is_empty() => self.err(
                         &t,
                         format!("unknown name `{name}` (a gate body sees only its own parameters)"),
@@ -1753,6 +1756,7 @@ impl Parser {
                 Ok(Expr::cast(ClassicalType::Float, inner))
             }
             Tok::Ident(w) if w == "true" || w == "false" => Ok(Expr::bool(w == "true")),
+            Tok::Ident(w) if w == "inf" => Ok(Expr::float(f64::INFINITY)),
             Tok::Ident(w) if w == "bool" => {
                 self.expect_sym("(")?;
                 let inner = self.expression()?;
