@@ -6,7 +6,7 @@ use std::str::FromStr;
 use qcore_ir::{Circuit, Qubit};
 use qcore_rt::Session;
 
-use crate::prep::{append_distribution, validate_weights};
+use crate::prep::{append_distribution, prepare_distribution, validate_weights};
 use crate::{stream_seed, DirectorError};
 
 /// Number of qubits used to encode one enemy's [`Intent`].
@@ -257,11 +257,97 @@ pub fn decide_intent(
     events: &[Event],
 ) -> Result<Intent, DirectorError> {
     let circuit = intent_circuit(disposition, events)?;
+    sample_intent(run_seed, key, counter, &circuit)
+}
+
+/// Runs a 2-qubit intent `circuit` on a [`Session`] seeded with the stream seed
+/// of `(run_seed, key, counter)`, measures qubit `0` then qubit `1` and decodes
+/// `bit0 | (bit1 << 1)`.
+fn sample_intent(
+    run_seed: u64,
+    key: &str,
+    counter: u64,
+    circuit: &Circuit,
+) -> Result<Intent, DirectorError> {
     let seed = stream_seed(run_seed, &format!("{key}#{counter}"));
     let mut session = Session::new(INTENT_QUBITS, seed)?;
-    session.apply(&circuit)?;
+    session.apply(circuit)?;
     let bit0 = usize::from(session.measure(0)?);
     let bit1 = usize::from(session.measure(1)?);
     let index = bit0 | (bit1 << 1);
     Ok(Intent::from_index(index).expect("two measured bits always yield an intent index in 0..4"))
+}
+
+/// Validates a decoherence strength: finite and within `0.0..=1.0`.
+pub(crate) fn validate_decoherence(decoherence: f64) -> Result<(), DirectorError> {
+    if !decoherence.is_finite() || !(0.0..=1.0).contains(&decoherence) {
+        return Err(DirectorError::InvalidDecoherence { value: decoherence });
+    }
+    Ok(())
+}
+
+/// Mixes `probs` with the uniform distribution: `(1 - d) * probs + d / 4`, the
+/// measured distribution of a two-qubit depolarizing channel of strength `d`.
+pub(crate) fn decohere(probs: &[f64; 4], decoherence: f64) -> [f64; 4] {
+    probs.map(|p| (1.0 - decoherence) * p + 0.25 * decoherence)
+}
+
+/// Computes the intent distribution `[Patrol, Chase, Flee, Ambush]` after a
+/// two-qubit depolarizing channel of strength `decoherence`:
+/// `Q = (1 - d) * P + d / 4`, where `P` is [`intent_distribution`].
+///
+/// At `decoherence == 0.0` this is [`intent_distribution`] itself, bit for
+/// bit. Returns [`DirectorError::InvalidDecoherence`] for a strength that is
+/// not finite or outside `0.0..=1.0`.
+pub fn intent_distribution_with_decoherence(
+    disposition: &Disposition,
+    events: &[Event],
+    decoherence: f64,
+) -> Result<[f64; 4], DirectorError> {
+    validate_decoherence(decoherence)?;
+    let probs = intent_distribution(disposition, events)?;
+    if decoherence == 0.0 {
+        return Ok(probs);
+    }
+    Ok(decohere(&probs, decoherence))
+}
+
+/// Builds the 2-qubit circuit whose measured distribution is
+/// [`intent_distribution_with_decoherence`].
+///
+/// At `decoherence == 0.0` this is [`intent_circuit`] itself, op for op. Above
+/// `0.0` it is [`prepare_distribution`] of the decohered distribution
+/// `Q = (1 - d) * P + d / 4`: measuring it has the statistics of the
+/// depolarizing channel applied to the intent state, without a density matrix.
+pub fn intent_circuit_with_decoherence(
+    disposition: &Disposition,
+    events: &[Event],
+    decoherence: f64,
+) -> Result<Circuit, DirectorError> {
+    validate_decoherence(decoherence)?;
+    if decoherence == 0.0 {
+        return intent_circuit(disposition, events);
+    }
+    let mixed = intent_distribution_with_decoherence(disposition, events, decoherence)?;
+    prepare_distribution(&mixed)
+}
+
+/// Samples one [`Intent`] like [`decide_intent`], after a two-qubit
+/// depolarizing channel of strength `decoherence` on the intent register.
+///
+/// Runs [`intent_circuit_with_decoherence`] on a 2-qubit [`Session`] with the
+/// same stream seed as [`decide_intent`] and measures qubit `0` then qubit `1`:
+/// the same seed and the same two draws, only the prepared state differs. At
+/// `decoherence == 0.0` the circuit is [`intent_circuit`], so every decision
+/// per seed is unchanged.
+pub fn decide_intent_with_decoherence(
+    run_seed: u64,
+    key: &str,
+    counter: u64,
+    disposition: &Disposition,
+    events: &[Event],
+    decoherence: f64,
+) -> Result<Intent, DirectorError> {
+    let circuit = intent_circuit_with_decoherence(disposition, events, decoherence)?;
+    sample_intent(run_seed, key, counter, &circuit)
 }

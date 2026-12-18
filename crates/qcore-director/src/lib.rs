@@ -18,14 +18,18 @@ mod world;
 
 pub use director::Director;
 pub use intent::{
-    decide_intent, event_pattern, intent_circuit, intent_distribution, Disposition, Event,
-    EventKind, Intent, INTENT_QUBITS, MAX_EVENT_MAGNITUDE,
+    decide_intent, decide_intent_with_decoherence, event_pattern, intent_circuit,
+    intent_circuit_with_decoherence, intent_distribution, intent_distribution_with_decoherence,
+    Disposition, Event, EventKind, Intent, INTENT_QUBITS, MAX_EVENT_MAGNITUDE,
 };
 pub use log::{ReplayError, ReplayReport};
 pub use loot::{
     loot_circuit, loot_distribution, luck_with_world, roll_loot, LootItem, LootTable, LOOT_ANGLE,
 };
-pub use pack::{decide_pack, pack_circuit, pack_distribution, MAX_PACK_MEMBERS};
+pub use pack::{
+    decide_pack, decide_pack_with_decoherence, pack_circuit, pack_distribution,
+    pack_distribution_with_decoherence, MAX_PACK_MEMBERS,
+};
 pub use prep::{distribution_qubits, prepare_distribution, MAX_DISTRIBUTION_QUBITS};
 pub use seed::stream_seed;
 pub use world::{
@@ -62,12 +66,19 @@ pub enum DirectorError {
     InvalidMagnitude { value: f64 },
     /// A pack coupling strength was non-finite or outside `0.0..=1.0`.
     InvalidStrength { value: f64 },
+    /// A decoherence strength was non-finite or outside `0.0..=1.0`.
+    InvalidDecoherence { value: f64 },
     /// A pack was constructed with zero members.
     EmptyPack,
     /// A pack exceeded [`MAX_PACK_MEMBERS`].
     TooManyPackMembers { len: usize, max: usize },
     /// Pack `dispositions` and `events` slices had different lengths.
     PackLengthMismatch { dispositions: usize, events: usize },
+    /// Pack `dispositions` and `decoherences` slices had different lengths.
+    DecoherenceLengthMismatch {
+        dispositions: usize,
+        decoherences: usize,
+    },
     /// A world specification was constructed with zero factors.
     EmptyWorld,
     /// A world specification exceeded [`MAX_WORLD_FACTORS`].
@@ -142,6 +153,12 @@ impl fmt::Display for DirectorError {
                     "pack coupling strength must be finite and in 0.0..=1.0, got {value}"
                 )
             }
+            DirectorError::InvalidDecoherence { value } => {
+                write!(
+                    f,
+                    "decoherence strength must be finite and in 0.0..=1.0, got {value}"
+                )
+            }
             DirectorError::EmptyPack => write!(f, "pack must have at least one member"),
             DirectorError::TooManyPackMembers { len, max } => {
                 write!(f, "got {len} pack members, at most {max} are supported")
@@ -153,6 +170,15 @@ impl fmt::Display for DirectorError {
                 write!(
                     f,
                     "pack dispositions length ({dispositions}) does not match events length ({events})"
+                )
+            }
+            DirectorError::DecoherenceLengthMismatch {
+                dispositions,
+                decoherences,
+            } => {
+                write!(
+                    f,
+                    "pack dispositions length ({dispositions}) does not match decoherences length ({decoherences})"
                 )
             }
             DirectorError::EmptyWorld => write!(f, "world must have at least one factor"),

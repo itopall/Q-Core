@@ -582,6 +582,27 @@ impl QCoreDirector {
         }
     }
 
+    /// Sets the decoherence strength `d` for `key`, a float in `0.0..=1.0`:
+    /// every later decision of `key`, alone or in a pack, draws from
+    /// `(1 - d) * P + d / 4`, so at `1.0` the intent ignores disposition and
+    /// events. `0.0` (the default) keeps decisions unchanged. Persistent per
+    /// key and logged for replay.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn set_decoherence(&mut self, key: GString, decoherence: f64) -> VarDictionary {
+        match self.core.set_decoherence(&key.to_string(), decoherence) {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreDirector.set_decoherence", &err),
+        }
+    }
+
+    /// Decoherence strength for `key` (`0.0` when unset). Read-only.
+    #[func]
+    pub fn decoherence(&self, key: GString) -> f64 {
+        self.core.decoherence(&key.to_string())
+    }
+
     /// Pushes an event named `kind` (`NoiseHeard`, `PlayerNear`, `Damaged`,
     /// `AllyDown` or `PlayerGone`) with `magnitude` onto `key`'s pending queue.
     ///
@@ -596,9 +617,10 @@ impl QCoreDirector {
         }
     }
 
-    /// Exact intent probabilities `[Patrol, Chase, Flee, Ambush]` for `key`
-    /// from its current disposition and pending events, without draining
-    /// events or modifying the log.
+    /// Exact intent probabilities `[Patrol, Chase, Flee, Ambush]` that a
+    /// decision of `key` draws from (its disposition and pending events,
+    /// mixed by its decoherence strength), without draining events or
+    /// modifying the log.
     ///
     /// Returns an empty `PackedFloat64Array` and logs an error on failure.
     #[func]

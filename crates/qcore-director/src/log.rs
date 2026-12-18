@@ -10,6 +10,7 @@
 //! - Line 3: `seed <run_seed>`
 //! - Body lines:
 //!   - `disposition <key> <w0> <w1> <w2> <w3>`
+//!   - `decoherence <key> <d>`
 //!   - `event <key> <EventKind> <magnitude>`
 //!   - `decide <key> <counter> <Intent>`
 //!   - `pack <pack_key> <counter> <strength> <member1,member2,...> <Intent1,Intent2,...>`
@@ -25,9 +26,13 @@
 //! Because stream seeds are keyed independently (design D1), lines belonging to
 //! independent keys may be regrouped or reordered arbitrarily as long as each
 //! key's own lines keep their relative order. A `pack` line is the one
-//! cross-key dependency: it reads and drains the pending state of its member
-//! keys, so a `pack` line depends on the earlier `disposition` and `event` lines
-//! of its member keys.
+//! cross-key dependency: it reads the state of its member keys and drains their
+//! pending events, so a `pack` line depends on the earlier `disposition`,
+//! `decoherence` and `event` lines of its member keys.
+//!
+//! The `decoherence` line was added after the format's first release without a
+//! new format version: every earlier log still parses and replays, and a build
+//! that predates the line rejects a log holding one at that line.
 
 use std::fmt;
 use std::str::FromStr;
@@ -183,6 +188,10 @@ pub(crate) fn format_header(run_seed: u64) -> Vec<String> {
 pub(crate) fn format_disposition(key: &str, disposition: &Disposition) -> String {
     let [w0, w1, w2, w3] = *disposition.weights();
     format!("disposition {key} {w0} {w1} {w2} {w3}")
+}
+
+pub(crate) fn format_decoherence(key: &str, decoherence: f64) -> String {
+    format!("decoherence {key} {decoherence}")
 }
 
 pub(crate) fn format_event(key: &str, event: Event) -> String {
@@ -503,6 +512,19 @@ pub(crate) fn replay_log(text: &str) -> Result<(Director, ReplayReport), ReplayE
                     .map_err(|error| ReplayError::Director { line, error })?;
                 director
                     .set_disposition(key, disposition)
+                    .map_err(|error| ReplayError::Director { line, error })?;
+            }
+            "decoherence" => {
+                if parts.len() != 3 {
+                    return Err(malformed(
+                        line,
+                        format!("expected 3 fields for decoherence, got {}", parts.len()),
+                    ));
+                }
+                let key = parts[1];
+                let decoherence = parse_finite_f64(parts[2], line, "decoherence")?;
+                director
+                    .set_decoherence(key, decoherence)
                     .map_err(|error| ReplayError::Director { line, error })?;
             }
             "event" => {

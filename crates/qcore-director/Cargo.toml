@@ -11,3 +11,6 @@ repository.workspace = true
 qcore-ir = { path = "../qcore-ir" }
 qcore-rt = { path = "../qcore-rt" }
 qcore-sim = { path = "../qcore-sim" }
+
+[dev-dependencies]
+rayon = "1.12.0"
