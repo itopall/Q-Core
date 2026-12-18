@@ -398,6 +398,125 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Trotter circuits and phase estimation
+
+`qcore_algo::trotter(&observable, time, steps, order)` builds the Trotter circuit for
+`e^{-iHt}`, with `TrotterOrder::First` (Lie–Trotter), `Second` or `Suzuki(k)` for an even
+`k` from 4 to `MAX_SUZUKI_ORDER` (12); other orders return
+`AlgoError::InvalidTrotterOrder`. `append_trotter` adds it to a circuit on chosen qubits,
+optionally controlled by one qubit (identity terms then become a `Phase` on the control,
+so the controlled evolution keeps its global phase). `phase_estimation`,
+`phase_estimation_powers` and `iterative_phase_estimation` build the phase-estimation
+circuits and `phase_from_bits` decodes an outcome; they behave as in the Python guide
+([Algorithms](algorithms.md#trotter-circuits-and-phase-estimation)), with the evaluation
+qubits first and the target register after them (after the ancilla for the iterative
+form). The example compares the orders and reads the phase `5/8` of a diagonal
+evolution with each form.
+
+<!-- example: crates/qcore-rt/examples/trotter_phase.rs -->
+```rust
+//! Trotter circuits for `e^{-iHt}` and phase estimation of an evolution built from them:
+//! the error of each product-formula order, then the same eigenphase read by canonical
+//! and by iterative phase estimation.
+//!
+//! `cargo run -p qcore-rt --example trotter_phase`
+
+use qcore_algo::{
+    iterative_phase_estimation, phase_estimation, phase_estimation_powers, phase_from_bits,
+    trotter, TrotterOrder,
+};
+use qcore_ir::{Circuit, Observable};
+use std::f64::consts::TAU;
+
+/// The most frequent outcome of `circuit` after measuring evaluation qubits `0..bits`
+/// (`measure` is false for a circuit that measures itself), and the phase it stands for.
+fn read_phase(
+    mut circuit: Circuit,
+    bits: usize,
+    measure: bool,
+) -> Result<(String, usize, f64), Box<dyn std::error::Error>> {
+    if measure {
+        for j in 0..bits {
+            circuit.measure(j, j)?;
+        }
+    }
+    let counts = qcore_rt::run(&circuit, 200, 1)?;
+    let (key, hits) = counts
+        .iter()
+        .max_by_key(|&(_, hits)| hits)
+        .map(|(key, hits)| (key.to_string(), hits))
+        .ok_or("no counts")?;
+    let phase = phase_from_bits(u64::from_str_radix(&key, 2)?, bits)?;
+    Ok((key, hits, phase))
+}
+
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // H = ZZ + 0.5 (XI + IX): the terms do not commute, so a product formula has an
+    // error. The reference is the order-4 formula with 256 steps, converged far below
+    // the errors shown. The observable is <XI> after evolving |00> for time 1.
+    let h = Observable::from_labels(&[("ZZ", 1.0), ("XI", 0.5), ("IX", 0.5)])?;
+    let probe = Observable::from_labels(&[("XI", 1.0)])?;
+    let measured = |steps: usize, order: TrotterOrder| -> Result<f64, Box<dyn std::error::Error>> {
+        Ok(qcore_rt::expectation(
+            &trotter(&h, 1.0, steps, order)?,
+            &probe,
+        )?)
+    };
+    let reference = measured(256, TrotterOrder::Suzuki(4))?;
+    for (name, order) in [
+        ("Lie-Trotter", TrotterOrder::First),
+        ("second order", TrotterOrder::Second),
+        ("Suzuki 4", TrotterOrder::Suzuki(4)),
+    ] {
+        let error = (measured(4, order)? - reference).abs();
+        println!("{name:12}, 4 steps: error {error:.2e}");
+    }
+    // Suzuki orders are even, from 4 to 12; anything else is an error, not a panic.
+    assert!(trotter(&h, 1.0, 4, TrotterOrder::Suzuki(3)).is_err());
+
+    // U = e^{-iHt} for H = 0.25 Z + 0.125 Z, whose terms commute (a product formula is
+    // exact). The target starts in |00> where H = 0.375; with t = 2 pi the phase is
+    // 1 - 3/8 = 5/8, exact in 3 evaluation bits.
+    let m = 3;
+    let diagonal = Observable::from_labels(&[("ZI", 0.125), ("IZ", 0.25)])?;
+    let unitary = trotter(&diagonal, TAU, 1, TrotterOrder::Second)?;
+    let (key, hits, phase) = read_phase(phase_estimation(m, &unitary)?, m, true)?;
+    println!("phase_estimation:        {key} x{hits} -> {phase}");
+    assert_eq!(key, "101");
+    assert!((phase - 0.625).abs() < 1e-12);
+
+    // With the powers U^(2^j) given, each is applied once; the iterative form reads the
+    // same bits through one ancilla and measures itself.
+    let powers = (0..m)
+        .map(|j| trotter(&diagonal, TAU * (1u64 << j) as f64, 1, TrotterOrder::Second))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (key, hits, phase) = read_phase(phase_estimation_powers(m, &powers)?, m, true)?;
+    println!("phase_estimation_powers: {key} x{hits} -> {phase}");
+    assert!((phase - 0.625).abs() < 1e-12);
+    let iterative = iterative_phase_estimation(m, &powers)?;
+    println!(
+        "the iterative circuit has {} qubits instead of {}",
+        iterative.num_qubits(),
+        m + 2
+    );
+    let (key, hits, phase) = read_phase(iterative, m, false)?;
+    println!("iterative:               {key} x{hits} -> {phase}");
+    assert!((phase - 0.625).abs() < 1e-12);
+    Ok(())
+}
+```
+
+<!-- output: crates/qcore-rt/examples/trotter_phase.rs -->
+```text
+Lie-Trotter , 4 steps: error 4.52e-2
+second order, 4 steps: error 1.42e-3
+Suzuki 4    , 4 steps: error 2.83e-6
+phase_estimation:        101 x200 -> 0.625
+phase_estimation_powers: 101 x200 -> 0.625
+the iterative circuit has 3 qubits instead of 5
+iterative:               101 x200 -> 0.625
+```
+
 ## OpenQASM 3
 
 <!-- example: crates/qcore-qasm/examples/qasm.rs -->

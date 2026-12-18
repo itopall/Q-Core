@@ -7,6 +7,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonical and
+iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
+`docs/guide/rust.md`). Documentation only; no code or behaviour changes.
+
 ### Added
 
 - The circuit puzzle's campaign (M26 slice 1, `docs/game-noise.md`): eight levels after
