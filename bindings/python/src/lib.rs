@@ -2587,6 +2587,7 @@ fn minimize(
             StopReason::MaxIterations => "max_iterations",
             StopReason::SimplexTolerance => "simplex_tolerance",
             StopReason::MaxEvaluations => "max_evaluations",
+            StopReason::StepTolerance => "step_tolerance",
         },
         history: result
             .history
