@@ -7,12 +7,13 @@
 use qcore_director::{
     Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable, WorldSpec,
 };
-use qcore_game::{evaluate as game_evaluate, levels};
+use qcore_game::{chapters, evaluate as game_evaluate, levels, LevelNoise};
 use qcore_godot::core::{
     seed_from_i64, seed_to_i64, DirectorCore, PuzzleCore, ReplayInfo, SessionCore,
 };
 use qcore_ir::Circuit;
 use qcore_rt::Session;
+use qcore_sim::{NoiseModel, PauliChannel, SimOptions};
 
 fn assert_f64_slice_bitwise_eq(actual: &[f64], expected: &[f64], label: &str) {
     assert_eq!(
@@ -337,6 +338,123 @@ fn puzzle_measure_parity_and_determinism() {
     assert!(
         saw_zero && saw_three,
         "expected Bell measurement to produce both 0 and 3 across test seeds"
+    );
+}
+
+#[test]
+fn puzzle_chapters_list_every_level_once_in_play_order() {
+    let built_in = levels();
+    let mut puzzle = PuzzleCore::new();
+    let chapter_infos = puzzle.chapters().expect("built-in chapters resolve");
+    let expected = chapters();
+    assert_eq!(chapter_infos.len(), expected.len());
+
+    let mut seen = vec![0usize; built_in.len()];
+    for (info, chapter) in chapter_infos.iter().zip(&expected) {
+        assert_eq!(info.name, chapter.name);
+        assert_eq!(info.level_ids, chapter.levels);
+        assert_eq!(info.level_indices.len(), info.level_ids.len());
+        for (&index, id) in info.level_indices.iter().zip(&info.level_ids) {
+            assert_eq!(
+                &built_in[index].id, id,
+                "chapter {} index {index}",
+                info.name
+            );
+            seen[index] += 1;
+            puzzle.load_level(index).unwrap();
+            assert_eq!(puzzle.level_info().chapter, info.name, "level {id}");
+        }
+    }
+    assert!(
+        seen.iter().all(|&n| n == 1),
+        "every level appears in exactly one chapter: {seen:?}"
+    );
+
+    // Pinned play order (docs/game-noise.md, D1).
+    let indices: Vec<Vec<usize>> = chapter_infos
+        .iter()
+        .map(|c| c.level_indices.clone())
+        .collect();
+    assert_eq!(
+        indices,
+        vec![vec![0, 1, 4], vec![2, 5, 6], vec![3, 7, 8, 9], vec![10, 11]]
+    );
+}
+
+#[test]
+fn puzzle_level_info_reports_each_levels_noise() {
+    let mut puzzle = PuzzleCore::new();
+    for (index, level) in levels().iter().enumerate() {
+        puzzle.load_level(index).unwrap();
+        assert_eq!(puzzle.level_info().noise, level.noise, "level {}", level.id);
+    }
+    let noisy: Vec<usize> = (0..puzzle.level_count())
+        .filter(|&i| {
+            puzzle.load_level(i).unwrap();
+            puzzle.level_info().noise.is_some()
+        })
+        .collect();
+    assert_eq!(noisy, vec![10, 11]);
+    puzzle.load_level(10).unwrap();
+    assert_eq!(
+        puzzle.level_info().noise,
+        Some(LevelNoise {
+            one_qubit: 0.1,
+            two_qubit: 0.1
+        })
+    );
+}
+
+/// A density-matrix session with depolarizing errors built here from the
+/// level's numbers, not through `qcore_game`.
+fn independent_noisy_session(num_qubits: usize, seed: u64, noise: LevelNoise) -> Session {
+    let model = NoiseModel::new()
+        .with_one_qubit_error(PauliChannel::depolarizing(1, noise.one_qubit).unwrap())
+        .unwrap()
+        .with_two_qubit_error(PauliChannel::depolarizing(2, noise.two_qubit).unwrap())
+        .unwrap();
+    Session::with_density_matrix(num_qubits, seed, SimOptions::default(), Some(model)).unwrap()
+}
+
+#[test]
+fn puzzle_noisy_measure_runs_on_the_levels_density_matrix() {
+    let mut puzzle = PuzzleCore::new();
+    puzzle.load_level(10).expect("load fragile-bell");
+    let info = puzzle.level_info();
+    assert_eq!(info.id, "fragile-bell");
+    let noise = info.noise.expect("fragile-bell is noisy");
+    puzzle.place(0, 0, "H", None).unwrap();
+    puzzle.place(1, 0, "CX", Some(1)).unwrap();
+
+    let mut circuit = Circuit::new(2, 0);
+    circuit.h(0).unwrap().cx(0, 1).unwrap();
+
+    let mut odd = 0usize;
+    for raw_seed in -20_i64..180 {
+        let seed = seed_from_i64(raw_seed);
+        let outcome = puzzle.measure(seed).expect("noisy measure succeeds");
+        assert_eq!(
+            outcome,
+            puzzle.measure(seed).unwrap(),
+            "noisy measure must be deterministic for seed {seed}"
+        );
+
+        let mut session = independent_noisy_session(2, seed, noise);
+        session.apply(&circuit).unwrap();
+        let b0 = usize::from(session.measure(0).unwrap());
+        let b1 = usize::from(session.measure(1).unwrap());
+        assert_eq!(
+            outcome,
+            b0 | (b1 << 1),
+            "noisy measure differs from a direct density-matrix Session for seed {seed}"
+        );
+        odd += usize::from(outcome == 1 || outcome == 2);
+    }
+    // Without noise a Bell pair never gives 01 or 10; with 10 % depolarizing per
+    // gate it does on some seeds, so a state-vector measure would fail here.
+    assert!(
+        odd > 0,
+        "no 01 or 10 outcome on 200 seeds of a noisy Bell pair"
     );
 }
 

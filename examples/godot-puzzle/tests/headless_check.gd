@@ -6,6 +6,16 @@ extends SceneTree
 
 const PROB_TOL: float = 1e-12
 
+# Moves are [column, qubit, gate_name, partner_qubit].
+const BELL_MOVES: Array = [[0, 0, "H", -1], [1, 0, "CX", 1]]
+const GHZ_MOVES: Array = [[0, 0, "H", -1], [1, 0, "CX", 1], [2, 1, "CX", 2]]
+# Noisy levels: circuits that are right without noise but two gates longer than the
+# reference, so the extra depolarizing errors make them lose (docs/game-noise.md, D3).
+const FRAGILE_BELL_LOSER: Array = [[0, 0, "H", -1], [1, 0, "CX", 1], [2, 0, "Z", -1], [3, 0, "Z", -1]]
+const FRAGILE_GHZ_LOSER: Array = [
+	[0, 0, "H", -1], [0, 1, "H", -1], [1, 0, "CZ", 1], [2, 1, "H", -1], [3, 1, "CX", 2],
+]
+
 var _failures: int = 0
 # Set at the very end of each guarded check. A script error inside a function or coroutine
 # aborts it before the flag is set, so the flag proves the check ran to the end.
@@ -23,6 +33,9 @@ func _run_all() -> void:
 	_check_interference_trap()
 	_check_session_hadamard()
 	_check_measure_determinism()
+	_check_chapters_and_level_info()
+	_check_noisy_losers()
+	_check_noisy_measure()
 	_check_director()
 	_assert_cond(
 		_director_check_finished,
@@ -86,6 +99,52 @@ func _check_levels_and_solutions() -> void:
 			"index": 3,
 			"id": "interference",
 			"moves": [[0, 0, "H", -1], [1, 0, "Z", -1], [2, 0, "H", -1]],
+		},
+		{
+			"index": 4,
+			"id": "two-coins",
+			"moves": [[0, 0, "H", -1], [0, 1, "H", -1]],
+		},
+		{
+			"index": 5,
+			"id": "anti-bell",
+			"moves": [[0, 0, "H", -1], [1, 0, "CX", 1], [2, 1, "X", -1]],
+		},
+		{
+			"index": 6,
+			"id": "ghz",
+			"moves": GHZ_MOVES,
+		},
+		{
+			"index": 7,
+			"id": "half-turns",
+			"moves": [[0, 0, "H", -1], [1, 0, "S", -1], [2, 0, "S", -1], [3, 0, "H", -1]],
+		},
+		{
+			"index": 8,
+			"id": "eighth-turns",
+			"moves": [
+				[0, 0, "H", -1], [1, 0, "T", -1], [2, 0, "T", -1],
+				[3, 0, "T", -1], [4, 0, "T", -1], [5, 0, "H", -1],
+			],
+		},
+		{
+			"index": 9,
+			"id": "kickback",
+			"moves": [
+				[0, 0, "H", -1], [0, 1, "X", -1], [1, 1, "H", -1],
+				[2, 0, "CX", 1], [3, 0, "H", -1], [3, 1, "H", -1],
+			],
+		},
+		{
+			"index": 10,
+			"id": "fragile-bell",
+			"moves": BELL_MOVES,
+		},
+		{
+			"index": 11,
+			"id": "fragile-ghz",
+			"moves": GHZ_MOVES,
 		},
 	]
 
@@ -205,6 +264,112 @@ func _check_measure_determinism() -> void:
 		first >= 0 and first == second,
 		"measure deterministic with same seed (42)",
 		"first=%d second=%d" % [first, second]
+	)
+
+
+# Places `moves` on the loaded level; returns "" or the first error message.
+func _place_moves(puzzle: QCorePuzzle, moves: Array) -> String:
+	for move in moves:
+		var res: Dictionary = puzzle.place(int(move[0]), int(move[1]), str(move[2]), int(move[3]))
+		if res.has("error"):
+			return str(res["error"])
+	return ""
+
+
+func _check_chapters_and_level_info() -> void:
+	var puzzle := QCorePuzzle.new()
+	var chapters: Array = puzzle.chapters()
+	var names: Array = []
+	var order: Array = []
+	var seen := {}
+	var ids_match := true
+	var chapter_field_ok := true
+	for chapter in chapters:
+		names.append(str(chapter.get("name", "")))
+		var ids: PackedStringArray = chapter.get("levels", PackedStringArray())
+		var indices: PackedInt64Array = chapter.get("indices", PackedInt64Array())
+		if ids.size() != indices.size():
+			ids_match = false
+		for k in range(indices.size()):
+			var idx: int = int(indices[k])
+			order.append(idx)
+			seen[idx] = int(seen.get(idx, 0)) + 1
+			puzzle.load_level(idx)
+			var info: Dictionary = puzzle.level_info()
+			if k < ids.size() and str(info.get("id", "")) != ids[k]:
+				ids_match = false
+			if str(info.get("chapter", "")) != str(chapter.get("name", "")):
+				chapter_field_ok = false
+	var once := seen.size() == puzzle.level_count()
+	for idx in seen.keys():
+		if int(seen[idx]) != 1:
+			once = false
+	_assert_cond(
+		names == ["Basics", "Entanglement", "Interference", "Noise"]
+		and order == [0, 1, 4, 2, 5, 6, 3, 7, 8, 9, 10, 11],
+		"chapters() names and play order match the campaign",
+		"names=%s order=%s" % [str(names), str(order)]
+	)
+	_assert_cond(
+		once and ids_match and chapter_field_ok,
+		"chapters() lists every level once; ids and level_info.chapter agree",
+		"once=%s ids_match=%s chapter_field_ok=%s" % [str(once), str(ids_match), str(chapter_field_ok)]
+	)
+
+	var noisy: Array = []
+	var noise_ok := true
+	for i in range(puzzle.level_count()):
+		puzzle.load_level(i)
+		var noise: Dictionary = puzzle.level_info().get("noise", {"missing": true})
+		if noise.has("missing"):
+			noise_ok = false
+		elif not noise.is_empty():
+			noisy.append(i)
+			if absf(float(noise.get("one_qubit", -1.0)) - 0.1) > PROB_TOL or absf(float(noise.get("two_qubit", -1.0)) - 0.1) > PROB_TOL:
+				noise_ok = false
+	_assert_cond(
+		noise_ok and noisy == [10, 11],
+		"level_info.noise is {} on noiseless levels and {one_qubit: 0.1, two_qubit: 0.1} on levels 10, 11",
+		"noise_ok=%s noisy=%s" % [str(noise_ok), str(noisy)]
+	)
+
+
+func _check_noisy_losers() -> void:
+	for spec in [[10, "fragile-bell", FRAGILE_BELL_LOSER], [11, "fragile-ghz", FRAGILE_GHZ_LOSER]]:
+		var puzzle := QCorePuzzle.new()
+		puzzle.load_level(int(spec[0]))
+		var err: String = _place_moves(puzzle, spec[2])
+		var eval: Dictionary = puzzle.evaluate()
+		var tolerance: float = float(puzzle.level_info().get("tolerance", 0.0))
+		_assert_cond(
+			err.is_empty() and not eval.has("error") and not bool(eval.get("solved", true))
+			and float(eval.get("distance", 0.0)) > tolerance,
+			"%s: the longer circuit that is right without noise does not solve it" % spec[1],
+			"err=%s eval=%s tolerance=%s" % [err, str(eval), str(tolerance)]
+		)
+
+
+func _check_noisy_measure() -> void:
+	var puzzle := QCorePuzzle.new()
+	puzzle.load_level(10)
+	var err: String = _place_moves(puzzle, BELL_MOVES)
+	var first: int = puzzle.measure(42)
+	var second: int = puzzle.measure(42)
+	_assert_cond(
+		err.is_empty() and first >= 0 and first == second,
+		"fragile-bell: noisy measure deterministic with same seed (42)",
+		"err=%s first=%d second=%d" % [err, first, second]
+	)
+	# A noiseless Bell pair never gives 01 or 10; under the level's noise some seed does.
+	var odd: int = 0
+	for s in range(200):
+		var outcome: int = puzzle.measure(s)
+		if outcome == 1 or outcome == 2:
+			odd += 1
+	_assert_cond(
+		odd > 0,
+		"fragile-bell: noisy measure samples the level's density matrix (01 or 10 on some of 200 seeds)",
+		"no 01 or 10 outcome on 200 seeds"
 	)
 
 
@@ -403,6 +568,28 @@ func _check_main_scene_headless() -> void:
 	var eval_text: String = str(instance.get("_eval_label").text)
 	var solved_ui: bool = eval_text.begins_with("SOLVED")
 	instance.call("_on_slot_pressed", 1, 1)
+	var noise_hidden_on_bell: bool = not instance.get("_noise_label").visible
+
+	# A noisy level shows the noise line and the fidelity floor; H and CX at 10 % each
+	# leave at least 0.9 * 0.9 = 81 %.
+	instance.call("_on_level_selected", 10)
+	instance.call("_on_gate_selected", "H")
+	instance.call("_on_slot_pressed", 0, 0)
+	instance.call("_on_gate_selected", "CX")
+	instance.call("_on_slot_pressed", 1, 0)
+	instance.call("_on_slot_pressed", 1, 1)
+	var noise_label: Label = instance.get("_noise_label")
+	var noise_text: String = noise_label.text
+	var fidelity_text: String = str(instance.get("_fidelity_label").text)
+	var noisy_eval_text: String = str(instance.get("_eval_label").text)
+	var noisy_ui: bool = (
+		noise_label.visible
+		and noise_text.contains("10%")
+		and fidelity_text.contains("at least 81%")
+		and noisy_eval_text.begins_with("SOLVED")
+	)
+	var level_btn: Button = instance.get("_level_buttons")[10]
+	var selected_ui: bool = level_btn.button_pressed
 	await process_frame
 
 	instance.queue_free()
@@ -411,5 +598,12 @@ func _check_main_scene_headless() -> void:
 		in_tree and solved_ui,
 		"load and run scenes/main.tscn headless (frame + UI handlers)",
 		"in_tree=%s eval_text=%s" % [str(in_tree), eval_text]
+	)
+	_assert_cond(
+		noise_hidden_on_bell and noisy_ui and selected_ui,
+		"scene: noise line hidden on Bell, shown on fragile-bell with the 81% fidelity floor",
+		"hidden_on_bell=%s noise=%s fidelity=%s eval=%s selected=%s" % [
+			str(noise_hidden_on_bell), noise_text, fidelity_text, noisy_eval_text, str(selected_ui)
+		]
 	)
 	_scene_check_finished = true

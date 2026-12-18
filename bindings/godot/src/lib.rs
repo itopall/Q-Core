@@ -316,6 +316,41 @@ impl QCorePuzzle {
         i64::try_from(self.core.level_count()).expect("level count fits in i64")
     }
 
+    /// The campaign's chapters in play order, as an `Array` of dictionaries
+    /// `{"name": String, "levels": PackedStringArray, "indices": PackedInt64Array}`:
+    /// each chapter's level ids and their indices for `load_level`, in play order.
+    ///
+    /// Returns an empty `Array` and logs an error on failure.
+    #[func]
+    pub fn chapters(&self) -> VarArray {
+        let chapters = match self.core.chapters() {
+            Ok(chapters) => chapters,
+            Err(err) => {
+                godot_error!("QCorePuzzle.chapters: {err}");
+                return VarArray::new();
+            }
+        };
+        let mut out = VarArray::new();
+        for chapter in chapters {
+            let ids: PackedStringArray = chapter
+                .level_ids
+                .iter()
+                .map(|id| GString::from(id.as_str()))
+                .collect();
+            let indices: PackedInt64Array = chapter
+                .level_indices
+                .iter()
+                .map(|&i| i64::try_from(i).expect("level index fits in i64"))
+                .collect();
+            let mut dict = VarDictionary::new();
+            dict.set("name", chapter.name.as_str());
+            dict.set("levels", &ids);
+            dict.set("indices", &indices);
+            out.push(&dict.to_variant());
+        }
+        out
+    }
+
     /// Loads level `index` with a fresh empty board.
     ///
     /// Returns `{}` on success, or `{"error": "..."}` on failure.
@@ -333,7 +368,9 @@ impl QCorePuzzle {
 
     /// Returns metadata for the currently loaded level as a `Dictionary` with
     /// keys `index`, `id`, `name`, `qubits`, `columns`, `allowed_gates`,
-    /// `target`, `budget`, and `tolerance`.
+    /// `target`, `budget`, `tolerance`, `chapter` (the chapter's name), and
+    /// `noise` (`{}` for a noiseless level, `{"one_qubit": float, "two_qubit": float}`
+    /// for a noisy one: the depolarizing probability after every gate of that size).
     #[func]
     pub fn level_info(&self) -> VarDictionary {
         let info = self.core.level_info();
@@ -366,6 +403,13 @@ impl QCorePuzzle {
             i64::try_from(info.gate_budget).expect("gate budget fits in i64"),
         );
         dict.set("tolerance", info.tolerance);
+        dict.set("chapter", info.chapter.as_str());
+        let mut noise = VarDictionary::new();
+        if let Some(level_noise) = info.noise {
+            noise.set("one_qubit", level_noise.one_qubit);
+            noise.set("two_qubit", level_noise.two_qubit);
+        }
+        dict.set("noise", &noise);
         dict
     }
 
@@ -433,7 +477,8 @@ impl QCorePuzzle {
     }
 
     /// Evaluates the current board against the loaded level using exact
-    /// state-vector probabilities.
+    /// probabilities: the state vector on a noiseless level, the density matrix
+    /// with the level's gate errors on a noisy one.
     ///
     /// Returns `{"probabilities": PackedFloat64Array, "distance": float, "solved": bool}`
     /// on success, or `{"error": "..."}` on failure.
@@ -454,7 +499,9 @@ impl QCorePuzzle {
 
     /// Runs the placed circuit on a fresh session seeded with `seed` (converted
     /// to `u64` by bit pattern) and returns the measured basis-state outcome
-    /// index (qubit `q` is bit `q`).
+    /// index (qubit `q` is bit `q`). On a noisy level the session is the
+    /// level's density matrix with its gate errors; the same seed gives the
+    /// same outcome.
     ///
     /// Returns `-1` and logs an error on failure.
     #[func]
