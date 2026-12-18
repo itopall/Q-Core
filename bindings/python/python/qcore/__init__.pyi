@@ -51,8 +51,9 @@ _OptimizerOption = Union[
     Sequence[tuple[Optional[float], Optional[float]]],
     Sequence[Sequence[float]],
 ]
-"""A `minimize` option: a number, `adaptive` (bool), `line_search` (str), `bounds`
-(`(lower, upper)` pairs, `None` for an open side) or `initial_simplex` (vertices)."""
+"""A `minimize` option: a number, `adaptive` or `backtracking` (bool), `line_search`
+(str), `bounds` (`(lower, upper)` pairs, `None` for an open side) or `initial_simplex`
+(vertices)."""
 
 @final
 class Param:
@@ -916,10 +917,32 @@ def natural_gradient(
     `regularization = 0` with a redundant parameter) raises `ValueError`. It is a step
     direction, not an optimizer."""
 
+def metric_evaluation(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    values: list[float],
+) -> tuple[float, list[float], NDArray[np.float64]]:
+    """The exact `⟨O⟩`, its gradient and the metric tensor in one call, returning
+    `(value, gradient, metric)` with `metric` a `(P, P)` `float64` array: what
+    `minimize(..., method="qng")` wants from `fun`.
+
+    `value` and `gradient` equal `gradient(...)`'s and `metric` equals
+    `metric_tensor(circuit, values)`. `terms` and `values` are as in `gradient`; the
+    circuit must have no measurement, reset or control flow."""
+
 def minimize(
-    fun: Callable[[list[float]], Union[float, tuple[float, Sequence[float]]]],
+    fun: Callable[
+        [list[float]],
+        Union[
+            float,
+            tuple[float, Sequence[float]],
+            tuple[float, Sequence[float], Union[NDArray[np.float64], Sequence[Sequence[float]]]],
+        ],
+    ],
     x0: Sequence[float],
-    method: Literal["gradient_descent", "adam", "lbfgs", "spsa", "nelder_mead"] = "lbfgs",
+    method: Literal[
+        "gradient_descent", "adam", "lbfgs", "spsa", "nelder_mead", "qng", "newton"
+    ] = "lbfgs",
     jac: Optional[bool] = None,
     **options: _OptimizerOption,
 ) -> OptimizeResult:
@@ -928,8 +951,8 @@ def minimize(
     `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
     `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
     `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
-    `"spsa"` or `"nelder_mead"`; `jac` defaults to `True` for every method but `"spsa"`
-    and `"nelder_mead"`, which never read a gradient. The options are the keyword names
+    `"spsa"`, `"nelder_mead"`, `"qng"` or `"newton"`; `jac` defaults to `True` for every
+    method but `"spsa"` and `"nelder_mead"`, which never read a gradient. The options are the keyword names
     of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
     `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
     `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
@@ -947,7 +970,21 @@ def minimize(
     `initial_simplex`. Every addition is off by default, so a run without these options
     gives the same result as before. A run is deterministic: the same `fun`, `x0` and
     options give the same result, and SPSA's only randomness is `seed` (and
-    `calibration_seed`)."""
+    `calibration_seed`).
+
+    `"qng"` (quantum natural gradient) solves `(g + regularization · I) d = gradient` and
+    steps to `x − learning_rate · d`, or with `backtracking=True` halves the step from
+    `learning_rate` until the Armijo condition holds; its `fun` returns
+    `(value, gradient, metric)`, so `lambda x: qcore.metric_evaluation(circuit, terms, x)`
+    is a valid `fun`, and it takes `learning_rate` (default 0.1), `regularization`
+    (1e-3), `backtracking` (`False`), `max_line_search_steps` (30) and `max_iterations`
+    (1000). `"newton"` (damped Newton) adds a multiple of the identity to the Hessian until
+    its Cholesky factorisation succeeds and backtracks from a full step on the Armijo
+    condition; its `fun` returns `(value, gradient, hessian)`, so
+    `lambda x: qcore.hessian(circuit, terms, x)` is a valid `fun`, and it takes
+    `max_line_search_steps` (30) and `max_iterations` (100). The matrix is a `(P, P)`
+    NumPy array or nested lists, of which only the lower triangle is read; neither method
+    takes `bounds` or `jac=False`, and a `fun` that returns a pair is a `ValueError`."""
 
 def trotter(
     terms: _PauliTerms,

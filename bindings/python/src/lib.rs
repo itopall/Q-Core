@@ -19,8 +19,8 @@ use qcore_ir::{
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
 };
 use qcore_rt::optimize::{
-    Adam, Bounds, Evaluation, GradientDescent, Lbfgs, LineSearch, NelderMead, OptimizeError,
-    Optimizer, Spsa, SpsaCalibration, StopReason,
+    Adam, Bounds, Evaluation, GradientDescent, Lbfgs, LineSearch, NelderMead, Newton,
+    OptimizeError, Optimizer, Qng, Spsa, SpsaCalibration, StopReason,
 };
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
@@ -2134,6 +2134,44 @@ fn natural_gradient(
     Ok((r.value, r.gradient, r.direction))
 }
 
+/// The exact `⟨O⟩`, its gradient and the metric tensor in one call, returning
+/// `(value, gradient, metric)` with `metric` a `(P, P)` `float64` array: what
+/// `minimize(..., method="qng")` wants from `fun`.
+///
+/// `value` and `gradient` equal `gradient(...)`'s and `metric` equals
+/// `metric_tensor(circuit, values)`. `terms` and `values` are as in `gradient`; the
+/// circuit must have no measurement, reset or control flow.
+#[pyfunction]
+fn metric_evaluation<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    values: Vec<f64>,
+) -> PyResult<(f64, Vec<f64>, Bound<'py, PyArray2<f64>>)> {
+    let obs = observable(circuit.inner.num_qubits(), terms)?;
+    let e = qcore_rt::metric_evaluation(&circuit.inner, &obs, &values).map_err(value_error)?;
+    let gradient = e.gradient.unwrap_or_default();
+    let metric = e.metric.unwrap_or_default();
+    let n = gradient.len();
+    Ok((e.value, gradient, real_square(py, metric, n)?))
+}
+
+/// A square matrix-like (a NumPy array or nested sequences of numbers) as its entries
+/// in row-major order, or `None` when it is not a two-dimensional square array.
+fn square_matrix(m: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
+    let array = m
+        .py()
+        .import("numpy")
+        .ok()?
+        .call_method1("asarray", (m, "float64"))
+        .ok()?;
+    let array = array.cast_into::<PyArray2<f64>>().ok()?;
+    let view = array.readonly();
+    let view = view.as_array();
+    let (rows, columns) = view.dim();
+    (rows == columns).then(|| view.iter().copied().collect())
+}
+
 /// The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
 /// `evaluations`, `converged`, `reason` and `history`.
 #[pyclass(name = "OptimizeResult", module = "qcore", frozen)]
@@ -2219,6 +2257,15 @@ enum AnyOptimizer {
     Lbfgs(Lbfgs),
     Spsa(Spsa),
     NelderMead(NelderMead),
+    Qng(Qng),
+    Newton(Newton),
+}
+
+/// The refusal of `bounds` by a method that takes none.
+fn no_bounds(method: &str) -> PyErr {
+    PyValueError::new_err(format!(
+        "method \"{method}\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\" or \"nelder_mead\""
+    ))
 }
 
 fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<AnyOptimizer> {
@@ -2297,11 +2344,7 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
                             }
                         }
                     }
-                    "bounds" => {
-                        return Err(PyValueError::new_err(
-                            "method \"lbfgs\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\" or \"nelder_mead\"",
-                        ))
-                    }
+                    "bounds" => return Err(no_bounds(method)),
                     _ => {
                         return Err(unknown(
                             k,
@@ -2383,8 +2426,49 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
             }
             Ok(AnyOptimizer::NelderMead(o))
         }
+        "qng" => {
+            let mut o = Qng::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "learning_rate" => o.learning_rate = option_number(k, v)?,
+                    "regularization" => o.regularization = option_number(k, v)?,
+                    "backtracking" => o.backtracking = option_bool(k, v)?,
+                    "max_line_search_steps" => o.max_line_search_steps = option_count(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "bounds" => return Err(no_bounds(method)),
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "learning_rate, regularization, backtracking, max_line_search_steps, max_iterations, gradient_tolerance, value_tolerance",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Qng(o))
+        }
+        "newton" => {
+            let mut o = Newton::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "max_line_search_steps" => o.max_line_search_steps = option_count(k, v)?,
+                    "bounds" => return Err(no_bounds(method)),
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "max_iterations, gradient_tolerance, value_tolerance, max_line_search_steps",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Newton(o))
+        }
         other => Err(PyValueError::new_err(format!(
-            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\" or \"nelder_mead\""
+            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\" or \"newton\""
         ))),
     }
 }
@@ -2394,8 +2478,8 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
 /// `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
 /// `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
-/// `"spsa"` or `"nelder_mead"`; `jac` defaults to `True` for every method but `"spsa"`
-/// and `"nelder_mead"`, which never read a gradient. The options are the keyword names
+/// `"spsa"`, `"nelder_mead"`, `"qng"` or `"newton"`; `jac` defaults to `True` for every
+/// method but `"spsa"` and `"nelder_mead"`, which never read a gradient. The options are the keyword names
 /// of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
 /// `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
 /// `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
@@ -2414,6 +2498,20 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// gives the same result as before. A run is deterministic: the same `fun`, `x0` and
 /// options give the same result, and SPSA's only randomness is `seed` (and
 /// `calibration_seed`).
+///
+/// `"qng"` (quantum natural gradient) solves `(g + regularization · I) d = gradient` and
+/// steps to `x − learning_rate · d`, or with `backtracking=True` halves the step from
+/// `learning_rate` until the Armijo condition holds; its `fun` returns
+/// `(value, gradient, metric)`, so `lambda x: qcore.metric_evaluation(circuit, terms, x)`
+/// is a valid `fun`, and it takes `learning_rate` (default 0.1), `regularization`
+/// (1e-3), `backtracking` (`False`), `max_line_search_steps` (30) and `max_iterations`
+/// (1000). `"newton"` (damped Newton) adds a multiple of the identity to the Hessian until
+/// its Cholesky factorisation succeeds and backtracks from a full step on the Armijo
+/// condition; its `fun` returns `(value, gradient, hessian)`, so
+/// `lambda x: qcore.hessian(circuit, terms, x)` is a valid `fun`, and it takes
+/// `max_line_search_steps` (30) and `max_iterations` (100). The matrix is a `(P, P)`
+/// NumPy array or nested lists, of which only the lower triangle is read; neither method
+/// takes `bounds` or `jac=False`, and a `fun` that returns a pair is a `ValueError`.
 #[pyfunction]
 #[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, **options))]
 fn minimize(
@@ -2425,10 +2523,34 @@ fn minimize(
 ) -> PyResult<PyOptimizeResult> {
     let py = fun.py();
     let optimizer = optimizer_for(method, options)?;
+    let second_order = match &optimizer {
+        AnyOptimizer::Qng(_) => Some("metric"),
+        AnyOptimizer::Newton(_) => Some("hessian"),
+        _ => None,
+    };
+    if let (Some(matrix), Some(false)) = (second_order, jac) {
+        return Err(PyValueError::new_err(format!(
+            "method \"{method}\" needs jac=True: fun must return (value, gradient, {matrix})"
+        )));
+    }
     let jac = jac.unwrap_or(!matches!(method, "spsa" | "nelder_mead"));
     let mut cost = |x: &[f64]| -> PyResult<Evaluation> {
         let out = fun.call1((PyList::new(py, x)?,))?;
-        if jac {
+        if let Some(matrix) = second_order {
+            let expected = || {
+                PyValueError::new_err(format!(
+                    "method \"{method}\": fun must return (value, gradient, {matrix}) with {matrix} a (P, P) array of numbers"
+                ))
+            };
+            let (value, gradient, m): (f64, Vec<f64>, Bound<'_, PyAny>) =
+                out.extract().map_err(|_| expected())?;
+            let m = square_matrix(&m).ok_or_else(expected)?;
+            Ok(if matrix == "metric" {
+                Evaluation::with_metric(value, gradient, m)
+            } else {
+                Evaluation::with_hessian(value, gradient, m)
+            })
+        } else if jac {
             let (value, gradient): (f64, Vec<f64>) = out.extract().map_err(|_| {
                 PyValueError::new_err("with jac=True, fun must return (value, gradient)")
             })?;
@@ -2446,6 +2568,8 @@ fn minimize(
         AnyOptimizer::Lbfgs(o) => o.minimize(&mut cost, &x0),
         AnyOptimizer::Spsa(o) => o.minimize(&mut cost, &x0),
         AnyOptimizer::NelderMead(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::Qng(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::Newton(o) => o.minimize(&mut cost, &x0),
     }
     .map_err(|e| match e {
         OptimizeError::Cost(e) => e,
@@ -3108,6 +3232,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parameter_shift_hessian, m)?)?;
     m.add_function(wrap_pyfunction!(metric_tensor, m)?)?;
     m.add_function(wrap_pyfunction!(natural_gradient, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_evaluation, m)?)?;
     m.add_function(wrap_pyfunction!(minimize, m)?)?;
     m.add_function(wrap_pyfunction!(trotter, m)?)?;
     m.add_function(wrap_pyfunction!(controlled, m)?)?;
