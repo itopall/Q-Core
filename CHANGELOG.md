@@ -62,6 +62,15 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   that reads the lower triangle (D2). Both are internal (`dcsrch` is public only for
   the fixture tests and hidden from the docs); every existing optimizer gives the same
   result bit for bit ([#402](https://github.com/itopall/Q-Core/issues/402)).
+- `qcore_rt::optimize::TrustNcg`, trust-region Newton-CG (M25, `docs/newton-cg-lbfgsb.md`
+  D4): Steihaug's conjugate gradients on the Hessian from `Evaluation::hessian` (read
+  only through products with its lower triangle, so it may be indefinite) inside a
+  trust region with SciPy's radius update, no line search. It matches SciPy 1.15.3's
+  `minimize(method="trust-ncg")` point for point within `1e-12` on six fixture cases
+  (quadratics, Rosenbrock, the saddle of `x² − y² + y⁴`, a capped radius, an iteration
+  limit). A cost without a Hessian fails with `HessianRequired` after one evaluation.
+  Rust only for now; Python comes with the rest of M25
+  ([#406](https://github.com/itopall/Q-Core/issues/406)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains

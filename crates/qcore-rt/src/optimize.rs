@@ -12,6 +12,9 @@ use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
 mod dcsrch;
+mod trust_ncg;
+
+pub use trust_ncg::TrustNcg;
 
 /// MINPACK-2's `dcsrch` line search (`docs/newton-cg-lbfgsb.md` D3). Public for the
 /// SciPy fixture tests; not part of the stable API.
