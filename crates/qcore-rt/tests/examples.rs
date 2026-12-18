@@ -8,6 +8,8 @@ mod bell;
 mod natural_gradient;
 #[path = "../examples/session.rs"]
 mod session;
+#[path = "../examples/trotter_phase.rs"]
+mod trotter_phase;
 #[path = "../examples/vqe.rs"]
 mod vqe;
 
@@ -58,4 +60,9 @@ fn natural_gradient_example_needs_fewer_steps() {
     }
     // Measured: 353 and 78 steps.
     assert!(natural * 3 < plain, "natural {natural}, plain {plain}");
+}
+
+#[test]
+fn trotter_phase_example_runs() {
+    trotter_phase::main().unwrap();
 }

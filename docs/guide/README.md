@@ -14,7 +14,8 @@ Rust library. This guide shows how to use it; the design decisions behind it are
 5. [Noise](noise.md) — gate, readout and idle errors, as in Qiskit Aer
 6. [Interactive sessions](sessions.md) — step-by-step programs and games
 7. [OpenQASM 3 and Qiskit](qasm.md) — import, export, the supported subset
-8. [Algorithms](algorithms.md) — Simon, amplitude estimation, order finding and Shor
+8. [Algorithms](algorithms.md) — Simon, amplitude estimation, order finding and Shor,
+   Trotter circuits and phase estimation
 9. [Games in Godot](godot.md) — the Godot 4 extension and a circuit puzzle
 10. [Quantum director](director.md) — enemy intent, packs, world generation, loot and
     replay logs in Rust and Godot
