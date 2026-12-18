@@ -12,12 +12,12 @@ use qcore_director::{
     Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable, ReplayError,
     WorldSpec,
 };
-use qcore_game::{evaluate, levels, Board, GameError, Gate, Level, Placement};
+use qcore_game::{chapters, evaluate, levels, Board, GameError, Gate, Level, Placement};
 use qcore_ir::Circuit;
 use qcore_rt::Session;
 use qcore_sim::SimError;
 
-pub use qcore_game::Evaluation;
+pub use qcore_game::{Evaluation, LevelNoise};
 
 /// Converts a GDScript signed 64-bit integer seed into a Q-Core `u64` seed by
 /// preserving its exact bit pattern.
@@ -163,6 +163,21 @@ pub struct LevelInfo {
     pub target: Vec<f64>,
     /// Maximum allowed absolute difference from `target` to solve the level.
     pub tolerance: f64,
+    /// Name of the chapter that lists this level (empty if none does).
+    pub chapter: String,
+    /// Gate errors of a noisy level, or `None` for a noiseless one.
+    pub noise: Option<LevelNoise>,
+}
+
+/// One chapter of the campaign, with its levels in play order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChapterInfo {
+    /// Human-readable chapter name (e.g., `"Basics"`).
+    pub name: String,
+    /// Ids of the chapter's levels, in play order.
+    pub level_ids: Vec<String>,
+    /// Indices of the same levels in the built-in level list, in play order.
+    pub level_indices: Vec<usize>,
 }
 
 /// Godot-free wrapper over `qcore_game` managing the built-in puzzle levels
@@ -190,6 +205,35 @@ impl PuzzleCore {
     /// Number of built-in levels.
     pub fn level_count(&self) -> usize {
         self.levels.len()
+    }
+
+    /// The campaign's chapters from [`qcore_game::chapters`], each with its level
+    /// ids and their indices in the built-in level list.
+    ///
+    /// Fails if a chapter names a level id that is not built in.
+    pub fn chapters(&self) -> Result<Vec<ChapterInfo>, String> {
+        chapters()
+            .into_iter()
+            .map(|chapter| {
+                let level_indices = chapter
+                    .levels
+                    .iter()
+                    .map(|id| {
+                        self.levels
+                            .iter()
+                            .position(|level| &level.id == id)
+                            .ok_or_else(|| {
+                                format!("chapter {} names unknown level {id}", chapter.name)
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ChapterInfo {
+                    name: chapter.name,
+                    level_ids: chapter.levels,
+                    level_indices,
+                })
+            })
+            .collect()
     }
 
     /// Loads level `index` with a fresh empty board.
@@ -225,6 +269,12 @@ impl PuzzleCore {
                 .collect(),
             target: level.target.clone(),
             tolerance: level.tolerance,
+            chapter: chapters()
+                .into_iter()
+                .find(|chapter| chapter.levels.contains(&level.id))
+                .map(|chapter| chapter.name)
+                .unwrap_or_default(),
+            noise: level.noise,
         }
     }
 
@@ -254,7 +304,8 @@ impl PuzzleCore {
     }
 
     /// Evaluates the current board against the loaded level using exact
-    /// state-vector probabilities.
+    /// probabilities: the state vector on a noiseless level, the density matrix
+    /// with the level's gate errors on a noisy one.
     pub fn evaluate(&self) -> Result<Evaluation, String> {
         evaluate(&self.board, &self.levels[self.current_index]).map_err(|e| e.to_string())
     }
@@ -262,10 +313,17 @@ impl PuzzleCore {
     /// Runs the placed circuit on a fresh session seeded with `seed`, measures
     /// every qubit in ascending order (`0..num_qubits`), and returns the
     /// outcome index (qubit `q` is bit `q`).
+    ///
+    /// The session is the level's own ([`Level::session`]): the state vector on
+    /// a noiseless level, the density matrix with the level's gate errors on a
+    /// noisy one, so a noisy outcome can show the noise. The same seed gives the
+    /// same outcome.
     pub fn measure(&self, seed: u64) -> Result<usize, String> {
         let circuit = self.board.to_circuit().map_err(|e| e.to_string())?;
         let num_qubits = self.board.num_qubits();
-        let mut session = Session::new(num_qubits, seed).map_err(|e: SimError| e.to_string())?;
+        let mut session = self.levels[self.current_index]
+            .session(seed)
+            .map_err(|e| e.to_string())?;
         session
             .apply(&circuit)
             .map_err(|e: SimError| e.to_string())?;

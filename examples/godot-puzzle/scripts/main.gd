@@ -90,6 +90,8 @@ class ProbabilityChart extends Control:
 
 var _puzzle: QCorePuzzle
 var _level_names: Array[String] = []
+# Chapters in play order: [{"name": String, "indices": PackedInt64Array}].
+var _chapters: Array = []
 var _current_level: int = 0
 var _level_info: Dictionary = {}
 var _selected_gate: String = ""
@@ -98,8 +100,10 @@ var _slots: Array = []
 var _gates_used: int = 0
 
 var _summary_label: Label
+var _level_scroll: ScrollContainer
 var _level_list_box: VBoxContainer
-var _level_buttons: Array[Button] = []
+# Level buttons keyed by level index (int -> Button).
+var _level_buttons: Dictionary = {}
 var _palette_box: GridContainer
 var _palette_buttons: Dictionary = {}
 var _gate_hint_label: Label
@@ -108,6 +112,8 @@ var _board_grid: GridContainer
 var _slot_buttons: Dictionary = {}
 var _error_label: Label
 var _chart: ProbabilityChart
+var _noise_label: Label
+var _fidelity_label: Label
 var _eval_label: Label
 var _seed_input: LineEdit
 var _measure_label: Label
@@ -116,6 +122,7 @@ var _measure_label: Label
 func _ready() -> void:
 	_puzzle = QCorePuzzle.new()
 	_collect_level_names()
+	_collect_chapters()
 	_build_ui()
 	_load_level(0)
 
@@ -130,6 +137,24 @@ func _collect_level_names() -> void:
 		else:
 			var info: Dictionary = _puzzle.level_info()
 			_level_names.append("%d. %s" % [i + 1, str(info.get("name", "Level"))])
+
+
+# Groups the levels by chapter. A level no chapter lists goes into a trailing "Other"
+# group, so every level stays selectable.
+func _collect_chapters() -> void:
+	_chapters.clear()
+	var listed := {}
+	for chapter in _puzzle.chapters():
+		var indices: PackedInt64Array = chapter.get("indices", PackedInt64Array())
+		_chapters.append({"name": str(chapter.get("name", "")), "indices": indices})
+		for idx in indices:
+			listed[int(idx)] = true
+	var rest := PackedInt64Array()
+	for i in range(_level_names.size()):
+		if not listed.has(i):
+			rest.append(i)
+	if rest.size() > 0:
+		_chapters.append({"name": "Other", "indices": rest})
 
 
 func _build_ui() -> void:
@@ -201,19 +226,38 @@ func _build_sidebar() -> PanelContainer:
 	levels_heading.add_theme_font_size_override("font_size", 15)
 	vbox.add_child(levels_heading)
 
+	# Levels grouped by chapter, in play order; scrolls when the window is short.
+	_level_scroll = ScrollContainer.new()
+	_level_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_level_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(_level_scroll)
+
 	_level_list_box = VBoxContainer.new()
+	_level_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_level_list_box.add_theme_constant_override("separation", 4)
-	vbox.add_child(_level_list_box)
+	_level_scroll.add_child(_level_list_box)
 
 	_level_buttons.clear()
-	for i in range(_level_names.size()):
-		var btn := Button.new()
-		btn.text = _level_names[i]
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.toggle_mode = true
-		btn.pressed.connect(_on_level_selected.bind(i))
-		_level_list_box.add_child(btn)
-		_level_buttons.append(btn)
+	for c in range(_chapters.size()):
+		var chapter: Dictionary = _chapters[c]
+		var chapter_lbl := Label.new()
+		chapter_lbl.text = str(chapter["name"])
+		chapter_lbl.add_theme_font_size_override("font_size", 13)
+		chapter_lbl.add_theme_color_override("font_color", Color(0.72, 0.76, 0.84))
+		if c > 0:
+			var gap := Control.new()
+			gap.custom_minimum_size = Vector2(0, 4)
+			_level_list_box.add_child(gap)
+		_level_list_box.add_child(chapter_lbl)
+		for idx in chapter["indices"]:
+			var i: int = int(idx)
+			var btn := Button.new()
+			btn.text = _level_names[i] if i < _level_names.size() else "Level %d" % (i + 1)
+			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			btn.toggle_mode = true
+			btn.pressed.connect(_on_level_selected.bind(i))
+			_level_list_box.add_child(btn)
+			_level_buttons[i] = btn
 
 	vbox.add_child(HSeparator.new())
 
@@ -234,10 +278,6 @@ func _build_sidebar() -> PanelContainer:
 	_gate_hint_label.add_theme_color_override("font_color", Color(0.72, 0.76, 0.84))
 	vbox.add_child(_gate_hint_label)
 
-	var spacer := Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_child(spacer)
-
 	var reset_btn := Button.new()
 	reset_btn.text = "Clear Board"
 	reset_btn.pressed.connect(_on_clear_board_pressed)
@@ -250,7 +290,7 @@ func _build_workspace() -> VBoxContainer:
 	var work := VBoxContainer.new()
 	work.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	work.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	work.add_theme_constant_override("separation", 10)
+	work.add_theme_constant_override("separation", 8)
 
 	# Board header row.
 	var board_header := HBoxContainer.new()
@@ -288,6 +328,7 @@ func _build_workspace() -> VBoxContainer:
 	# Error feedback line.
 	_error_label = Label.new()
 	_error_label.text = ""
+	_error_label.visible = false
 	_error_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_error_label.add_theme_color_override("font_color", Color(1.0, 0.45, 0.45))
 	work.add_child(_error_label)
@@ -298,8 +339,21 @@ func _build_workspace() -> VBoxContainer:
 	chart_title.add_theme_font_size_override("font_size", 14)
 	work.add_child(chart_title)
 
+	# Noisy levels only: the error per gate, and a fidelity floor for the placed gates.
+	_noise_label = Label.new()
+	_noise_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_noise_label.add_theme_font_size_override("font_size", 14)
+	_noise_label.add_theme_color_override("font_color", Color(0.95, 0.72, 0.25))
+	work.add_child(_noise_label)
+
 	_chart = ProbabilityChart.new()
 	work.add_child(_chart)
+
+	_fidelity_label = Label.new()
+	_fidelity_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_fidelity_label.add_theme_font_size_override("font_size", 12)
+	_fidelity_label.add_theme_color_override("font_color", Color(0.80, 0.84, 0.90))
+	work.add_child(_fidelity_label)
 
 	# Evaluate row.
 	var eval_row := HBoxContainer.new()
@@ -357,13 +411,23 @@ func _load_level(index: int) -> void:
 	_clear_error()
 	_measure_label.text = "Click Measure to sample one outcome."
 
-	for i in range(_level_buttons.size()):
-		_level_buttons[i].button_pressed = (i == index)
+	for i in _level_buttons.keys():
+		var level_btn: Button = _level_buttons[i]
+		level_btn.button_pressed = (int(i) == index)
+	_reveal_level_button(index)
 
 	_rebuild_palette()
 	_rebuild_board()
 	_refresh_summary()
 	_refresh_evaluation()
+
+
+# Scrolls the level list to the selected level once the sidebar has its new layout
+# (the gate hint below the list changes height with the level).
+func _reveal_level_button(index: int) -> void:
+	await get_tree().process_frame
+	if is_inside_tree() and _level_buttons.has(index):
+		_level_scroll.ensure_control_visible(_level_buttons[index])
 
 
 func _init_empty_slots() -> void:
@@ -408,6 +472,9 @@ func _rebuild_board() -> void:
 	var num_cols: int = int(_level_info.get("columns", 1))
 	var num_qubits: int = int(_level_info.get("qubits", 1))
 	_board_grid.columns = num_cols + 1
+	var slot_w: float = 96.0 if num_cols <= 5 else 80.0
+	var slot_h: float = 44.0 if num_qubits <= 2 else 38.0
+	var slot_font: int = 16 if num_cols <= 5 else 13
 
 	# Column header row.
 	var corner := Label.new()
@@ -428,14 +495,15 @@ func _rebuild_board() -> void:
 	for q in range(num_qubits - 1, -1, -1):
 		var q_lbl := Label.new()
 		q_lbl.text = "q%d" % q
-		q_lbl.custom_minimum_size = Vector2(56, 44)
+		q_lbl.custom_minimum_size = Vector2(56, slot_h)
 		q_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		q_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_board_grid.add_child(q_lbl)
 
 		for c in range(num_cols):
 			var btn := Button.new()
-			btn.custom_minimum_size = Vector2(96, 44)
+			btn.custom_minimum_size = Vector2(slot_w, slot_h)
+			btn.add_theme_font_size_override("font_size", slot_font)
 			btn.pressed.connect(_on_slot_pressed.bind(c, q))
 			_board_grid.add_child(btn)
 			_slot_buttons[Vector2i(c, q)] = btn
@@ -474,10 +542,56 @@ func _refresh_summary() -> void:
 	var num_cols: int = int(_level_info.get("columns", 0))
 	var budget: int = int(_level_info.get("budget", 0))
 	var total: int = _puzzle.level_count()
-	_summary_label.text = "Level %d/%d: %s  |  Qubits: %d  |  Columns: %d" % [
-		_current_level + 1, total, level_name, num_qubits, num_cols
+	var chapter: String = str(_level_info.get("chapter", ""))
+	var chapter_part: String = "%s: " % chapter if not chapter.is_empty() else ""
+	_summary_label.text = "Level %d/%d  |  %s%s  |  Qubits: %d  |  Columns: %d" % [
+		_current_level + 1, total, chapter_part, level_name, num_qubits, num_cols
 	]
 	_budget_label.text = "Gate budget: %d / %d" % [_gates_used, budget]
+	_refresh_noise()
+
+
+# The noise line names the depolarizing error after each gate. The fidelity hint is a
+# floor, not an estimate: each depolarizing channel keeps the state with weight (1 - p),
+# so the fidelity to the same circuit without noise is at least the product of (1 - p)
+# over the placed gates.
+func _refresh_noise() -> void:
+	var noise: Dictionary = _level_info.get("noise", {})
+	if noise.is_empty():
+		_noise_label.text = ""
+		_noise_label.visible = false
+		_fidelity_label.text = ""
+		_fidelity_label.visible = false
+		return
+
+	var p1: float = float(noise.get("one_qubit", 0.0))
+	var p2: float = float(noise.get("two_qubit", 0.0))
+	_noise_label.text = "Noise: %s depolarizing after every 1-qubit gate, %s after every 2-qubit gate. Each gate costs fidelity." % [
+		_percent(p1), _percent(p2)
+	]
+	_noise_label.visible = true
+
+	var singles: int = 0
+	var pairs: int = 0
+	for col in _slots:
+		for slot in col:
+			var kind: String = str(slot.get("kind", ""))
+			if kind == "single":
+				singles += 1
+			elif kind == "control":
+				pairs += 1
+	var floor_value: float = pow(1.0 - p1, singles) * pow(1.0 - p2, pairs)
+	_fidelity_label.text = "Fidelity to the noiseless circuit: at least %s (%d one-qubit, %d two-qubit gates placed)." % [
+		_percent(floor_value), singles, pairs
+	]
+	_fidelity_label.visible = true
+
+
+static func _percent(p: float) -> String:
+	var text: String = "%.1f" % (p * 100.0)
+	if text.ends_with(".0"):
+		text = text.substr(0, text.length() - 2)
+	return text + "%"
 
 
 func _refresh_evaluation() -> void:
@@ -655,7 +769,9 @@ func _on_measure_pressed() -> void:
 
 func _show_error(message: String) -> void:
 	_error_label.text = "Error: %s" % message
+	_error_label.visible = true
 
 
 func _clear_error() -> void:
 	_error_label.text = ""
+	_error_label.visible = false

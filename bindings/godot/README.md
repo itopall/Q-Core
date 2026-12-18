@@ -60,20 +60,22 @@ Thin wrapper around `qcore_rt::Session`.
 
 ### `QCorePuzzle`
 
-Thin wrapper around `qcore-game`'s four built-in levels (*Flip*, *Coin*,
-*Bell*, *Interference*). Construct with `QCorePuzzle.create()` or
+Thin wrapper around `qcore-game`'s campaign of twelve built-in levels in four
+chapters (*Basics*, *Entanglement*, *Interference*, *Noise*); the last two
+levels are noisy. Construct with `QCorePuzzle.create()` or
 `QCorePuzzle.new()`; it starts on level `0`.
 
 | Method | Returns | Description |
 |---|---|---|
 | `QCorePuzzle.create()` | `QCorePuzzle` | Static constructor initialized on level `0`. (`QCorePuzzle.new()` is also available.) |
-| `level_count()` | `int` | Number of built-in levels (`4`). |
+| `level_count()` | `int` | Number of built-in levels (`12`). |
+| `chapters()` | `Array` | The chapters in play order, each `{"name": String, "levels": PackedStringArray, "indices": PackedInt64Array}`: level ids and their indices for `load_level`. Empty array on error. |
 | `load_level(index: int)` | `Dictionary` | Loads level `index` with an empty board. Returns `{}` or `{"error": ...}`. |
-| `level_info()` | `Dictionary` | Metadata for the current level: `index` (`int`), `id` (`String`), `name` (`String`), `qubits` (`int`), `columns` (`int`), `allowed_gates` (`PackedStringArray`), `target` (`PackedFloat64Array`), `budget` (`int`), `tolerance` (`float`). |
+| `level_info()` | `Dictionary` | Metadata for the current level: `index` (`int`), `id` (`String`), `name` (`String`), `qubits` (`int`), `columns` (`int`), `allowed_gates` (`PackedStringArray`), `target` (`PackedFloat64Array`), `budget` (`int`), `tolerance` (`float`), `chapter` (`String`), `noise` (`Dictionary`: `{}` on a noiseless level, `{"one_qubit": float, "two_qubit": float}` on a noisy one, the depolarizing probability after every gate of that size). |
 | `place(column: int, qubit: int, gate_name: String, partner_qubit: int = -1)` | `Dictionary` | Places a gate on the board. Pass `-1` (or omit) for single-qubit gates, and the target qubit index for `CX` / `CZ`. Returns `{}` or `{"error": ...}`. |
 | `clear(column: int, qubit: int)` | `Dictionary` | Clears `(column, qubit)` and, for two-qubit gates, its partner slot. Returns `{}` or `{"error": ...}`. |
-| `evaluate()` | `Dictionary` | Exact win check on a fresh session: `{"probabilities": PackedFloat64Array, "distance": float, "solved": bool}`, or `{"error": ...}` on error. |
-| `measure(seed: int = 0)` | `int` | Runs the placed circuit on a fresh session seeded with `seed`, measures qubits `0..n-1`, and returns the outcome index (`-1` on error). |
+| `evaluate()` | `Dictionary` | Exact win check on a fresh session (the density matrix with the level's gate errors on a noisy level): `{"probabilities": PackedFloat64Array, "distance": float, "solved": bool}`, or `{"error": ...}` on error. |
+| `measure(seed: int = 0)` | `int` | Runs the placed circuit on a fresh session seeded with `seed`, measures qubits `0..n-1`, and returns the outcome index (`-1` on error). On a noisy level the session is the level's density matrix, so outcomes show the noise. |
 
 ### `QCoreDirector`
 
@@ -122,8 +124,9 @@ Q-Core itself is dual-licensed under **MIT OR Apache-2.0**. The `godot` crate
 ## Only checkable in the Godot editor
 
 Automated `cargo test` runs cover only the Godot-free `qcore_godot::core`
-module (bit-for-bit parity with `qcore_rt::Session`, the four built-in puzzle
-levels, determinism, and error paths). The following require a Godot 4 editor
+module (bit-for-bit parity with `qcore_rt::Session`, the twelve built-in puzzle
+levels and their chapters, noisy `measure` against a density-matrix session,
+determinism, and error paths). The following require a Godot 4 editor
 or runtime and are not exercised by Rust tests:
 
 - Loading the compiled dynamic library (`libqcore_godot.*`) through a

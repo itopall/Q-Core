@@ -24,7 +24,9 @@ Playable Godot 4 circuit puzzle built on the Rust GDExtension in
 
 ## How to play
 
-- **Select a level** from the left sidebar (`Levels`).
+- **Select a level** from the left sidebar (`Levels`), grouped by chapter in
+  play order: *Basics*, *Entanglement*, *Interference*, *Noise*. The sidebar
+  scrolls when the window is too short for all twelve.
 - **Pick a gate** from `Allowed Gates` (only the gates allowed by the current
   level are shown).
 - **Place gates** on the circuit board grid (columns run left to right; qubit
@@ -38,9 +40,18 @@ Playable Godot 4 circuit puzzle built on the Rust GDExtension in
 - **Gate budget** is enforced per level and shown above the board. Placement
   errors (out of budget, invalid target column, etc.) appear below the board.
 - **Win check (exact probabilities):** `Evaluate` (also updated automatically on
-  every change) compares exact state-vector probabilities against the level's
-  target distribution. A level is solved when the largest absolute probability
-  difference (`distance`) is at most the level's tolerance (`1e-6`).
+  every change) compares exact probabilities against the level's target
+  distribution. A level is solved when the largest absolute probability
+  difference (`distance`) is at most the level's tolerance (`1e-6`, larger on
+  noisy levels).
+- **Noisy levels** (the *Noise* chapter): after every one-qubit gate the state
+  depolarizes with probability 10 %, after every two-qubit gate likewise, so the
+  bars cannot reach the target exactly and every extra gate costs. The win check
+  still reads exact probabilities, now from the density matrix (no draws); the
+  tolerance lies between the shortest solution and a circuit two gates longer.
+  A line above the bars names the error per gate; the line under the bars gives
+  a fidelity floor, the product of `(1 - p)` over the placed gates: the state's
+  fidelity to the same circuit without noise is at least that.
 - **Bitstring order:** Outcome labels in the bar chart and measurement readout
   show the **highest qubit first** (matching `qcore_rt::Counts`): for 2 qubits,
   qubit 0 is the rightmost bit, so `|01>` means `q0 = 1, q1 = 0` and `|10>` means
@@ -48,7 +59,8 @@ Playable Godot 4 circuit puzzle built on the Rust GDExtension in
 - **Measure (flavour, not judgement):** Enter an integer seed and click
   `Measure` to sample a single basis-state outcome from the placed circuit. The
   same seed and circuit always yield the same outcome; sampling never decides a
-  win.
+  win. On a noisy level the sample comes from the noisy state, so an outcome
+  the target forbids can appear.
 
 ## Levels
 
@@ -58,11 +70,26 @@ Playable Godot 4 circuit puzzle built on the Rust GDExtension in
 | 2 | `coin` | Coin | 1 | 2 | 1 | `H` | `|0>`: `0.5`, `|1>`: `0.5` |
 | 3 | `bell` | Bell | 2 | 3 | 2 | `H`, `CX` | `|00>`: `0.5`, `|01>`: `0.0`, `|10>`: `0.0`, `|11>`: `0.5` |
 | 4 | `interference` | Interference | 1 | 4 | 3 | `H`, `Z` | `|0>`: `0.0`, `|1>`: `1.0` (`H H` returns `|0>` and is a trap; `H Z H` solves it) |
+| 5 | `two-coins` | Two Coins | 2 | 2 | 2 | `H` | uniform, `0.25` each |
+| 6 | `anti-bell` | Anti-Bell | 2 | 4 | 4 | `H`, `X`, `CX` | `|01>`, `|10>`: `0.5` |
+| 7 | `ghz` | GHZ | 3 | 4 | 4 | `H`, `CX` | `|000>`, `|111>`: `0.5` |
+| 8 | `half-turns` | Half Turns | 1 | 5 | 5 | `H`, `S` | `|1>`: `1.0` (`S S = Z`) |
+| 9 | `eighth-turns` | Eighth Turns | 1 | 6 | 6 | `H`, `T` | `|1>`: `1.0` (`T T T T = Z`) |
+| 10 | `kickback` | Kickback | 2 | 4 | 6 | `X`, `H`, `CX` | `|11>`: `1.0` |
+| 11 | `fragile-bell` | Fragile Bell (noisy) | 2 | 6 | 6 | `H`, `X`, `Z`, `CX` | `|00>`, `|11>`: `0.5`, tolerance `0.045` |
+| 12 | `fragile-ghz` | Fragile GHZ (noisy) | 3 | 7 | 7 | `H`, `X`, `CX`, `CZ` | `|000>`, `|111>`: `0.5`, tolerance `0.08` |
+
+Chapters (play order): *Basics* 1, 2, 5; *Entanglement* 3, 6, 7;
+*Interference* 4, 8, 9, 10; *Noise* 11, 12.
 
 ## Headless verification
 
-After building the release extension, import the project and run the headless
-test script (adjust the Godot binary path to your installation):
+After building the extension, import the project and run the headless test
+script (adjust the Godot binary path to your installation). The Godot editor
+binary loads the `linux.debug` entry of `qcore.gdextension`, that is
+`bindings/godot/target/debug/`, so build without `--release` first
+(`cargo build --manifest-path bindings/godot/Cargo.toml`); an exported release
+build loads `target/release/`:
 
 ```bash
 godot --headless --path examples/godot-puzzle --import
@@ -70,14 +97,24 @@ godot --headless --path examples/godot-puzzle --script res://tests/headless_chec
 ```
 
 Expected exit code: `0`, with one `PASS:` line per check. The script verifies:
-- All four levels load in order (`flip`, `coin`, `bell`, `interference`), are
-  unsolved when empty, and are solved by their reference solutions.
+- All twelve levels load by index with the expected id, are unsolved when
+  empty, and are solved by their reference solutions.
+- `chapters()` names the four chapters in play order, lists every level exactly
+  once, and agrees with `level_info().chapter`; `level_info().noise` is `{}` on
+  noiseless levels and `{one_qubit: 0.1, two_qubit: 0.1}` on the two noisy ones.
+- On `fragile-bell` and `fragile-ghz`, a circuit that is right without noise
+  but two gates longer than the reference does not solve the level.
+- On `fragile-bell`, `measure(seed)` is deterministic and samples the noisy
+  state (some of 200 seeds give `|01>` or `|10>`, which a noiseless Bell pair
+  never does).
 - Invalid placements (out-of-range qubit, disallowed gate) return an `error`
   entry (Godot also logs expected `ERROR:` lines for these).
 - `H H` does not solve `interference`.
 - `QCoreSession.create(1, 1)` + `H` yields `[0.5, 0.5]` within `1e-12`.
 - `QCorePuzzle.measure(seed)` is deterministic for the same seed.
-- `scenes/main.tscn` loads, instantiates, and runs a frame without script errors.
+- `scenes/main.tscn` loads, instantiates, and runs a frame without script errors;
+  the noise line is hidden on *Bell* and shown on *Fragile Bell*, where `H` and
+  `CX` give the fidelity floor `at least 81%` and the level is solved.
 
 ## Manual checklist (GUI)
 
@@ -86,8 +123,15 @@ in the Godot editor:
 
 - [ ] Window opens cleanly at 1000x640 with no clipped labels, overlapping
       controls, or unreadable text.
-- [ ] Switching between all four levels updates the level summary, allowed-gate
-      palette, board dimensions, gate budget, and target bars.
+- [ ] The level list shows the four chapter headings with their levels in play
+      order, scrolls to reach *Noise*, and keeps the selected level in view.
+- [ ] Switching between all twelve levels updates the level summary (with the
+      chapter), allowed-gate palette, board dimensions, gate budget, and target
+      bars; the 7-column, 3-qubit *Fragile GHZ* board fits the window with the
+      Evaluate and Measure rows visible.
+- [ ] On *Fragile Bell* and *Fragile GHZ* the amber noise line appears above the
+      bars and the fidelity floor under them drops with every gate placed; on
+      noiseless levels both are hidden.
 - [ ] Clicking empty slots places single-qubit gates (`X`, `H`, `Z`); clicking
       occupied slots clears them and restores gate budget.
 - [ ] On **Bell**, placing `CX` highlights the control slot on the first click

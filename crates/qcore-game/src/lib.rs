@@ -183,15 +183,7 @@ pub fn evaluate(board: &Board, level: &Level) -> Result<Evaluation, GameError> {
     }
 
     let circuit = board.to_circuit()?;
-    let mut session = match &level.noise {
-        None => Session::new(board.num_qubits(), 0)?,
-        Some(noise) => Session::with_density_matrix(
-            board.num_qubits(),
-            0,
-            SimOptions::default(),
-            Some(noise_model(noise)?),
-        )?,
-    };
+    let mut session = level.session(0)?;
     session.apply(&circuit)?;
     let probabilities = session.probabilities()?;
 
@@ -207,6 +199,24 @@ pub fn evaluate(board: &Board, level: &Level) -> Result<Evaluation, GameError> {
         max_diff,
         solved,
     })
+}
+
+impl Level {
+    /// A fresh session on this level's qubits, seeded with `seed`: the state vector
+    /// for a noiseless level, the density matrix with the level's gate errors for a
+    /// noisy one. [`evaluate`] runs on `session(0)`; a game measures a board on it
+    /// with the player's seed, so a noisy level's sampled outcome shows its noise.
+    pub fn session(&self, seed: u64) -> Result<Session, GameError> {
+        Ok(match &self.noise {
+            None => Session::new(self.num_qubits, seed)?,
+            Some(noise) => Session::with_density_matrix(
+                self.num_qubits,
+                seed,
+                SimOptions::default(),
+                Some(noise_model(noise)?),
+            )?,
+        })
+    }
 }
 
 /// The depolarizing [`NoiseModel`] of `noise`, after checking both probabilities.
