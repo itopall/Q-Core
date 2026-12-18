@@ -29,6 +29,21 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   and a fidelity floor under the bars; its headless check solves all twelve levels,
   pins the losing circuit of each noisy level and the noisy `measure`. No person has
   played the window yet ([#403](https://github.com/itopall/Q-Core/issues/403)).
+- Decoherence on the director's intent decisions (M26 slices 3–4):
+  `Director::set_decoherence(key, d)` and `decoherence(key)` give a key a persistent
+  strength `d ∈ [0, 1]`; its decisions, alone or in a pack, then draw from
+  `(1 − d)·P + d/4`, the measured distribution of a two-qubit depolarizing channel,
+  prepared on the same seed with the same draws. `intent_distribution` returns that
+  mixture. `d = 0`, the default, keeps every decision per seed bit for bit. New free
+  functions `intent_circuit_with_decoherence`, `intent_distribution_with_decoherence`,
+  `decide_intent_with_decoherence`, `pack_distribution_with_decoherence` and
+  `decide_pack_with_decoherence`, and errors `InvalidDecoherence` and
+  `DecoherenceLengthMismatch`. The log gains a `decoherence <key> <d>` line that `replay`
+  reads; the format stays `qcore-director-log 1`, so older logs still replay and a build
+  without the line rejects a log holding one at that line. The Godot binding exposes
+  `QCoreDirector.set_decoherence(key, d)` (`{}` / `{error}`) and `decoherence(key)`
+  ([#407](https://github.com/itopall/Q-Core/issues/407),
+  [#408](https://github.com/itopall/Q-Core/issues/408)).
 - OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
   float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
   as a float literal or initial value (`Circuit::declare_float_var`, Python

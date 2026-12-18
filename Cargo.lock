@@ -293,6 +293,7 @@ dependencies = [
  "qcore-ir",
  "qcore-rt",
  "qcore-sim",
+ "rayon",
 ]
 
 [[package]]
