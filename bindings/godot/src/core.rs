@@ -405,6 +405,20 @@ impl DirectorCore {
             .map_err(|e| e.to_string())
     }
 
+    /// Sets the decoherence strength `d` in `0.0..=1.0` for `key`: every later
+    /// decision of `key`, alone or in a pack, draws from
+    /// `(1 - d) * P + d / 4`. `0.0` (the default) keeps decisions unchanged.
+    pub fn set_decoherence(&mut self, key: &str, decoherence: f64) -> Result<(), String> {
+        self.inner
+            .set_decoherence(key, decoherence)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Returns the decoherence strength for `key` (`0.0` when unset).
+    pub fn decoherence(&self, key: &str) -> f64 {
+        self.inner.decoherence(key)
+    }
+
     /// Pushes an event named `kind` (`NoiseHeard`, `PlayerNear`, `Damaged`,
     /// `AllyDown` or `PlayerGone`) with `magnitude` onto `key`'s pending queue.
     pub fn push_event(&mut self, key: &str, kind: &str, magnitude: f64) -> Result<(), String> {
@@ -416,8 +430,9 @@ impl DirectorCore {
     }
 
     /// Returns the exact intent probability distribution
-    /// `[Patrol, Chase, Flee, Ambush]` for `key` from its current disposition
-    /// and pending events, without draining events or appending to the log.
+    /// `[Patrol, Chase, Flee, Ambush]` that a decision of `key` draws from (its
+    /// disposition and pending events, mixed by its decoherence strength),
+    /// without draining events or appending to the log.
     pub fn intent_distribution(&self, key: &str) -> Result<Vec<f64>, String> {
         self.inner
             .intent_distribution(key)
