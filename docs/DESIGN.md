@@ -612,9 +612,7 @@ Known follow-ups:
   optimizer that consumes the metric (quantum natural gradient) or the Hessian (Newton)
   belongs to the optimizer track; Hessians and metrics on MPS (an adjoint there needs
   its own design) or through measurements and control flow, a shot-based or mixed-state
-  metric, and Bayesian phase estimation stay out. The guide has no section on Trotter
-  circuits or on `phase_estimation` itself, so Suzuki orders and iterative phase
-  estimation are documented only in rustdoc and the Python stub.
+  metric, and Bayesian phase estimation stay out.
 
 - After M21 (`docs/classical-extensions.md`, "Out of scope" and "Delivery record"): the
   `for` loop variable in expressions, qubit indices and `pow`, and `float` variables in

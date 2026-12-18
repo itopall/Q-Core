@@ -7,6 +7,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonical and
+iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
+`docs/guide/rust.md`). Documentation only; no code or behaviour changes.
+
 - OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
   float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
   as a float literal or initial value (`Circuit::declare_float_var`, Python
