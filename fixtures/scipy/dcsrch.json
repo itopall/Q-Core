@@ -1,0 +1,303 @@
+{
+ "generator": {
+  "script": "tools/gen_scipy_fixtures.py",
+  "scipy": "1.15.3",
+  "numpy": "2.2.6"
+ },
+ "note": "DCSRCH(phi, derphi, ftol, gtol, xtol, stpmin, stpmax)(alpha1, phi0, derphi0, maxiter=100); calls in order; stp None when the search fails",
+ "cases": [
+  {
+   "name": "quadratic_first_trial",
+   "phi": {
+    "kind": "quadratic",
+    "min": 1.0
+   },
+   "alpha1": 1.0,
+   "ftol": 0.0001,
+   "gtol": 0.9,
+   "xtol": 1e-14,
+   "stpmin": 1e-08,
+   "stpmax": 50.0,
+   "phi0": 1.0,
+   "derphi0": -2.0,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": 0.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": 0.0
+    }
+   ],
+   "stp": 1.0,
+   "phi_stp": 0.0,
+   "task": "CONVERGENCE"
+  },
+  {
+   "name": "quadratic_extrapolate",
+   "phi": {
+    "kind": "quadratic",
+    "min": 10.0
+   },
+   "alpha1": 1.0,
+   "ftol": 0.0001,
+   "gtol": 0.1,
+   "xtol": 1e-14,
+   "stpmin": 1e-08,
+   "stpmax": 50.0,
+   "phi0": 100.0,
+   "derphi0": -20.0,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": 81.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": -18.0
+    },
+    {
+     "kind": "phi",
+     "alpha": 5.0,
+     "value": 25.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 5.0,
+     "slope": -10.0
+    },
+    {
+     "kind": "phi",
+     "alpha": 10.0,
+     "value": 0.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 10.0,
+     "slope": 0.0
+    }
+   ],
+   "stp": 10.0,
+   "phi_stp": 0.0,
+   "task": "CONVERGENCE"
+  },
+  {
+   "name": "quadratic_interpolate",
+   "phi": {
+    "kind": "quadratic",
+    "min": 0.1
+   },
+   "alpha1": 1.0,
+   "ftol": 0.0001,
+   "gtol": 0.1,
+   "xtol": 1e-14,
+   "stpmin": 1e-08,
+   "stpmax": 50.0,
+   "phi0": 0.010000000000000002,
+   "derphi0": -0.2,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": 0.81
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": 1.8
+    },
+    {
+     "kind": "phi",
+     "alpha": 0.09999999999999992,
+     "value": 6.933347799794049e-33
+    },
+    {
+     "kind": "derphi",
+     "alpha": 0.09999999999999992,
+     "slope": -1.6653345369377348e-16
+    }
+   ],
+   "stp": 0.09999999999999992,
+   "phi_stp": 6.933347799794049e-33,
+   "task": "CONVERGENCE"
+  },
+  {
+   "name": "linear_stpmax",
+   "phi": {
+    "kind": "linear"
+   },
+   "alpha1": 1.0,
+   "ftol": 0.001,
+   "gtol": 0.9,
+   "xtol": 0.1,
+   "stpmin": 0.0,
+   "stpmax": 5.0,
+   "phi0": -0.0,
+   "derphi0": -1.0,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": -1.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": -1.0
+    },
+    {
+     "kind": "phi",
+     "alpha": 5.0,
+     "value": -5.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 5.0,
+     "slope": -1.0
+    }
+   ],
+   "stp": null,
+   "phi_stp": -5.0,
+   "task": "WARNING: STP = STPMAX"
+  },
+  {
+   "name": "quadratic_extrapolate_lbfgsb",
+   "phi": {
+    "kind": "quadratic",
+    "min": 10.0
+   },
+   "alpha1": 1.0,
+   "ftol": 0.001,
+   "gtol": 0.1,
+   "xtol": 0.1,
+   "stpmin": 0.0,
+   "stpmax": 10000000000.0,
+   "phi0": 100.0,
+   "derphi0": -20.0,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": 81.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": -18.0
+    },
+    {
+     "kind": "phi",
+     "alpha": 5.0,
+     "value": 25.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 5.0,
+     "slope": -10.0
+    },
+    {
+     "kind": "phi",
+     "alpha": 10.0,
+     "value": 0.0
+    },
+    {
+     "kind": "derphi",
+     "alpha": 10.0,
+     "slope": 0.0
+    }
+   ],
+   "stp": 10.0,
+   "phi_stp": 0.0,
+   "task": "CONVERGENCE"
+  },
+  {
+   "name": "rosenbrock2_ray_lbfgsb",
+   "phi": {
+    "kind": "rosenbrock2_ray",
+    "x": [
+     0.0,
+     2.0
+    ],
+    "d": [
+     0.004999937501171851,
+     -0.9999875002343702
+    ]
+   },
+   "alpha1": 1.0,
+   "ftol": 0.001,
+   "gtol": 0.9,
+   "xtol": 0.1,
+   "stpmin": 0.0,
+   "stpmax": 10000000000.0,
+   "phi0": 401.0,
+   "derphi0": -400.00499996875044,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": 100.9875252181195
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": -200.01494965751087
+    }
+   ],
+   "stp": 1.0,
+   "phi_stp": 100.9875252181195,
+   "task": "CONVERGENCE"
+  },
+  {
+   "name": "rosenbrock2_ray_wolfe1",
+   "phi": {
+    "kind": "rosenbrock2_ray",
+    "x": [
+     -1.2,
+     1.0
+    ],
+    "d": [
+     0.9258476436951986,
+     0.37789699742661165
+    ]
+   },
+   "alpha1": 1.0,
+   "ftol": 0.0001,
+   "gtol": 0.9,
+   "xtol": 1e-14,
+   "stpmin": 1e-08,
+   "stpmax": 50.0,
+   "phi0": 24.199999999999996,
+   "derphi0": -232.8676877542266,
+   "calls": [
+    {
+     "kind": "phi",
+     "alpha": 1.0,
+     "value": 171.33595917774784
+    },
+    {
+     "kind": "derphi",
+     "alpha": 1.0,
+     "slope": 228.3668323442894
+    },
+    {
+     "kind": "phi",
+     "alpha": 0.19721409406782411,
+     "value": 4.225209187581896
+    },
+    {
+     "kind": "derphi",
+     "alpha": 0.19721409406782411,
+     "slope": 14.089365570203414
+    }
+   ],
+   "stp": 0.19721409406782411,
+   "phi_stp": 4.225209187581896,
+   "task": "CONVERGENCE"
+  }
+ ]
+}
