@@ -1,5 +1,5 @@
-"""A small VQE: L-BFGS on exact (adjoint) gradients, then SPSA on shot-based energies,
-plain and with gain calibration and resampling."""
+"""A small VQE: L-BFGS on exact (adjoint) gradients, damped Newton on the exact Hessian,
+then SPSA on shot-based energies, plain and with gain calibration and resampling."""
 
 import math
 
@@ -22,6 +22,10 @@ start = [0.5, -0.5, 0.5, -0.5]
 result = qcore.minimize(lambda x: qcore.gradient(ansatz, hamiltonian, x), start, method="lbfgs")
 print(f"L-BFGS energy after {result.iterations} iterations: {result.value:.9f}")
 print(f"exact ground energy: {-math.sqrt(2):.9f}")
+
+# `qcore.hessian` returns (value, gradient, hessian), the triple Newton wants.
+newton = qcore.minimize(lambda x: qcore.hessian(ansatz, hamiltonian, x), start, method="newton")
+print(f"Newton energy after {newton.iterations} iterations: {newton.value:.9f}")
 
 
 # SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).
