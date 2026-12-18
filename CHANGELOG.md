@@ -47,6 +47,18 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   that reads the lower triangle (D2). Both are internal (`dcsrch` is public only for
   the fixture tests and hidden from the docs); every existing optimizer gives the same
   result bit for bit ([#402](https://github.com/itopall/Q-Core/issues/402)).
+- `qcore_rt::optimize::LbfgsB`, L-BFGS-B (M25, `docs/newton-cg-lbfgsb.md` D5): the first
+  bounded quasi-Newton method, taking M22's `Bounds`. A routine-by-routine port of the
+  L-BFGS-B 3.0 code SciPy 1.15.3 compiles (compact limited-memory matrices, the
+  generalised Cauchy point with the reference's breakpoint heap, the subspace step with
+  the 2011 correction, the `dcsrch` line search inside the box). It matches SciPy's
+  `minimize(method="L-BFGS-B")` point for point within `1e-10` on eight fixture cases
+  (one long unbounded Rosenbrock path within `1e-9`, its end within `1e-10`), never
+  evaluates outside the box, and stops on the projected gradient, SciPy's relative
+  reduction (on by default), or the iteration and evaluation limits. A start outside
+  the box is `InvalidOptions`. `fixtures/scipy/lbfgsb.json` gains a case where a pair
+  with `sᵀy ≤ 0` is skipped. Rust only for now; Python comes with the rest of M25
+  ([#413](https://github.com/itopall/Q-Core/issues/413)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains

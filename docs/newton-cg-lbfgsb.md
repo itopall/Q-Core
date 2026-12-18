@@ -245,6 +245,14 @@ and value within `1e-12` relative for trust-ncg, Newton-CG and `dcsrch`, within
 (curvature sign, `ρ` thresholds, the boundary test) lands within `1e-9` of its
 threshold, so a rounding difference cannot flip a decision in a fixture.
 
+Two additions from the L-BFGS-B slice (#413, owner's answers of 2026-12-18): on the
+36-iteration unbounded Rosenbrock case the intermediate points drift from SciPy's by up
+to `7e-10` (rounding that grows along the valley and shrinks again; calls, iterations
+and stop agree), so that case's path is compared within `1e-9` and its final point
+within `1e-10`; and `lbfgsb.json` gains `concave2_pair_skipped`
+(`−x₀² + x₁² + 0.5x₀ + 0.3x₁` on `[−1, 1]²`), the only case where a pair with
+`sᵀy ≤ ε_mach·yᵀy` is skipped, so the skip test's mutation check has a case to fail.
+
 ## D7. Determinism
 
 - All three optimizers and `dcsrch` are sequential `f64` arithmetic in a fixed order,
