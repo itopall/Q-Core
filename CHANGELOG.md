@@ -29,6 +29,21 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   and a fidelity floor under the bars; its headless check solves all twelve levels,
   pins the losing circuit of each noisy level and the noisy `measure`. No person has
   played the window yet ([#403](https://github.com/itopall/Q-Core/issues/403)).
+- Decoherence on the director's intent decisions (M26 slices 3–4):
+  `Director::set_decoherence(key, d)` and `decoherence(key)` give a key a persistent
+  strength `d ∈ [0, 1]`; its decisions, alone or in a pack, then draw from
+  `(1 − d)·P + d/4`, the measured distribution of a two-qubit depolarizing channel,
+  prepared on the same seed with the same draws. `intent_distribution` returns that
+  mixture. `d = 0`, the default, keeps every decision per seed bit for bit. New free
+  functions `intent_circuit_with_decoherence`, `intent_distribution_with_decoherence`,
+  `decide_intent_with_decoherence`, `pack_distribution_with_decoherence` and
+  `decide_pack_with_decoherence`, and errors `InvalidDecoherence` and
+  `DecoherenceLengthMismatch`. The log gains a `decoherence <key> <d>` line that `replay`
+  reads; the format stays `qcore-director-log 1`, so older logs still replay and a build
+  without the line rejects a log holding one at that line. The Godot binding exposes
+  `QCoreDirector.set_decoherence(key, d)` (`{}` / `{error}`) and `decoherence(key)`
+  ([#407](https://github.com/itopall/Q-Core/issues/407),
+  [#408](https://github.com/itopall/Q-Core/issues/408)).
 - OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
   float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
   as a float literal or initial value (`Circuit::declare_float_var`, Python
@@ -47,6 +62,15 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   that reads the lower triangle (D2). Both are internal (`dcsrch` is public only for
   the fixture tests and hidden from the docs); every existing optimizer gives the same
   result bit for bit ([#402](https://github.com/itopall/Q-Core/issues/402)).
+- `qcore_rt::optimize::TrustNcg`, trust-region Newton-CG (M25, `docs/newton-cg-lbfgsb.md`
+  D4): Steihaug's conjugate gradients on the Hessian from `Evaluation::hessian` (read
+  only through products with its lower triangle, so it may be indefinite) inside a
+  trust region with SciPy's radius update, no line search. It matches SciPy 1.15.3's
+  `minimize(method="trust-ncg")` point for point within `1e-12` on six fixture cases
+  (quadratics, Rosenbrock, the saddle of `x² − y² + y⁴`, a capped radius, an iteration
+  limit). A cost without a Hessian fails with `HessianRequired` after one evaluation.
+  Rust only for now; Python comes with the rest of M25
+  ([#406](https://github.com/itopall/Q-Core/issues/406)).
 - `qcore_rt::optimize::NewtonCg`, line-search Newton-CG (M25, `docs/newton-cg-lbfgsb.md`
   D3): truncated conjugate gradients on the Hessian from `Evaluation::hessian` (through
   products with its lower triangle; a negative-curvature first step falls back to

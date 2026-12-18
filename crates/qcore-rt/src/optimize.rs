@@ -13,8 +13,10 @@ use std::fmt;
 
 mod dcsrch;
 mod newton_cg;
+mod trust_ncg;
 
 pub use newton_cg::NewtonCg;
+pub use trust_ncg::TrustNcg;
 
 /// MINPACK-2's `dcsrch` line search (`docs/newton-cg-lbfgsb.md` D3). Public for the
 /// SciPy fixture tests; not part of the stable API.

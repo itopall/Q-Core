@@ -90,8 +90,10 @@ with `QCoreDirector.create(seed)`.
 | `log()` | `String` | Versioned replay log as `\n`-terminated lines. |
 | `stream_seed(key: String)` | `int` | Seed of stream `key` for this run (exact 64-bit pattern), from `qcore_director::stream_seed`; writes no log line. Seeds game-side generators such as a map. |
 | `set_disposition(key: String, weights: PackedFloat64Array)` | `Dictionary` | Sets the 4 base intent weights `[Patrol, Chase, Flee, Ambush]` for `key`. Returns `{}` or `{"error": ...}`. |
+| `set_decoherence(key: String, d: float)` | `Dictionary` | Sets `key`'s decoherence strength `d` in `[0, 1]`: later decisions of `key`, alone or in a pack, draw from `(1 − d)·P + d/4`; `0` (the default) changes nothing. Logged for replay. Returns `{}` or `{"error": ...}`. |
+| `decoherence(key: String)` | `float` | `key`'s decoherence strength (`0.0` when unset); writes no log line. |
 | `push_event(key: String, kind: String, magnitude: float)` | `Dictionary` | Queues an event (`NoiseHeard`, `PlayerNear`, `Damaged`, `AllyDown`, `PlayerGone`) on `key`. Returns `{}` or `{"error": ...}`. |
-| `intent_distribution(key: String)` | `PackedFloat64Array` | Exact `[Patrol, Chase, Flee, Ambush]` probabilities for `key` without draining events or logging; empty array on error. |
+| `intent_distribution(key: String)` | `PackedFloat64Array` | Exact `[Patrol, Chase, Flee, Ambush]` probabilities a decision of `key` draws from (decoherence included), without draining events or logging; empty array on error. |
 | `decide(key: String)` | `String` | Samples an intent (`"Patrol"`, `"Chase"`, `"Flee"`, `"Ambush"`), drains `key`'s events and logs; `""` on error. |
 | `decide_pack(pack_key: String, member_keys: PackedStringArray, strength: float)` | `PackedStringArray` | Samples correlated intents for `member_keys` at coupling `strength`, draining member events; empty array on error. |
 | `generate_world(key: String, factors: Array, links: Array)` | `Dictionary` | Generates a world from factor dicts `{"name", "prior"}` and link dicts `{"from", "to", "strength"}`. Returns `{name: bool, ...}` or `{"error": ...}`. |
