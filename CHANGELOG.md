@@ -20,6 +20,15 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   `evaluate` then runs on the density matrix, still on exact probabilities with no draws.
   The four M18 levels keep their index and give the same results bit for bit
   ([#390](https://github.com/itopall/Q-Core/issues/390)).
+- The puzzle window plays the campaign (M26 slice 2): `QCorePuzzle.chapters()` lists the
+  chapters with their level ids and indices, `level_info` gains `chapter` and `noise`
+  (`{}` or `{one_qubit, two_qubit}`), and `measure` on a noisy level samples the level's
+  density matrix (same seed, same outcome). `qcore_game::Level::session(seed)` builds
+  that session for `evaluate` and the binding alike. `examples/godot-puzzle` gets a
+  level list grouped by chapter and, on noisy levels, a line naming the error per gate
+  and a fidelity floor under the bars; its headless check solves all twelve levels,
+  pins the losing circuit of each noisy level and the noisy `measure`. No person has
+  played the window yet ([#403](https://github.com/itopall/Q-Core/issues/403)).
 - OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
   float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
   as a float literal or initial value (`Circuit::declare_float_var`, Python
