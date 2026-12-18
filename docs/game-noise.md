@@ -1,6 +1,7 @@
 # Noise in the games, a puzzle campaign and a dungeon rebalance (M26): design record
 
-**Status:** design — proposal #382 (PR #384), design #387. Builds on the circuit puzzle of
+**Status:** design — proposal #382 (PR #384), design #387 (PR #388, approved by the owner
+with the proposed answer to each open point at the end of this file). Builds on the circuit puzzle of
 M18 (`docs/godot-puzzle.md`, `qcore-game`, `examples/godot-puzzle`), the quantum director
 of M19 (`docs/director.md`, `qcore-director`) and the dungeon of M20 (`docs/dungeon.md`,
 `examples/dungeon`).
