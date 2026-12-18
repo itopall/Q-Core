@@ -76,8 +76,12 @@ class QngTests(unittest.TestCase):
 
     def test_backtracking_descends_to_the_ground_energy(self):
         c = ansatz()
+        # At a gradient of 1e-8 the energy is within rounding (1e-16) of the ground, where
+        # no step can pass the Armijo test and the run may end on `max_iterations`
+        # depending on the platform's libm; 1e-6 stops well above that floor.
         r = qcore.minimize(lambda p: qcore.metric_evaluation(c, HAMILTONIAN, p), START,
-                           method="qng", learning_rate=0.5, backtracking=True)
+                           method="qng", learning_rate=0.5, backtracking=True,
+                           gradient_tolerance=1e-6)
         self.assertTrue(r.converged, r.reason)
         self.assertAlmostEqual(r.value, -math.sqrt(2), delta=1e-6)
         values = [h[1] for h in r.history]
