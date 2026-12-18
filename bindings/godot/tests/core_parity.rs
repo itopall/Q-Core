@@ -209,7 +209,7 @@ fn puzzle_built_in_levels_empty_and_solved() {
     let built_in = levels();
     let mut puzzle = PuzzleCore::new();
     assert_eq!(puzzle.level_count(), built_in.len());
-    assert_eq!(puzzle.level_count(), 4);
+    assert_eq!(puzzle.level_count(), 12);
 
     for (index, level) in built_in.iter().enumerate() {
         puzzle

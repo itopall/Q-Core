@@ -11,11 +11,23 @@ Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonica
 iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
 `docs/guide/rust.md`). Documentation only; no code or behaviour changes.
 
+### Added
+
+- The circuit puzzle's campaign (M26 slice 1, `docs/game-noise.md`): eight levels after
+  the four of M18 (`two-coins`, `anti-bell`, `ghz`, `half-turns`, `eighth-turns`,
+  `kickback`, `fragile-bell`, `fragile-ghz`), `qcore_game::chapters()` grouping all
+  twelve, and noisy levels: `LevelNoise` puts a depolarizing error after every gate and
+  `evaluate` then runs on the density matrix, still on exact probabilities with no draws.
+  The four M18 levels keep their index and give the same results bit for bit
+  ([#390](https://github.com/itopall/Q-Core/issues/390)).
 - OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
   float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
   as a float literal or initial value (`Circuit::declare_float_var`, Python
   `Circuit.var(..., "float", math.inf)`); NaN is still refused
   ([#395](https://github.com/itopall/Q-Core/issues/395)).
+
+**Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
+field, so a struct literal of it needs `noise: None`.
 
 ## [0.17.0] — 2026-12-18
 

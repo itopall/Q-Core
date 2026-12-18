@@ -1,9 +1,11 @@
 //! Plain-Rust rules and levels for the Q-Core circuit puzzle.
 //!
 //! Outcome indices follow Q-Core's little-endian convention: qubit `q` is bit `q`
-//! of the basis-state index. Level evaluation compares exact state-vector
-//! probabilities from [`qcore_rt::Session::probabilities`] against the level's
-//! target distribution rather than sampled counts.
+//! of the basis-state index. Level evaluation compares exact probabilities from
+//! [`qcore_rt::Session::probabilities`] against the level's target distribution
+//! rather than sampled counts: state-vector probabilities on a noiseless level,
+//! density-matrix probabilities with the level's gate errors on a noisy one
+//! ([`LevelNoise`]).
 
 mod board;
 mod gate;
@@ -11,13 +13,13 @@ mod level;
 
 pub use board::{Board, Placement, Slot, MAX_QUBITS, MIN_QUBITS};
 pub use gate::Gate;
-pub use level::{levels, Level, DEFAULT_TOLERANCE};
+pub use level::{chapters, levels, Chapter, Level, LevelNoise, DEFAULT_TOLERANCE};
 
 use std::fmt;
 
 use qcore_ir::IrError;
 use qcore_rt::Session;
-use qcore_sim::SimError;
+use qcore_sim::{NoiseModel, PauliChannel, SimError, SimOptions};
 
 /// Errors raised by puzzle parsing, board manipulation, or evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +53,7 @@ pub enum GameError {
         board_qubits: usize,
         level_qubits: usize,
     },
-    /// Level definition is malformed (target length or tolerance).
+    /// Level definition is malformed (target length, tolerance or noise).
     InvalidLevel { reason: String },
     /// Error returned by `qcore-ir` while building a circuit.
     Ir(IrError),
@@ -141,10 +143,13 @@ pub struct Evaluation {
     pub solved: bool,
 }
 
-/// Evaluates `board` against `level` using exact state-vector probabilities.
+/// Evaluates `board` against `level` using exact probabilities.
 ///
 /// Builds the board's circuit, runs it on a fresh [`qcore_rt::Session`], and
-/// compares `Session::probabilities()` against `level.target`.
+/// compares `Session::probabilities()` against `level.target`. A noiseless level
+/// runs on the state vector; a level with [`LevelNoise`] runs on the density
+/// matrix with a depolarizing error after every gate, applied as a channel, so the
+/// result is exact and takes no random draws.
 pub fn evaluate(board: &Board, level: &Level) -> Result<Evaluation, GameError> {
     if board.num_qubits() != level.num_qubits {
         return Err(GameError::BoardLevelMismatch {
@@ -178,7 +183,15 @@ pub fn evaluate(board: &Board, level: &Level) -> Result<Evaluation, GameError> {
     }
 
     let circuit = board.to_circuit()?;
-    let mut session = Session::new(board.num_qubits(), 0)?;
+    let mut session = match &level.noise {
+        None => Session::new(board.num_qubits(), 0)?,
+        Some(noise) => Session::with_density_matrix(
+            board.num_qubits(),
+            0,
+            SimOptions::default(),
+            Some(noise_model(noise)?),
+        )?,
+    };
     session.apply(&circuit)?;
     let probabilities = session.probabilities()?;
 
@@ -194,4 +207,27 @@ pub fn evaluate(board: &Board, level: &Level) -> Result<Evaluation, GameError> {
         max_diff,
         solved,
     })
+}
+
+/// The depolarizing [`NoiseModel`] of `noise`, after checking both probabilities.
+fn noise_model(noise: &LevelNoise) -> Result<NoiseModel, GameError> {
+    for (name, p) in [
+        ("one_qubit", noise.one_qubit),
+        ("two_qubit", noise.two_qubit),
+    ] {
+        if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+            return Err(GameError::InvalidLevel {
+                reason: format!("noise {name} must be a probability in [0, 1], got {p}"),
+            });
+        }
+    }
+    let invalid = |err: qcore_sim::NoiseError| GameError::InvalidLevel {
+        reason: format!("noise: {err}"),
+    };
+    NoiseModel::new()
+        .with_one_qubit_error(PauliChannel::depolarizing(1, noise.one_qubit).map_err(invalid)?)
+        .and_then(|model| {
+            model.with_two_qubit_error(PauliChannel::depolarizing(2, noise.two_qubit)?)
+        })
+        .map_err(invalid)
 }

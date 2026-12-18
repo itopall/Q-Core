@@ -63,7 +63,7 @@ func _assert_cond(cond: bool, label: String, detail: String) -> void:
 func _check_levels_and_solutions() -> void:
 	var puzzle := QCorePuzzle.new()
 	var count: int = puzzle.level_count()
-	_assert_cond(count == 4, "level_count == 4", "got %d" % count)
+	_assert_cond(count == 12, "level_count == 12", "got %d" % count)
 
 	# Reference solutions: [column, qubit, gate_name, partner_qubit]
 	var specs: Array = [
