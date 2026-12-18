@@ -1,0 +1,275 @@
+# Noise in the games, a puzzle campaign and a dungeon rebalance (M26): design record
+
+**Status:** design — proposal #382 (PR #384), design #387 (PR #388, approved by the owner
+with the proposed answer to each open point at the end of this file). Builds on the circuit puzzle of
+M18 (`docs/godot-puzzle.md`, `qcore-game`, `examples/godot-puzzle`), the quantum director
+of M19 (`docs/director.md`, `qcore-director`) and the dungeon of M20 (`docs/dungeon.md`,
+`examples/dungeon`).
+
+**Goal.** Noise becomes a mechanic in both games. The circuit puzzle grows from four
+levels into a short campaign whose last chapter has noisy levels: every gate costs
+fidelity, so a circuit that is right without noise can lose. The director gains an
+optional decoherence strength on intent decisions, which the dungeon drives from a new
+world condition. The dungeon gets the rebalance its play-tests asked for (pack strength
+under the copying coupling of #307, the Brute fight at attack 1). The puzzle window gets
+its first human play, unplayed since M18.
+
+**What this is not.** No change to the IR, to any backend, to `run`, to the OpenQASM 3
+subset or to counts per seed of existing circuits. No new external dependency. Not a
+C ABI or Unity binding (the next game-track milestone), not WebAssembly, not a CI job for
+the Godot binding (needs the owner's approval and unblocked Actions billing), not a
+binary replay log, not a separate RNG and replay library, not a Wave Function Collapse
+generator. No real art or sound, no release build, no macOS or Windows testing, and no
+rendering or frame-rate claim. At these sizes every distribution here could be computed
+classically; the games show Q-Core's description in use, nothing more.
+
+## What happens today
+
+- `qcore_game::levels()` returns four levels (`flip`, `coin`, `bell`, `interference`).
+  `Level` is a struct with public fields (`id`, `name`, `num_qubits`, `num_columns`,
+  `gate_budget`, `allowed_gates`, `target`, `tolerance`, `solution`). `evaluate` runs the
+  board on `Session::new(n, 0)` and compares `probabilities()` with the target by the
+  largest absolute difference against `tolerance` (default `1e-6`). The gate set is `H`,
+  `X`, `Z`, `S`, `T`, `CX`, `CZ`.
+- `QCorePuzzle` (`bindings/godot`, `PuzzleCore` in `core.rs`) exposes `level_count`,
+  `load_level(index)`, `level_info`, `place`, `clear`, `evaluate` and `measure(seed)`;
+  `measure` runs the board on `Session::new(n, seed)` and measures qubits `0..n`.
+- `decide_intent` builds `intent_circuit(disposition, events)` on `Session::new(2, seed)`
+  with `seed = stream_seed(run_seed, "<key>#<counter>")` and measures qubit 0 then
+  qubit 1. `decide_pack` builds `pack_circuit` (copying coupling since #307) and measures
+  qubits in ascending order. `Director` keeps a per-key disposition, pending events and
+  counter; its log (format version 1) has `disposition`, `event`, `decide`, `pack`,
+  `world` and `loot` lines.
+- The dungeon (`examples/dungeon/scripts/game/run_state.gd`) has five world factors
+  (`dark`, `alarm`, `crowded`, `rich`, `traps`), `PACK_STRENGTH` and
+  `ALARM_PACK_STRENGTH` 0.5, `PLAYER_ATTACK` 1 and `PLAYER_MAX_HP` 10, and
+  `RULES_VERSION` 1. Enemy kinds (`enemy.gd`): rat 2 HP / 1 damage, guard 4 / 2, brute
+  8 / 3. Combat has no hit chance: a hit always lands; an ambush adds 1 damage; a
+  whetstone adds 1 attack; a shield blocks one hit.
+
+## D1. The campaign
+
+The four existing levels keep their ids, their index in `levels()`, their data and their
+results. New levels are appended, so a level index saved by a game stays valid. Every
+level is data with a reference solution (D4 of M18).
+
+| # | Id | Chapter | Qubits | Allowed | Target | Reference solution |
+|---|---|---|---|---|---|---|
+| 0 | `flip` | Basics | 1 | X | `\|1⟩` | X |
+| 1 | `coin` | Basics | 1 | H | 50/50 | H |
+| 2 | `bell` | Entanglement | 2 | H, CX | `00`, `11` at 1/2 | H, CX |
+| 3 | `interference` | Interference | 1 | H, Z | `\|1⟩` | H, Z, H |
+| 4 | `two-coins` | Basics | 2 | H | uniform over 4 | H on both |
+| 5 | `anti-bell` | Entanglement | 2 | H, X, CX | `01`, `10` at 1/2 | H, CX, X on qubit 1 |
+| 6 | `ghz` | Entanglement | 3 | H, CX | `000`, `111` at 1/2 | H, CX(0,1), CX(1,2) |
+| 7 | `half-turns` | Interference | 1 | H, S | `\|1⟩` | H, S, S, H (`S² = Z`) |
+| 8 | `eighth-turns` | Interference | 1 | H, T | `\|1⟩` | H, T, T, T, T, H (`T⁴ = Z`) |
+| 9 | `kickback` | Interference | 2 | X, H, CX | `11` | X on 1, H on both, CX(0,1), H on both |
+| 10 | `fragile-bell` | Noise | 2 | H, X, Z, CX | `00`, `11` at 1/2 | H, CX |
+| 11 | `fragile-ghz` | Noise | 3 | H, X, CX, CZ | `000`, `111` at 1/2 | H, CX(0,1), CX(1,2) |
+
+- **Chapters** are a separate list, `qcore_game::chapters()`, returning each chapter's
+  name and its level ids in play order (Basics: 0, 1, 4; Entanglement: 2, 5, 6;
+  Interference: 3, 7, 8, 9; Noise: 10, 11). The level index stays the identity, so the
+  existing order is untouched and no field is added for the chapter.
+- **Budgets and columns** are set per level so the reference solution fits with room for
+  a wrong attempt (for example `eighth-turns`: 6 columns, budget 6; `kickback`: 4
+  columns, budget 6). On noisy levels the budget is deliberately larger than the
+  reference needs, so a longer circuit can be built and lose (D3).
+- **No new gates** (open point 4): rotation gates need an angle control in the window;
+  the four chapters are expressible with today's set, and `S²` and `T⁴` teach phase in
+  steps. Rotation gates stay a later choice.
+
+## D2. The level noise spec
+
+- `Level` gains `noise: Option<LevelNoise>`, with
+  `LevelNoise { one_qubit: f64, two_qubit: f64 }`: the depolarizing probability applied
+  after every one-qubit and every two-qubit gate. `None` is a noiseless level, as
+  today. Both probabilities lie in `[0, 1]` and are checked by `evaluate`
+  (`InvalidLevel` otherwise).
+- The spec becomes a `NoiseModel` with `with_one_qubit_error(PauliChannel::depolarizing(1, p1))`
+  and `with_two_qubit_error(PauliChannel::depolarizing(2, p2))`; no other channel enters.
+- **Channels (open point 1):** depolarizing per gate only. It makes the cost of a gate
+  the whole mechanic, which a player can read from the board. Amplitude damping per idle
+  column would make column layout matter and needs idle ops (`delay`) the board does not
+  have; readout error changes sampled bits, not the probabilities the win check reads.
+  Both stay out.
+- Adding a public field breaks code that builds `Level` with a struct literal. In the
+  workspace `level.rs` and three tests in `tests/puzzle.rs` do (they gain `noise: None`),
+  and `qcore-game` is pre-1.0; the change is recorded in `CHANGELOG.md`. A constructor is not added: levels are data in `levels()`.
+
+## D3. The noisy win check
+
+- `evaluate` on a level with `noise: Some(..)` runs the board on
+  `Session::with_density_matrix(n, 0, SimOptions::default(), Some(model))` and reads
+  `probabilities()`. The density matrix applies each error as a channel (M8): no draws,
+  so the check stays a deterministic check on exact probabilities, as M18 decided.
+  Noiseless levels keep `Session::new(n, 0)`, so their `Evaluation` is unchanged bit for
+  bit. Four qubits is at most a 256-entry ρ; cost is negligible.
+- **Win rule (open point 2):** the same rule as every level, the largest absolute
+  difference against the noiseless target, at most `tolerance`. A noisy level sets its
+  `tolerance` between the reference solution's difference and the difference of the
+  best wrong-but-ideal circuit within the budget (for example H, CX, Z, Z on
+  `fragile-bell`, or a GHZ built with H, CZ and extra H on `fragile-ghz`). One rule keeps
+  the window and the check simple; a fidelity threshold would add a second number the
+  player must learn. The tests pin both sides (D7).
+- `Evaluation` gains no field: the window shows `max_diff` against `tolerance` as it
+  does today, and the noise indicator (D4) says why the bars no longer reach the target.
+- **The measure button** on a noisy level runs the board on the same density-matrix
+  session with the player's seed and measures qubits `0..n` in order. A noisy session's
+  measurement goes through `run`; it draws from the session's `SeededRng`, so the same
+  seed gives the same outcome. It stays flavour, never judgement.
+
+## D4. The puzzle window
+
+- `QCorePuzzle` gains `chapters()` (an array of `{name, levels}`) and `level_info` gains
+  `chapter` and `noise` (`{}` for a noiseless level, `{one_qubit, two_qubit}`
+  otherwise). Nothing existing changes name or meaning.
+- The window gets a level select grouped by chapter (a list or a menu; no new asset) and,
+  on noisy levels, a line that names the error per gate and a fidelity hint next to the
+  bars. Placeholder style as in M18.
+- The headless check (`examples/godot-puzzle/tests`) loads every level through the
+  binding, places its reference solution and expects `solved`; on each noisy level it
+  places the pinned losing circuit and expects not solved; it checks that `measure` with
+  one seed gives the same outcome twice on a noisy level.
+
+## D5. Decoherence in the director
+
+- **The model.** The intent register passes through a two-qubit depolarizing channel of
+  strength `d ∈ [0, 1]` before it is measured: `ρ → (1 − d)ρ + d·I/4`. Its measured
+  distribution is `Q = (1 − d)·P + d/4`, where `P` is today's `intent_distribution`. At
+  `d = 1` an enemy's intent ignores its disposition and events.
+- **How a decision draws (open point 3).** For `d > 0`, `decide_intent` computes `P` from
+  `intent_circuit` exactly (state vector), mixes it into `Q`, prepares `Q` with
+  `prepare_distribution` on `Session::new(2, seed)` and measures qubit 0 then qubit 1.
+  That is the same seed and the same two draws as a noiseless decision; only the
+  prepared state differs. The measurement statistics equal those of the channel applied
+  to ρ, without a density-matrix session or a dummy gate to hang a `NoiseModel` error on
+  (a model attaches errors to gates, and its per-gate composition would make `d` mean
+  something different for every disposition). **For `d = 0` the code takes today's path
+  unchanged**, so every decision per seed is bitwise the same as before; `d = 0` is the
+  default.
+- **Packs.** `decide_pack` applies each member's own `d` to that member's `P_j` before the
+  coupling, so the leader draws from its `Q_leader` and a follower from
+  `(1 − s)·Q_j + s·[f = l]`. When every member has `d = 0` the pack takes today's
+  circuit op for op. When any member has `d > 0` every member is prepared from its
+  distribution: the leader with `prepare_distribution(Q_leader)`, a follower with the
+  leader-controlled preparation of #307 over `Q_j` (at strength 0, with
+  `prepare_distribution(Q_j)`). That needs an internal `pack_circuit` variant that takes
+  distributions; the public signature stays.
+- **API.** `Director::set_decoherence(key, d)` (persistent per key, like the
+  disposition; `InvalidDecoherence` outside `[0, 1]` or not finite) and
+  `Director::decoherence(key)`. `intent_distribution(key)` returns `Q`, the distribution
+  the decision actually draws from. GDScript: `QCoreDirector.set_decoherence(key, d)`
+  returning the usual `{}` / `{error}` dictionary.
+- **Log.** A new body line `decoherence <key> <d>`, written by `set_decoherence` and read
+  by `replay`. The format header stays `qcore-director-log 1`: every existing log still
+  parses and replays, and a log with the new line is refused by an older build at that
+  line, which the version line already warns about. The regrouping rule of `log.rs`
+  carries over: a `decoherence` line belongs to its key's stream, and a `pack` line also
+  depends on its members' `decoherence` lines.
+
+## D6. The dungeon
+
+- **Storm.** A sixth world factor, `storm` (prior 0.25, no link), appended after
+  `traps`. On a storm floor the game calls `set_decoherence(key, STORM_DECOHERENCE)` for
+  every enemy when it spawns, with `STORM_DECOHERENCE = 0.4` as the starting value; the
+  side panel names the condition. Enemies on a storm floor act less on what they see:
+  a guard that sees the player chases with `0.6·0.66 + 0.1 = 0.50` instead of 0.66.
+  Adding a factor changes the world circuit, so floors per seed may change.
+- **Pack strength.** Exact agreement from `pack_distribution` under the copying coupling
+  is measured for strengths 0.5 to 1.0 in steps of 0.1, for two and three guards that
+  see the player and that do not (the tables of `docs/dungeon.md` D8, redone). The
+  starting value is the lowest strength where three guards in sight agree at least 0.7,
+  then play decides; `ALARM_PACK_STRENGTH` follows the same table.
+- **The Brute (open point 5).** With no hit chance a duel is arithmetic. At attack 1 the
+  player needs 8 hits on a Brute; the Brute kills a 10-HP player in 4 hits (3 damage).
+  The proposed fix is in the enemy's data, not in the player's growth or the loot:
+  Brute 5 HP and 2 damage. Striking first, the player then wins a straight duel at full
+  health with 2 HP left (5 hits against 4 hits of 2). An ambushing Brute strikes first
+  and adds 1, so it deals 3 + 4 × 2 = 11 before its fifth hit taken: an ambushed player
+  at full health loses unless a shield blocks a hit or a potion is drunk. A Brute stays
+  the most dangerous enemy and is still not worth fighting hurt; a hit Brute may also
+  flee (`Damaged`), which the scripted duel pins.
+  Changing player growth would change every fight, and loot is already tuned to the
+  rare-item target of D8.
+- **Rules version.** All three changes land in one slice with `RULES_VERSION` 1 → 2, as
+  the convention of `docs/dungeon.md` D6 requires; the headless check's pinned digests
+  are re-pinned in that slice with the reason.
+- **Measured reasons.** Each changed constant gets, in the delivery record: the
+  distribution or agreement before and after, the scripted duel or bot figures before
+  and after (the two bots of D8, 100 seeds), and the play-test note that motivated it.
+
+## D7. Verification
+
+- **Puzzle rules (`qcore-game`).**
+  - Every level's reference solution evaluates `solved`; the four existing levels give
+    the same `Evaluation` bit for bit as before (pinned values).
+  - Noiseless target probabilities match analytic values within 1e-12.
+  - Noisy probabilities match an independent reference within 1e-12: a dense
+    `Σ K ρ K†` evaluation written in the test (no shared code with the backend), and a
+    closed form for `fragile-bell`.
+  - On each noisy level the reference solution wins and the pinned ideal-but-longer
+    circuit loses, and both stay correct without noise (so the loss is noise).
+  - Evaluation is identical across runs and thread counts; `LevelNoise` outside `[0, 1]`
+    is `InvalidLevel`; `chapters()` lists every level exactly once.
+- **Director.**
+  - `decide`, `decide_pack` and `intent_distribution` at `d = 0` give the same results
+    per seed as before on the existing test seeds (pinned).
+  - At `d ∈ {0.25, 0.5, 1}`: `intent_distribution` equals `(1 − d)·P + d/4` within
+    1e-12, and `pack_distribution` equals its analytic value within 1e-12.
+  - Decisions are identical on every thread count; a log with `decoherence` lines
+    replays; a tampered `decoherence` value or decision is rejected at its line;
+    regrouping by key keeps a log valid.
+- **Dungeon.** The headless check passes on rules version 2: same seed and inputs give
+  the same director log twice and across processes, a storm floor appears for a pinned
+  seed, a scripted Brute duel at attack 1 ends as D6 computes, and a run file saved
+  under rules 1 fails at line 2 with the rules message.
+- **Mutation checks.** The checks must fail when the noisy evaluation uses the state
+  vector, when the noisy level's tolerance admits the losing circuit, when `d` is
+  applied as `d/4` only (no `(1 − d)` factor), when `d = 0` takes the new path, and when
+  the `decoherence` log line is skipped by `replay`.
+- **Human play-test.** The owner plays every puzzle chapter and at least three dungeon
+  runs on rules 2, including one storm floor. The record states what felt right or
+  wrong: puzzle difficulty and whether the noise chapter reads, enemy behaviour in a
+  storm, pack fights and the Brute. Headless runs cannot check feel, pixels or input;
+  the projects' README checklists cover those.
+- **Unchanged.** `cargo test --workspace`, clippy and fmt pass, and the binding's own
+  clippy, fmt and tests; counts per seed of existing circuits are unchanged; no new
+  external dependency enters the workspace or the binding's manifest. The Python binding
+  exposes neither crate and is untouched.
+
+## D8. Implementation slices
+
+Ordered by what each slice's checks read:
+
+1. `qcore-game`: `LevelNoise`, the density-matrix win check, the eight new levels and
+   `chapters()`, with the rule tests.
+2. Puzzle binding and window: `chapters()`, the `level_info` fields, noisy `measure`,
+   level select and noise line; the headless check.
+3. `qcore-director`: `set_decoherence`, the mixed decision and pack paths, the log line
+   and replay; the director tests.
+4. `QCoreDirector.set_decoherence` and its `core` test.
+5. Dungeon rules 2: `storm`, measured pack strength, the Brute data; headless check and
+   re-pinned digests; measured reasons in the record.
+6. Play-test: the puzzle and dungeon results, and at most one round of changes from
+   them with their reasons (a further rules bump if inputs replay differently).
+7. Guide pages (`docs/guide/godot.md`, `director.md`, `dungeon.md`) and close-out.
+
+## Open points for the owner
+
+Each has a proposed answer; the owner's reply (or silence on a point) fixes it.
+
+- **O1. Noise channels.** Proposed: depolarizing after every gate only (D2).
+- **O2. Noisy win rule.** Proposed: the existing largest-difference rule with a per-level
+  tolerance between the reference solution and the best losing circuit (D3).
+- **O3. Decoherence mechanism.** Proposed: mix the exact distribution, prepare it and
+  measure with the same seed and draws; `d = 0` keeps today's path; packs apply each
+  member's `d` to its own distribution (D5).
+- **O4. Rotation gates.** Proposed: none in M26 (D1).
+- **O5. The Brute fix.** Proposed: Brute 5 HP and 2 damage (D6).
+- **O6. Storm.** Proposed: a sixth world factor, prior 0.25, decoherence 0.4 for every
+  enemy on the floor (D6).
+- **O7. Record placement.** Proposed: this file, `docs/game-noise.md`; the dungeon's
+  play-test results go in its delivery record here, with a pointer from
+  `docs/dungeon.md`.
