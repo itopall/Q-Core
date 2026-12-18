@@ -7,6 +7,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+- OpenQASM 3: `parse` reads `inf` (and `-inf`), which Qiskit writes for an infinite
+  float, and `to_qasm3` writes an infinite float back as `inf`. The IR now accepts ±∞
+  as a float literal or initial value (`Circuit::declare_float_var`, Python
+  `Circuit.var(..., "float", math.inf)`); NaN is still refused
+  ([#395](https://github.com/itopall/Q-Core/issues/395)).
+
 ## [0.17.0] — 2026-12-18
 
 Milestone M24 ships: quantum natural gradient and damped Newton behind the `Optimizer`

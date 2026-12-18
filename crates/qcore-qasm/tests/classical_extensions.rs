@@ -214,7 +214,8 @@ fn refusals_name_what_is_wrong() {
         ("float f;", "write a float as `float[64]`"),
         ("float[32] f;", "the only float width is 64"),
         ("float[64] f = 1e999;", "must be finite"),
-        ("float[64] f = inf;", "not a declared variable"),
+        ("float[64] f = nan;", "not a declared variable"),
+        ("float[64] f = 1.0;\nry(inf) q[0];", "finite"),
         ("uint[4] u;\nu = -u;", "only a float can be negated"),
         ("float[64] f;\nuint[4] u = f;", "without a cast"),
         ("float[64] f;\nf = f + 1;", "float"),
@@ -270,6 +271,8 @@ fn export_writes_floats_as_python_does() {
         (1e22, "1e+22"),
         (-1.5e-7, "-1.5e-07"),
         (123.456, "123.456"),
+        (f64::INFINITY, "inf"),
+        (f64::NEG_INFINITY, "-inf"),
     ] {
         let mut c = Circuit::new(1, 0);
         c.declare_float_var("f", value).unwrap();
@@ -281,6 +284,35 @@ fn export_writes_floats_as_python_does() {
         let again = parse(&written).unwrap();
         assert_eq!(again.vars()[0].init, value.to_bits(), "{text}");
     }
+}
+
+#[test]
+fn inf_reads_as_an_infinite_float_literal() {
+    // As `qasm3.dumps` writes `expr.lift(float("inf"))` and its negation.
+    let body = "float[64] a;\nfloat[64] b;\na = inf;\nb = -inf;\na = a + -inf;\n\
+                if (b < inf) {\n  x q[0];\n}\n";
+    let c = circuit(body);
+    assert_eq!(f64::from_bits(c.vars()[0].init), f64::INFINITY);
+    assert_eq!(f64::from_bits(c.vars()[1].init), f64::NEG_INFINITY);
+    assert_eq!(
+        c.ops()[0],
+        Op::Store {
+            target: Target::Var(Var(0)),
+            value: Expr::binary(BinaryOp::Add, v(0), Expr::float(f64::NEG_INFINITY)),
+        }
+    );
+    let Op::IfElse { condition, .. } = &c.ops()[1] else {
+        panic!("an if: {:?}", c.ops()[1]);
+    };
+    assert_eq!(
+        *condition,
+        qcore_ir::Condition::Expr(Expr::binary(BinaryOp::Lt, v(1), Expr::float(f64::INFINITY)))
+    );
+    let text = to_qasm3(&c).unwrap();
+    assert!(text.ends_with(&format!("qubit[2] q;\n{body}")), "{text}");
+    assert_eq!(parse(&text).unwrap(), c);
+    // `inf` is a literal only where a float is: a variable cannot take its name.
+    assert!(error("float[64] inf;").contains("inf"));
 }
 
 #[test]

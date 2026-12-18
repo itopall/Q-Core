@@ -195,8 +195,8 @@ impl Expr {
         }
     }
 
-    /// A `Float` constant (`push` refuses a NaN or an infinity, which OpenQASM cannot
-    /// write as a literal).
+    /// A `Float` constant (`push` refuses a NaN, which has no OpenQASM literal; an
+    /// infinity is written `inf`, as Qiskit writes it).
     pub fn float(value: f64) -> Self {
         Expr::Literal {
             ty: ClassicalType::Float,
@@ -252,9 +252,10 @@ impl Expr {
                 if !ty.fits(*value) {
                     return Err(type_error(format!("literal {value} does not fit {ty}")));
                 }
-                if *ty == ClassicalType::Float && !f64::from_bits(*value).is_finite() {
+                // ±∞ is a literal (Qiskit writes `inf`); NaN has none.
+                if *ty == ClassicalType::Float && f64::from_bits(*value).is_nan() {
                     return Err(type_error(format!(
-                        "a float literal must be finite, got {}",
+                        "a float literal must not be NaN, got {}",
                         f64::from_bits(*value)
                     )));
                 }
