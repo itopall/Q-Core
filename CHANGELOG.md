@@ -7,6 +7,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonical and
+iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
+`docs/guide/rust.md`). Documentation only; no code or behaviour changes.
+
 - OpenQASM 3: `to_qasm3` writes a circuit that reads one of several registers whole
   (as parsed Qiskit text with registers `c`, `k` and `out` does) with one register per
   piece, `bit[3] c0; bit[1] c1; bit[1] c2;`, instead of failing, so such text
