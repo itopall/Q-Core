@@ -71,6 +71,17 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   limit). A cost without a Hessian fails with `HessianRequired` after one evaluation.
   Rust only for now; Python comes with the rest of M25
   ([#406](https://github.com/itopall/Q-Core/issues/406)).
+- `qcore_rt::optimize::NewtonCg`, line-search Newton-CG (M25, `docs/newton-cg-lbfgsb.md`
+  D3): truncated conjugate gradients on the Hessian from `Evaluation::hessian` (through
+  products with its lower triangle; a negative-curvature first step falls back to
+  scaled steepest descent), then the `dcsrch` line search with the strong-Wolfe search
+  as the fallback, as SciPy's `_line_search_wolfe12`. It stops on the new
+  `StopReason::StepTolerance` (`converged = true`), SciPy's `xtol` test, and matches
+  SciPy 1.15.3's `minimize(method="Newton-CG")` point for point within `1e-12` on six
+  fixture cases, including the negative-curvature and fallback ones. A cost without a
+  Hessian fails with `HessianRequired` after one evaluation. `strong_wolfe_search`
+  gives the same steps bit for bit. Rust only for now; Python comes with the rest of
+  M25 ([#409](https://github.com/itopall/Q-Core/issues/409)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains
