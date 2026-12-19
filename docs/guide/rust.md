@@ -161,27 +161,33 @@ differentiation; `qcore_rt::parameter_shift` estimates the gradient from shots.
 returning an `Evaluation` (a value and, when the optimizer needs it, a gradient) and
 returns an `OptimizeResult` with the history; `NelderMead` (SciPy's downhill simplex)
 needs only values, and `Newton` (damped Newton with an Armijo line search) also needs
-the Hessian, which `qcore_rt::hessian(..).map(Evaluation::from)` hands over. Every extension is an optional field, off by default: `bounds:
+the Hessian, which `qcore_rt::hessian(..).map(Evaluation::from)` hands over, as do
+`NewtonCg` and `TrustNcg` (SciPy's `Newton-CG` and `trust-ncg`, which read it only in
+Hessian–vector products); `LbfgsB` is SciPy's `L-BFGS-B`, limited-memory BFGS with
+`bounds` (`docs/newton-cg-lbfgsb.md`). Every extension is an optional field, off by default: `bounds:
 Some(Bounds::new(&[(Some(-1.0), Some(1.0)), (None, Some(2.0))])?)` keeps gradient
 descent, Adam, SPSA and Nelder–Mead in a box, `line_search: LineSearch::StrongWolfe`
 gives L-BFGS a strong-Wolfe search, and `Spsa`'s `resamplings` and
 `calibration: Some(SpsaCalibration { .. })` average perturbations and set the gain
 from the cost at the start; the rules are those of
 [the Python API](expectation.md#optimizers). The example runs L-BFGS on exact
-gradients, Newton on the exact Hessian, and SPSA on shot-based estimates, plain and
-calibrated.
+gradients, Newton, Newton-CG and trust-region Newton-CG on the exact Hessian, L-BFGS-B
+with every angle in `[−π, π]`, and SPSA on shot-based estimates, plain and calibrated.
 
 <!-- example: crates/qcore-rt/examples/vqe.rs -->
 ```rust
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
 //! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
-//! damped Newton on the exact Hessian, then with SPSA on shot-based energy estimates,
-//! plain and with gain calibration and resampling.
+//! damped Newton, Newton-CG and trust-region Newton-CG on the exact Hessian, L-BFGS-B
+//! with box bounds, then with SPSA on shot-based energy estimates, plain and with gain
+//! calibration and resampling.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
-use qcore_rt::optimize::{Evaluation, Lbfgs, Newton, Optimizer, Spsa, SpsaCalibration};
+use qcore_rt::optimize::{
+    Bounds, Evaluation, Lbfgs, LbfgsB, Newton, NewtonCg, Optimizer, Spsa, SpsaCalibration, TrustNcg,
+};
 
 type Problem = (Circuit, Observable);
 
@@ -218,6 +224,41 @@ pub fn minimize_newton() -> Result<(f64, usize), Box<dyn std::error::Error>> {
     let (ansatz, h) = problem()?;
     let mut cost = |x: &[f64]| qcore_rt::hessian(&ansatz, &h, x).map(Evaluation::from);
     let result = Newton::default().minimize(&mut cost, &START)?;
+    Ok((result.value, result.iterations))
+}
+
+/// Line-search Newton-CG (SciPy's `Newton-CG`) on the exact Hessian: the energy it
+/// reaches and the iterations it took.
+pub fn minimize_newton_cg() -> Result<(f64, usize), Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let mut cost = |x: &[f64]| qcore_rt::hessian(&ansatz, &h, x).map(Evaluation::from);
+    let result = NewtonCg::default().minimize(&mut cost, &START)?;
+    Ok((result.value, result.iterations))
+}
+
+/// Trust-region Newton-CG (SciPy's `trust-ncg`) on the exact Hessian: the energy it
+/// reaches and the iterations it took.
+pub fn minimize_trust_ncg() -> Result<(f64, usize), Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let mut cost = |x: &[f64]| qcore_rt::hessian(&ansatz, &h, x).map(Evaluation::from);
+    let result = TrustNcg::default().minimize(&mut cost, &START)?;
+    Ok((result.value, result.iterations))
+}
+
+/// L-BFGS-B (SciPy's `L-BFGS-B`) on exact gradients with every angle kept in `[−π, π]`:
+/// the energy it reaches and the iterations it took.
+pub fn minimize_bounded() -> Result<(f64, usize), Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let pi = std::f64::consts::PI;
+    let lbfgsb = LbfgsB {
+        bounds: Some(Bounds::new(&[(Some(-pi), Some(pi)); 4])?),
+        ..LbfgsB::default()
+    };
+    let mut cost = |x: &[f64]| {
+        let g = qcore_rt::gradient(&ansatz, &h, x)?;
+        Ok::<_, qcore_sim::SimError>(Evaluation::with_gradient(g.value, g.gradient))
+    };
+    let result = lbfgsb.minimize(&mut cost, &START)?;
     Ok((result.value, result.iterations))
 }
 
@@ -290,6 +331,18 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (energy, iterations) = minimize_newton()?;
     println!("Newton energy after {iterations} iterations: {energy:.9}");
+    assert!((energy - exact).abs() < 1e-6);
+
+    let (energy, iterations) = minimize_newton_cg()?;
+    println!("Newton-CG energy after {iterations} iterations: {energy:.9}");
+    assert!((energy - exact).abs() < 1e-6);
+
+    let (energy, iterations) = minimize_trust_ncg()?;
+    println!("trust-region Newton-CG energy after {iterations} iterations: {energy:.9}");
+    assert!((energy - exact).abs() < 1e-6);
+
+    let (energy, iterations) = minimize_bounded()?;
+    println!("L-BFGS-B energy in [-π, π] after {iterations} iterations: {energy:.9}");
     assert!((energy - exact).abs() < 1e-6);
 
     let run = minimize_shots(4000)?;

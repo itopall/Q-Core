@@ -1,5 +1,6 @@
-"""A small VQE: L-BFGS on exact (adjoint) gradients, damped Newton on the exact Hessian,
-then SPSA on shot-based energies, plain and with gain calibration and resampling."""
+"""A small VQE: L-BFGS on exact (adjoint) gradients; damped Newton, Newton-CG and
+trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; then SPSA on
+shot-based energies, plain and with gain calibration and resampling."""
 
 import math
 
@@ -26,6 +27,19 @@ print(f"exact ground energy: {-math.sqrt(2):.9f}")
 # `qcore.hessian` returns (value, gradient, hessian), the triple Newton wants.
 newton = qcore.minimize(lambda x: qcore.hessian(ansatz, hamiltonian, x), start, method="newton")
 print(f"Newton energy after {newton.iterations} iterations: {newton.value:.9f}")
+
+# The same triple feeds SciPy's Newton-CG and trust-ncg, which use the Hessian only in
+# products with a vector.
+for method, name in [("newton_cg", "Newton-CG"), ("trust_ncg", "trust-region Newton-CG")]:
+    run = qcore.minimize(lambda x: qcore.hessian(ansatz, hamiltonian, x), start, method=method)
+    print(f"{name} energy after {run.iterations} iterations: {run.value:.9f}")
+
+# L-BFGS-B keeps every angle it evaluates in [-pi, pi].
+bounded = qcore.minimize(
+    lambda x: qcore.gradient(ansatz, hamiltonian, x), start, method="lbfgs_b",
+    bounds=[(-math.pi, math.pi)] * 4,
+)
+print(f"L-BFGS-B energy in [-π, π] after {bounded.iterations} iterations: {bounded.value:.9f}")
 
 
 # SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).

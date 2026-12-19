@@ -38,6 +38,15 @@ fn vqe_example_reaches_the_ground_energy() {
     let (energy, iterations) = vqe::minimize_newton().unwrap();
     assert!((energy - exact).abs() < 1e-6, "{energy}");
     assert!(iterations < 100, "{iterations}");
+    for run in [
+        vqe::minimize_newton_cg,
+        vqe::minimize_trust_ncg,
+        vqe::minimize_bounded,
+    ] {
+        let (energy, iterations) = run().unwrap();
+        assert!((energy - exact).abs() < 1e-6, "{energy}");
+        assert!(iterations < 100, "{iterations}");
+    }
     let run = vqe::minimize_shots(4000).unwrap();
     assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
     assert!(run.exact < -1.3, "{}", run.exact);

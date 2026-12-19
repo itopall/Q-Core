@@ -50,10 +50,11 @@ _OptimizerOption = Union[
     str,
     Sequence[tuple[Optional[float], Optional[float]]],
     Sequence[Sequence[float]],
+    None,
 ]
 """A `minimize` option: a number, `adaptive` or `backtracking` (bool), `line_search`
-(str), `bounds` (`(lower, upper)` pairs, `None` for an open side) or `initial_simplex`
-(vertices)."""
+(str), `bounds` (`(lower, upper)` pairs, `None` for an open side), `initial_simplex`
+(vertices) or `max_cg_iterations=None` (the default)."""
 
 @final
 class Param:
@@ -282,8 +283,9 @@ class OptimizeResult:
         """`True` when the run stopped on a tolerance (never for SPSA)."""
     @property
     def reason(self) -> Literal["gradient_tolerance", "value_tolerance", "max_iterations"]:
-        """`"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, or for
-        Nelder–Mead `"simplex_tolerance"` and `"max_evaluations"`."""
+        """`"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
+        Nelder–Mead and L-BFGS-B `"max_evaluations"`, for Nelder–Mead
+        `"simplex_tolerance"`, or for Newton-CG `"step_tolerance"`."""
     @property
     def history(self) -> list[tuple[int, float, Optional[float]]]:
         """One `(iteration, value, gradient_norm)` per iteration, the start included;
@@ -941,7 +943,16 @@ def minimize(
     ],
     x0: Sequence[float],
     method: Literal[
-        "gradient_descent", "adam", "lbfgs", "spsa", "nelder_mead", "qng", "newton"
+        "gradient_descent",
+        "adam",
+        "lbfgs",
+        "spsa",
+        "nelder_mead",
+        "qng",
+        "newton",
+        "newton_cg",
+        "trust_ncg",
+        "lbfgs_b",
     ] = "lbfgs",
     jac: Optional[bool] = None,
     **options: _OptimizerOption,
@@ -951,7 +962,8 @@ def minimize(
     `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
     `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
     `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
-    `"spsa"`, `"nelder_mead"`, `"qng"` or `"newton"`; `jac` defaults to `True` for every
+    `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"` or
+    `"lbfgs_b"`; `jac` defaults to `True` for every
     method but `"spsa"` and `"nelder_mead"`, which never read a gradient. The options are the keyword names
     of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
     `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
@@ -960,8 +972,8 @@ def minimize(
     `fun` propagates unchanged.
 
     `bounds=[(lower, upper), ...]`, with `None` for an open side, keeps every evaluated
-    point in the box for `"gradient_descent"`, `"adam"`, `"spsa"` and `"nelder_mead"`
-    (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
+    point in the box for `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"` and
+    `"lbfgs_b"` (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
     `line_search="armijo"` (the default) or `"strong_wolfe"`. `"spsa"` takes
     `resamplings` (perturbations averaged per step, default 1) and gain calibration,
     which runs when `calibration_steps > 0` with `target_magnitude` (default 0.1) and its
@@ -984,7 +996,27 @@ def minimize(
     `lambda x: qcore.hessian(circuit, terms, x)` is a valid `fun`, and it takes
     `max_line_search_steps` (30) and `max_iterations` (100). The matrix is a `(P, P)`
     NumPy array or nested lists, of which only the lower triangle is read; neither method
-    takes `bounds` or `jac=False`, and a `fun` that returns a pair is a `ValueError`."""
+    takes `bounds` or `jac=False`, and a `fun` that returns a pair is a `ValueError`.
+
+    `"newton_cg"` (SciPy's `Newton-CG`) solves each Newton step by truncated conjugate
+    gradients and takes a Wolfe line search; it takes `max_iterations` (1000),
+    `step_tolerance` (1e-5: stops with `reason="step_tolerance"` when the step's 1-norm
+    is at most `P · step_tolerance`), `gradient_tolerance` (1e-8, max-norm; 0 turns it
+    off), `value_tolerance` (0), `max_cg_iterations` (`None`: `20·P`), `armijo` (1e-4)
+    and `curvature` (0.9). `"trust_ncg"` (SciPy's `trust-ncg`) solves each step by
+    Steihaug's conjugate gradients inside a trust region; it takes `initial_radius` (1),
+    `max_radius` (1000), `eta` (0.15, in `[0, 0.25)`), `max_iterations` (1000),
+    `gradient_tolerance` (1e-4, on the gradient's 2-norm) and `value_tolerance` (0). Both
+    read only Hessian–vector products of the lower triangle; their `fun` returns
+    `(value, gradient, hessian)` as for `"newton"`, and neither takes `bounds` or
+    `jac=False`. `"lbfgs_b"` (SciPy's `L-BFGS-B`) is limited-memory BFGS with box
+    bounds; its `fun` returns `(value, gradient)` (`jac=False` is a `ValueError`), and it
+    takes `memory` (10), `max_iterations` (15000), `max_evaluations` (15000: stops with
+    `reason="max_evaluations"` once the calls exceed it), `gradient_tolerance` (1e-5, on
+    the projected gradient's max-norm), `value_tolerance` (2.220446049250313e-9, SciPy's
+    relative reduction test, on by default), `max_line_search_steps` (20) and `bounds`.
+    Options out of range (for example `eta=0.3` or `armijo >= curvature`) are a
+    `ValueError` with SciPy's condition."""
 
 def trotter(
     terms: _PauliTerms,
