@@ -676,6 +676,103 @@ fn director_parity_with_qcore_director_and_replay() {
 }
 
 #[test]
+fn director_decoherence_parity_and_replay() {
+    let seed = 2026u64;
+    let mut core = DirectorCore::new(seed);
+    let mut direct = Director::new(seed);
+    assert_eq!(core.decoherence("guard"), 0.0);
+
+    for (key, weights) in [
+        ("guard", [0.2, 0.5, 0.2, 0.1]),
+        ("scout", [0.4, 0.3, 0.2, 0.1]),
+    ] {
+        core.set_disposition(key, weights).unwrap();
+        direct
+            .set_disposition(key, Disposition::new(weights).unwrap())
+            .unwrap();
+    }
+    core.set_decoherence("guard", 0.4).unwrap();
+    direct.set_decoherence("guard", 0.4).unwrap();
+    assert_eq!(core.decoherence("guard"), 0.4);
+    assert_eq!(core.decoherence("scout"), 0.0);
+
+    let members = vec!["guard".to_owned(), "scout".to_owned()];
+    for turn in 0..10 {
+        for key in ["guard", "scout"] {
+            core.push_event(key, "PlayerNear", 0.9).unwrap();
+            direct
+                .push_event(key, Event::new(EventKind::PlayerNear, 0.9).unwrap())
+                .unwrap();
+        }
+        if turn == 5 {
+            core.set_decoherence("scout", 1.0).unwrap();
+            direct.set_decoherence("scout", 1.0).unwrap();
+        }
+        assert_f64_slice_bitwise_eq(
+            &core.intent_distribution("guard").unwrap(),
+            &direct.intent_distribution("guard").unwrap(),
+            "intent_distribution",
+        );
+        assert_eq!(
+            core.decide("guard").unwrap(),
+            direct.decide("guard").unwrap().as_str()
+        );
+        let direct_pack: Vec<String> = direct
+            .decide_pack("pack", &["guard", "scout"], 0.6)
+            .unwrap()
+            .iter()
+            .map(|intent| intent.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            core.decide_pack("pack", &members, 0.6).unwrap(),
+            direct_pack
+        );
+    }
+
+    // At full strength the distribution is uniform whatever the events.
+    core.push_event("scout", "Damaged", 2.0).unwrap();
+    direct
+        .push_event("scout", Event::new(EventKind::Damaged, 2.0).unwrap())
+        .unwrap();
+    assert_eq!(core.intent_distribution("scout").unwrap(), vec![0.25; 4]);
+
+    let log = core.log();
+    assert_eq!(log, direct.log());
+    assert!(log.contains("\ndecoherence guard 0.4\n"));
+    assert!(log.contains("\ndecoherence scout 1\n"));
+    let info = DirectorCore::replay(&log).expect("log with decoherence must replay");
+    assert_eq!(info.decisions, 20);
+
+    // A tampered strength is rejected at its line.
+    let mut lines: Vec<String> = log.lines().map(str::to_owned).collect();
+    let idx = lines
+        .iter()
+        .position(|line| line == "decoherence guard 0.4")
+        .unwrap();
+    lines[idx] = "decoherence guard 1.5".to_owned();
+    let mut tampered = lines.join("\n");
+    tampered.push('\n');
+    let failure = DirectorCore::replay(&tampered).expect_err("out-of-range strength");
+    assert_eq!(failure.line, Some(idx + 1));
+    assert_eq!(
+        failure.message,
+        Director::replay(&tampered).unwrap_err().to_string()
+    );
+
+    // Invalid strengths and keys are errors and leave the log unchanged.
+    let before = core.log();
+    for bad in [-0.1, 1.5, f64::NAN, f64::INFINITY] {
+        let err = core
+            .set_decoherence("guard", bad)
+            .expect_err("invalid strength");
+        assert!(err.contains("decoherence"), "{err}");
+    }
+    assert!(core.set_decoherence("bad key", 0.5).is_err());
+    assert_eq!(core.log(), before);
+    assert_eq!(core.decoherence("guard"), 0.4);
+}
+
+#[test]
 fn director_seed_from_negative_i64_round_trips_and_matches_u64() {
     let seed = seed_from_i64(-1);
     assert_eq!(seed, u64::MAX);

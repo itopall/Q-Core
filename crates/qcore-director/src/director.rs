@@ -3,17 +3,20 @@
 
 use std::collections::HashMap;
 
+use crate::intent::validate_decoherence;
 use crate::log::{
-    format_decide, format_disposition, format_event, format_header, format_loot, format_pack,
-    format_world, replay_log, validate_factor_name, validate_key, ReplayError, ReplayReport,
+    format_decide, format_decoherence, format_disposition, format_event, format_header,
+    format_loot, format_pack, format_world, replay_log, validate_factor_name, validate_key,
+    ReplayError, ReplayReport,
 };
 use crate::{
-    decide_intent, decide_pack, generate_world, roll_loot, DirectorError, Disposition, Event,
-    Intent, LootTable, World, WorldSpec,
+    decide_intent_with_decoherence, decide_pack_with_decoherence, generate_world, roll_loot,
+    DirectorError, Disposition, Event, Intent, LootTable, World, WorldSpec,
 };
 
-/// Stateful quantum game director that tracks per-key dispositions, pending
-/// events, decision counters and a versioned text replay log.
+/// Stateful quantum game director that tracks per-key dispositions,
+/// decoherence strengths, pending events, decision counters and a versioned
+/// text replay log.
 ///
 /// Every call that changes state or makes a decision appends one line to the
 /// internal log. The log format is versioned (`qcore-director-log 1` plus the
@@ -23,12 +26,13 @@ use crate::{
 /// Stream seeds are keyed independently (design D1), so lines belonging to
 /// independent keys may be regrouped in any order as long as each key's own
 /// lines preserve their relative order. A `pack` line depends on the earlier
-/// `disposition` and `event` lines of its member keys, because it reads and
-/// drains those members' pending state.
+/// `disposition`, `decoherence` and `event` lines of its member keys, because
+/// it reads those members' state and drains their pending events.
 #[derive(Clone, Debug)]
 pub struct Director {
     run_seed: u64,
     dispositions: HashMap<String, Disposition>,
+    decoherences: HashMap<String, f64>,
     pending_events: HashMap<String, Vec<Event>>,
     counters: HashMap<String, u64>,
     lines: Vec<String>,
@@ -41,6 +45,7 @@ impl Director {
         Director {
             run_seed,
             dispositions: HashMap::new(),
+            decoherences: HashMap::new(),
             pending_events: HashMap::new(),
             counters: HashMap::new(),
             lines: format_header(run_seed),
@@ -69,6 +74,11 @@ impl Director {
         self.dispositions.get(key).copied().unwrap_or_default()
     }
 
+    /// Returns the decoherence strength for `key` (`0.0` when unset).
+    pub fn decoherence(&self, key: &str) -> f64 {
+        self.decoherences.get(key).copied().unwrap_or(0.0)
+    }
+
     /// Returns the pending [`Event`]s queued for `key` since its last decision.
     pub fn pending_events(&self, key: &str) -> &[Event] {
         self.pending_events
@@ -78,11 +88,17 @@ impl Director {
     }
 
     /// Computes the exact intent probability distribution
-    /// `[Patrol, Chase, Flee, Ambush]` for `key` from its current disposition
-    /// and pending events, without draining events or writing to the log.
+    /// `[Patrol, Chase, Flee, Ambush]` that [`decide`](Director::decide) draws
+    /// from for `key`: its current disposition and pending events, mixed by
+    /// its decoherence strength `d` into `(1 - d) * P + d / 4`. Drains no
+    /// events and writes nothing to the log.
     pub fn intent_distribution(&self, key: &str) -> Result<[f64; 4], DirectorError> {
         validate_key(key)?;
-        crate::intent_distribution(&self.disposition(key), self.pending_events(key))
+        crate::intent_distribution_with_decoherence(
+            &self.disposition(key),
+            self.pending_events(key),
+            self.decoherence(key),
+        )
     }
 
     /// Sets the base [`Disposition`] for `key` and appends a `disposition` line
@@ -99,6 +115,24 @@ impl Director {
         validate_key(key)?;
         self.dispositions.insert(key.to_owned(), disposition);
         self.lines.push(format_disposition(key, &disposition));
+        Ok(())
+    }
+
+    /// Sets the decoherence strength `d` for `key` and appends a `decoherence`
+    /// line to the log.
+    ///
+    /// The strength persists for the key, like its disposition: every later
+    /// decision of `key`, alone or as a pack member, passes its intent
+    /// register through a two-qubit depolarizing channel of strength `d`
+    /// before it is measured. `0.0` (the default) keeps the decision path
+    /// without decoherence. Returns [`DirectorError::InvalidKey`] or
+    /// [`DirectorError::InvalidDecoherence`] (not finite or outside
+    /// `0.0..=1.0`) without mutating state.
+    pub fn set_decoherence(&mut self, key: &str, decoherence: f64) -> Result<(), DirectorError> {
+        validate_key(key)?;
+        validate_decoherence(decoherence)?;
+        self.decoherences.insert(key.to_owned(), decoherence);
+        self.lines.push(format_decoherence(key, decoherence));
         Ok(())
     }
 
@@ -119,8 +153,8 @@ impl Director {
     }
 
     /// Samples an [`Intent`] for `key` using its current [`Disposition`]
-    /// (or [`Disposition::default()`] when unset), pending events and decision
-    /// counter.
+    /// (or [`Disposition::default()`] when unset), decoherence strength,
+    /// pending events and decision counter.
     ///
     /// On success, drains `key`'s pending events, advances `key`'s counter by
     /// one and appends a `decide` line to the log.
@@ -140,7 +174,14 @@ impl Director {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
 
-        let intent = decide_intent(self.run_seed, key, counter, &disposition, pending)?;
+        let intent = decide_intent_with_decoherence(
+            self.run_seed,
+            key,
+            counter,
+            &disposition,
+            pending,
+            self.decoherence(key),
+        )?;
 
         if let Some(events) = self.pending_events.get_mut(key) {
             events.clear();
@@ -153,8 +194,8 @@ impl Director {
     /// Samples correlated [`Intent`]s for `member_keys` using `pack_key`'s
     /// counter and coupling `strength`.
     ///
-    /// Reads each member's current [`Disposition`] (default when unset) and
-    /// pending events. On success, drains every member's pending events,
+    /// Reads each member's current [`Disposition`] (default when unset),
+    /// decoherence strength and pending events. On success, drains every member's pending events,
     /// advances `pack_key`'s counter by one (leaving member counters
     /// untouched) and appends a `pack` line to the log.
     pub fn decide_pack(
@@ -185,12 +226,18 @@ impl Director {
             .map(|&member| self.pending_events.get(member).cloned().unwrap_or_default())
             .collect();
 
-        let intents = decide_pack(
+        let decoherences: Vec<f64> = member_keys
+            .iter()
+            .map(|&member| self.decoherence(member))
+            .collect();
+
+        let intents = decide_pack_with_decoherence(
             self.run_seed,
             pack_key,
             counter,
             &dispositions,
             &events,
+            &decoherences,
             strength,
         )?;
 
@@ -260,9 +307,10 @@ impl Director {
     /// decision outcome.
     ///
     /// The log format is versioned (`qcore-director-log 1`, matching crate
-    /// `version`, and `seed`). A `pack` line depends on the earlier lines of
-    /// its member keys; lines of independent keys may be regrouped in any
-    /// order as long as each key's own lines keep their order.
+    /// `version`, and `seed`). A `pack` line depends on the earlier
+    /// `disposition`, `decoherence` and `event` lines of its member keys;
+    /// lines of independent keys may be regrouped in any order as long as each
+    /// key's own lines keep their order.
     ///
     /// Never panics on arbitrary UTF-8 input.
     pub fn replay(text: &str) -> Result<ReplayReport, ReplayError> {
@@ -274,9 +322,10 @@ impl Director {
     /// matches `text` on canonical logs) and the [`ReplayReport`].
     ///
     /// The log format is versioned (`qcore-director-log 1`, matching crate
-    /// `version`, and `seed`). A `pack` line depends on the earlier lines of
-    /// its member keys; lines of independent keys may be regrouped in any
-    /// order as long as each key's own lines keep their order.
+    /// `version`, and `seed`). A `pack` line depends on the earlier
+    /// `disposition`, `decoherence` and `event` lines of its member keys;
+    /// lines of independent keys may be regrouped in any order as long as each
+    /// key's own lines keep their order.
     ///
     /// Never panics on arbitrary UTF-8 input.
     pub fn from_log(text: &str) -> Result<(Self, ReplayReport), ReplayError> {

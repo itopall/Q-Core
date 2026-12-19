@@ -13,8 +13,12 @@ use std::fmt;
 
 mod dcsrch;
 mod lbfgsb;
+mod newton_cg;
+mod trust_ncg;
 
 pub use lbfgsb::LbfgsB;
+pub use newton_cg::NewtonCg;
+pub use trust_ncg::TrustNcg;
 
 /// MINPACK-2's `dcsrch` line search (`docs/newton-cg-lbfgsb.md` D3). Public for the
 /// SciPy fixture tests; not part of the stable API.
@@ -480,6 +484,7 @@ fn finish(
             StopReason::GradientTolerance
                 | StopReason::ValueTolerance
                 | StopReason::SimplexTolerance
+                | StopReason::StepTolerance
         ),
         reason,
         history,
@@ -887,8 +892,24 @@ pub fn strong_wolfe_search<F>(
     phi0: f64,
     derphi0: f64,
 ) -> Result<Option<(f64, f64, f64)>, F> {
+    strong_wolfe_search_from(phi, phi0, derphi0, 1.0, WOLFE_C1, WOLFE_C2)
+}
+
+/// [`strong_wolfe_search`] from the first trial `alpha1` with the constants `c1` and
+/// `c2`: SciPy's `scalar_search_wolfe2` with `amax = None` and `maxiter = 10`, whose
+/// `alpha1` the caller computes from `old_phi0`. Newton-CG's fallback search
+/// (`docs/newton-cg-lbfgsb.md` D3); with `alpha1 = 1` and the default constants it is
+/// [`strong_wolfe_search`], operation for operation.
+fn strong_wolfe_search_from<F>(
+    phi: &mut dyn FnMut(f64) -> Result<(f64, f64), F>,
+    phi0: f64,
+    derphi0: f64,
+    alpha1: f64,
+    c1: f64,
+    c2: f64,
+) -> Result<Option<(f64, f64, f64)>, F> {
     let mut alpha0 = 0.0;
-    let mut alpha1 = 1.0;
+    let mut alpha1 = alpha1;
     let (mut phi_a1, mut derphi_a1) = phi(alpha1)?;
     let mut phi_a0 = phi0;
     let mut derphi_a0 = derphi0;
@@ -897,17 +918,17 @@ pub fn strong_wolfe_search<F>(
             // SciPy: "Rounding errors prevent the line search from converging".
             return Ok(None);
         }
-        if (phi_a1 > phi0 + WOLFE_C1 * alpha1 * derphi0) || ((phi_a1 >= phi_a0) && i > 0) {
+        if (phi_a1 > phi0 + c1 * alpha1 * derphi0) || ((phi_a1 >= phi_a0) && i > 0) {
             return wolfe_zoom(
-                alpha0, alpha1, phi_a0, phi_a1, derphi_a0, phi, phi0, derphi0,
+                alpha0, alpha1, phi_a0, phi_a1, derphi_a0, phi, phi0, derphi0, c1, c2,
             );
         }
-        if derphi_a1.abs() <= -WOLFE_C2 * derphi0 {
+        if derphi_a1.abs() <= -c2 * derphi0 {
             return Ok(Some((alpha1, phi_a1, derphi_a1)));
         }
         if derphi_a1 >= 0.0 {
             return wolfe_zoom(
-                alpha1, alpha0, phi_a1, phi_a0, derphi_a1, phi, phi0, derphi0,
+                alpha1, alpha0, phi_a1, phi_a0, derphi_a1, phi, phi0, derphi0, c1, c2,
             );
         }
         let alpha2 = 2.0 * alpha1;
@@ -933,6 +954,8 @@ fn wolfe_zoom<F>(
     phi: &mut dyn FnMut(f64) -> Result<(f64, f64), F>,
     phi0: f64,
     derphi0: f64,
+    c1: f64,
+    c2: f64,
 ) -> Result<Option<(f64, f64, f64)>, F> {
     const DELTA1: f64 = 0.2; // cubic interpolant check
     const DELTA2: f64 = 0.1; // quadratic interpolant check
@@ -965,13 +988,13 @@ fn wolfe_zoom<F>(
             }
         };
         let (phi_aj, derphi_aj) = phi(a_j)?;
-        if (phi_aj > phi0 + WOLFE_C1 * a_j * derphi0) || (phi_aj >= phi_lo) {
+        if (phi_aj > phi0 + c1 * a_j * derphi0) || (phi_aj >= phi_lo) {
             phi_rec = phi_hi;
             a_rec = a_hi;
             a_hi = a_j;
             phi_hi = phi_aj;
         } else {
-            if derphi_aj.abs() <= -WOLFE_C2 * derphi0 {
+            if derphi_aj.abs() <= -c2 * derphi0 {
                 return Ok(Some((a_j, phi_aj, derphi_aj)));
             }
             if derphi_aj * (a_hi - a_lo) >= 0.0 {
