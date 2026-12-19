@@ -11,7 +11,8 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 > The magnitudes, dispositions and pack strengths below were tuned by play
 > (record in `docs/dungeon.md` D8); rules 2 (M26) add the `storm` factor and
 > set the pack strength and the Brute from measurements
-> (`docs/game-noise.md`, delivery record). Guide page:
+> (`docs/game-noise.md`, delivery record); rules 3 add the stairs heal after the
+> M26 play-test. Guide page:
 > [A dungeon run by the director](../../docs/guide/dungeon.md).
 
 ## Prerequisites and build
@@ -40,8 +41,8 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 - Enemies are coloured squares: rats (brown, 2 HP), guards in pairs (red, 4 HP)
   and brutes (purple, 5 HP). When your HP reaches 0 the run is lost; press
   **Enter** for a new run.
-- The yellow tile is the stairs to the next floor. **Taking the stairs on floor 3
-  wins the run.**
+- The yellow tile is the stairs to the next floor. Taking the stairs heals 3 HP, up
+  to 10. **Taking the stairs on floor 3 wins the run.**
 - Brown boxes are chests: step on one to open it. Coloured dots are items, which
   you pick up by stepping on them. Guards and brutes drop one item when they
   die.
@@ -194,6 +195,8 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
   potion at 4 HP) wins on seed 12 through floors 1–3. Its event log matches a
   pinned md5, replaying its inputs rebuilds the run, its director log replays,
   and no input is accepted after the win.
+- Taking the stairs at 5, 9 and 10 HP enters floor 2 with 8, 10 and 10 HP, and a
+  `heal` event appears only when the HP rises.
 - The run files of the winning and the losing bot runs pass both checks. A
   saved file reads back unchanged. A tampered decision is rejected at exactly
   the changed line. A changed input fails the full-run replay. A file without
@@ -219,7 +222,8 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
 - [ ] Arrow keys and WASD move the blue square. Walls block it and count as a
       turn (`bump`).
 - [ ] Shift+direction shows `attack:none`, and Space shows `wait`.
-- [ ] Stepping on the yellow tile shows `stairs`.
+- [ ] Stepping on the yellow tile shows `stairs`, and below full HP "You catch your
+      breath" with the new HP.
 - [ ] Chests, items and traps are drawn. Stepping on them opens, picks up or
       hurts as described, and the side panel counts potions, shields, gold and
       attack. P drinks a potion.

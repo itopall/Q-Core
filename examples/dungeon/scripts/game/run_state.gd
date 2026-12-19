@@ -23,7 +23,7 @@ const SELF_PATH: String = "res://scripts/game/run_state.gd"
 # under the same version. Bump it with every change that can make saved inputs replay
 # differently: tuning constants, the map or spawn generators, turn order, combat, the
 # director calls and their angles or strengths.
-const RULES_VERSION: int = 2
+const RULES_VERSION: int = 3
 
 const PLAYER_MAX_HP: int = 10
 const PLAYER_ATTACK: int = 1
@@ -62,6 +62,9 @@ const LOOT_WEIGHTS: Array = [0.45, 0.25, 0.18, 0.12]
 const LUCK_PER_FLOOR: float = 0.1
 const RICH_LUCK: float = 0.3
 const POTION_HEAL: int = 4
+# HP the player regains on taking the stairs to the next floor, up to PLAYER_MAX_HP
+# (docs/game-noise.md, delivery record, slice 6: later floors were too hard to finish).
+const STAIRS_HEAL: int = 3
 
 # Game events -> director events (docs/dungeon.md D4). Magnitudes stay below 1:
 # a single event at magnitude 1 is strong (M19 finding).
@@ -240,6 +243,10 @@ func _arrive(p: Vector2i, events: Array[String]) -> bool:
 			events.append("won")
 		else:
 			events.append("stairs")
+			var healed: int = mini(PLAYER_MAX_HP, player_hp + STAIRS_HEAL)
+			if healed > player_hp:
+				player_hp = healed
+				events.append("heal:%d" % player_hp)
 			_enter_floor(floor_number + 1)
 		return true
 	return false

@@ -375,3 +375,59 @@ Flee decisions is the storm's `d/4` share.
   director-driven duel, and the storm line in the side panel.
 - Mutation checks: dropping the `set_decoherence` call, restoring the rules-1 Brute and
   restoring `PACK_STRENGTH` 0.5 each fail the check (4, 4 and 2 failures).
+
+### Slice 6: play-test (#421)
+
+**What was played.** The owner played the dungeon on rules 2 from a fresh debug and
+release build of the binding (both headless checks green: puzzle 89 PASS, dungeon 55
+PASS). The saved run is seed 2 (storm on floor 1; floor 2 dark with traps; floor 3
+alarm, crowded, traps): won on floor 3 after 564 turns with 3 HP left, attack still 1,
+four potions and one shield unused. Other runs were played but not saved.
+
+**The puzzle was not played.** The owner skipped it as a game nobody would play, so D7's
+"every puzzle chapter" is not met and the noise chapter's readability stays unchecked
+by a person; the headless check is the only evidence for the puzzle window.
+
+**Notes.**
+
+- The dungeon is more playable than before rules 2.
+- Finishing a run gets much harder floor by floor (the owner first said "as the seed
+  grows" and confirmed floors). Bot figures agree, and show the seed number itself has
+  no effect: over seeds 1–200 the stairs bot wins 9, 11, 8 and 10 runs in each block of
+  50 seeds, and arrives on floor 2 with 6.4 HP and on floor 3 with 5.2 HP on average,
+  with attack 1 throughout. Nothing restores HP between floors except a potion.
+- The owner did not notice that P drinks a potion; the four unused potions of the seed-2
+  run are that note. Not changed in this slice (the key is listed in the README and the
+  side panel counts potions); a candidate for the guide or a later UI pass.
+- Storm, packs and the Brute drew no specific complaint.
+
+**Change: a stairs heal (rules 3).** Taking the stairs to the next floor heals
+`STAIRS_HEAL = 3` HP, up to the maximum of 10, and logs `heal:<hp>` when the HP rises;
+the side panel says "You catch your breath". Agreed with the owner over the
+alternatives of more whetstones (would break the rare-item target of `docs/dungeon.md`
+D8) and no change. Player growth, enemies and loot are untouched. `RULES_VERSION` 2 → 3,
+so run files saved under rules 2 (the owner's seed-2 run included) are rejected at line 2.
+
+Bot figures, seeds 1–200, at most 600 turns (no run hit the limit), rules 2 → rules 3:
+
+| Figure | Stairs bot | Cautious bot |
+|---|---|---|
+| Wins | 38 → 56 | 1 → 1 |
+| Wins per block of 50 seeds | 9 / 11 / 8 / 10 → 16 / 15 / 12 / 13 | 0 / 0 / 1 / 0 → 0 / 0 / 1 / 0 |
+| Deaths on floor 1 / 2 / 3 | 59 / 72 / 31 → 59 / 56 / 29 | 157 / 36 / 6 → 157 / 35 / 7 |
+| Killed by a guard / Brute / rat / trap | 80 / 65 / 16 / 1 → 69 / 62 / 13 / 0 | 98 / 75 / 26 / 0 → 98 / 76 / 25 / 0 |
+| Mean HP on arriving at floor 2 | 6.40 → 8.48 | 6.23 → 8.26 |
+| Mean HP on arriving at floor 3 | 5.22 (69 runs) → 8.33 (85 runs) | 5.29 (7) → 8.12 (8) |
+
+Floor 1 is unchanged by construction; the heal turns floor-2 and floor-3 deaths into
+wins. The owner's seed-2 inputs replayed under rules 3 still win, with 9 HP instead of 3.
+
+**Second play, rules 3.** The owner played again on rules 3 and found the game better
+balanced. That run was not saved.
+
+**Headless check**, rules 3: 56 PASS. Re-pinned: the seed-12 winning run `341ca41d…` →
+`26043d89…` (still a win in 116 turns, 9 HP left instead of 4), because of the new
+`heal` events and the HP carried down. The seed-42 bot run and the Brute duel never take
+the stairs and keep their pins. New: entering floor 2 at 5, 9 and 10 HP gives 8, 10 and
+10 HP, with a `heal` event only in the first two. Mutation check: `STAIRS_HEAL = 0`
+fails the new check and the seed-12 pin.

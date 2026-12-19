@@ -116,6 +116,13 @@ circuits are unchanged.
 
 ### Changed
 
+- The dungeon's rules 3 (M26 slice 6, the play-test, `docs/game-noise.md` delivery
+  record; `RULES_VERSION` 2 → 3, so run files saved under rules 2 are rejected at line 2
+  by name): taking the stairs heals 3 HP, up to 10, after the owner found later floors
+  too hard to finish. Over 200 seeds the stairs bot wins 56 runs instead of 38 and
+  reaches floor 3 with 8.3 HP instead of 5.2. The headless check tests the heal and
+  re-pins the seed-12 winning run
+  ([#421](https://github.com/itopall/Q-Core/issues/421)).
 - The dungeon's rules 2 (M26 slice 5, `docs/game-noise.md` D6; `RULES_VERSION` 1 → 2, so
   run files saved under rules 1 are rejected at line 2 by name). A sixth world factor,
   `storm` (prior 0.25): every enemy of a storm floor gets decoherence 0.4 through

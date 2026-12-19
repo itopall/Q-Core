@@ -55,7 +55,8 @@ nothing more.
   M20 has to show.
 - **Shape of a run.** Three floors (open point O2), each a grid of about 40 × 25 tiles with
   rooms and corridors and one stairs tile. The player starts on floor 1 with 10 HP and a
-  1-damage attack. **Win:** take the stairs on floor 3. **Lose:** HP reaches 0. Each run
+  1-damage attack, and regains 3 HP (up to 10) on taking the stairs (rules 3,
+  `docs/game-noise.md` slice 6). **Win:** take the stairs on floor 3. **Lose:** HP reaches 0. Each run
   starts from a seed the player can type or leave random.
 - **Enemy types** (three, open point O3), each a base disposition over
   `[Patrol, Chase, Flee, Ambush]` and fixed stats:
@@ -407,6 +408,10 @@ enemies, and the replay rejects the first input that no longer applies.
 **Rules 2 (M26, #416).** The storm factor, pack strength 0.7 and the Brute at 5 HP and
 2 damage; measured reasons and bot figures are in the delivery record of
 `docs/game-noise.md`.
+
+**Rules 3 (M26 play-test, #421).** The play-test results of rules 2 and the stairs heal
+(+3 HP on taking the stairs, up to 10) are in the delivery record of
+`docs/game-noise.md`, slice 6.
 
 ## D9. Implementation slices
 

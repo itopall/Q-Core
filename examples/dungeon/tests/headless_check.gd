@@ -21,8 +21,10 @@ const BOT_42_DIRECTOR_MD5: String = "b03d34979a696e070d436c4cc1f081ce"
 const BOT_MAX_TURNS: int = 400
 
 # A seed on which the stairs bot (_stairs_bot_run) wins, and the md5 of its event log.
+# Re-pinned for rules 3: the stairs heal adds `heal:<hp>` events and changes the HP
+# the bot carries to floors 2 and 3.
 const WIN_SEED: int = 12
-const WIN_EVENTS_MD5: String = "341ca41d0da4d35f16f52541e42a6313"
+const WIN_EVENTS_MD5: String = "26043d89077a8957bb994817b86c4684"
 
 # A seed and floor that are stormy (docs/game-noise.md D6), and the scripted Brute duel's
 # seed and the md5 of its event log (_check_brute_duel).
@@ -95,6 +97,7 @@ func _check_state() -> void:
 	_check_storm()
 	_check_brute_duel()
 	_check_win()
+	_check_stairs_heal()
 	_check_run_file()
 	_state_check_finished = true
 
@@ -658,6 +661,35 @@ func _check_win() -> void:
 		again.apply_input("w") == ["error:w"],
 		"no input is accepted after the run is won",
 		"an input was accepted"
+	)
+
+
+# Rules 3: taking the stairs heals STAIRS_HEAL HP, up to the maximum, and logs
+# `heal:<hp>` only when the HP rises.
+func _check_stairs_heal() -> void:
+	var ok: bool = true
+	var detail: String = ""
+	for hp in [5, 9, RunState.PLAYER_MAX_HP]:
+		var r = RunState.create(42)
+		r.player_hp = hp
+		var dir_in: String = ""
+		for dir in ["N", "E", "S", "W"]:
+			var q: Vector2i = r.map.stairs - RunState.DIRECTIONS[dir]
+			if r.map.is_walkable(q) and r.enemy_at(q) == null and r.enemy_at(r.map.stairs) == null \
+					and not r.traps.has(r.map.stairs) and not r.items.has(r.map.stairs):
+				r.player_pos = q
+				dir_in = dir
+				break
+		var events: Array[String] = r.move(dir_in)
+		var want: int = mini(10, hp + 3)
+		var logged: bool = events.has("heal:%d" % want)
+		if dir_in == "" or r.floor_number != 2 or r.player_hp != want or logged != (want > hp):
+			ok = false
+			detail += "hp %d -> %d floor %d events %s; " % [hp, r.player_hp, r.floor_number, str(events)]
+	_assert_cond(
+		ok,
+		"taking the stairs heals 3 HP up to 10, logged only when HP rises",
+		detail
 	)
 
 
