@@ -1,7 +1,8 @@
 # Newton-CG, trust-region and L-BFGS-B optimizers (M25): design record
 
-**Status:** approved by the owner (#386) with the proposed answer to each open point
-(recorded at the end), for the scope proposed in #383.
+**Status:** approved by the owner (#386, PR #389) with the proposed answer to each open
+point (recorded at the end), for the scope proposed in #383. Delivered in #394, #405,
+#410, #412, #414 and #417 (see "Delivery record").
 
 **Goal.** The optimizers of M14, M22 and M24 (`qcore_rt::optimize`,
 `docs/optimizers.md`, `docs/optimizer-extensions.md`,
@@ -331,6 +332,70 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 
 PRs 4, 5 and 6 touch separate parts of `optimize.rs` and can be drafted in parallel
 once 3 lands; they still merge one at a time.
+
+### Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #383 / #385, #386 / #389 | The proposal, then this record with the owner's decisions. |
+| 2 | #393 / #394 | `tools/gen_scipy_fixtures.py` and `fixtures/scipy/{trust_ncg, newton_cg, lbfgsb, dcsrch}.json` (6, 6, 7 and 7 cases) from SciPy 1.15.3, each case kept only if a sequential-sum re-trace stays within `1e-12` and no branch test lies within `1e-9` of its threshold (D6). |
+| 3 | #402 / #405 | The `dcsrch` port (`#[doc(hidden)] pub`, with the reverse-communication `Dcsrch` for L-BFGS-B), `linalg::symmetric_mul_vec` (D2) and `StopReason::StepTolerance` with its Python name `"step_tolerance"` (D1, D3). |
+| 4 | #406 / #410 | `TrustNcg` (D4), point for point within `1e-12` on the six trust-ncg cases. |
+| 5 | #409 / #412 | `NewtonCg` (D3), point for point within `1e-12` on the six Newton-CG cases, including the negative-curvature step and the `line_search_wolfe2` fallback. |
+| 6 | #413 / #414 | `LbfgsB` (D5), point for point within `1e-10` on the eight L-BFGS-B cases (one within `1e-9`, below), and the eighth case `concave2_pair_skipped` in the generator. |
+| 7 | #415 / #417 | `qcore.minimize(method="newton_cg" / "trust_ncg" / "lbfgs_b")` (D8), Newton-CG (5 iterations), trust-ncg (11) and bounded L-BFGS-B (14) runs to −√2 in `vqe.rs` and `vqe.py`, the guide's expectation and Rust pages. |
+| 8 | #419 | This close-out. The minor release follows separately. |
+
+Where the delivery departs from or adds to D1–D8:
+
+- **Fixture lengths.** Long Rosenbrock runs drift from SciPy's iterates by more than
+  `1e-12` (NumPy's and BLAS's summation order, magnified along the valley): Newton-CG
+  reaches `4e-9` by iteration 85 and trust-ncg with a small radius `1.1e-11` by 46. Those
+  cases stop on `maxiter` in the fixtures (Newton-CG's Rosenbrock after 40 iterations),
+  and full convergence is left to the analytic tests (#394).
+- **L-BFGS-B's tolerance.** On the 36-iteration unbounded Rosenbrock case the points
+  drift by up to `7e-10` and come back to `1.5e-14` at the end, with calls, iterations and
+  stop identical; the owner set that case's path to `1e-9` and its final point to
+  `1e-10` (D6, #414). Gradients are not compared: Rosenbrock's gradient magnifies the
+  same rounding past `1e-10`, and the design asks for points and values.
+- **The evaluation cache.** SciPy's `ScalarFunction` answers a request at its last
+  evaluated point from a cache. `NewtonCg` and `LbfgsB` do the same (such a trial costs
+  no call), so the evaluated points match SciPy's one for one, including the fallback
+  re-evaluating `dcsrch`'s trials (#412, #414).
+- **The fallback's first trial.** SciPy's `scalar_search_wolfe2` starts at
+  `min(1, 1.01·2(φ₀ − φ₋₁)/φ′₀)` once the previous value is known, while M22's
+  `strong_wolfe_search` always starts at 1. `strong_wolfe_search` now wraps a
+  crate-private `strong_wolfe_search_from` that takes the first trial and both
+  constants; with `1` and the defaults it is the same arithmetic, and the M22 tests pass
+  unchanged (#412).
+- **Newton-CG on a quadratic.** "One outer step to `A⁻¹b`" (Tests) does not hold with
+  SciPy's forcing term, which lets CG stop at a relative residual of up to ½. The test
+  pins one outer step where the gradient is an eigenvector of `H`, and convergence to
+  `A⁻¹b` within `1e-8` separately (#412, and the same pair in Python, #417).
+- **Stops.** `StepTolerance` is `converged = true`. A Newton-CG run whose line searches
+  fail (SciPy's status 2) or whose inner loop runs out (status 3) ends on
+  `MaxIterations`, as does a trust-ncg model that predicts no decrease (status 2), with
+  `converged = false` (D1, owner decision 4). With `max_iterations = 0` `TrustNcg`
+  stops before the first step, in the design's order, where SciPy takes one (#410).
+- **Rejected trust-region steps.** A rejected step is evaluated in full but only its
+  value is read, and it counts as an iteration, as in SciPy (#410).
+- **L-BFGS-B's quirks.** After a failed line search the reference restores `x` and `g`
+  but keeps the last trial's `f`; `LbfgsB` reports the iterate's own value as
+  `OptimizeResult::value`. The C translation's `nbreak == n` exit in `cauchy` never
+  fires with a zero-based count; it is kept, commented. `memory = 0`,
+  `max_line_search_steps = 0` and negative or NaN tolerances are `InvalidOptions`
+  before any evaluation, and a value-only cost is `GradientRequired` (#414).
+- **Python.** `max_cg_iterations=None` keeps the `20·P` default. The
+  `"step_tolerance"` mapping landed with #405, since the binding's exhaustive `match`
+  needed it to compile, and #417 documented it.
+- **Mutation checks.** Every mutation listed under "Tests" failed a test and was
+  reverted: `xtrapu = 4 → 2` and the product reading the upper triangle (#405); the
+  smaller Steihaug root and the radius grown on an interior step (#410); no
+  negative-curvature exit, the forcing term with `‖∇f‖₂` and no fallback (#412); the
+  breakpoints popped without the heap, no 2011 projection and no `sᵀy` skip (#414, the
+  last on the case added for it). The fixture generator's own checks caught four
+  mutations of its re-trace (#394), and `lbfgs_b` ignoring `bounds` failed four Python
+  tests (#417).
 
 ## Owner decisions (2026-12-18)
 

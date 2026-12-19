@@ -11,6 +11,17 @@ Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonica
 iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
 `docs/guide/rust.md`). Documentation only; no code or behaviour changes.
 
+Milestone M25, Newton-CG, trust-region and L-BFGS-B optimizers, designed in
+[docs/newton-cg-lbfgsb.md](docs/newton-cg-lbfgsb.md)
+([#386](https://github.com/itopall/Q-Core/issues/386),
+[#389](https://github.com/itopall/Q-Core/pull/389)) and closed out in
+[#419](https://github.com/itopall/Q-Core/issues/419): `NewtonCg`, `TrustNcg` and
+`LbfgsB` behind the unchanged `Optimizer` trait, each checked point for point against
+SciPy 1.15.3 on new fixtures (`fixtures/scipy/{trust_ncg, newton_cg, lbfgsb, dcsrch}.json`,
+[#393](https://github.com/itopall/Q-Core/issues/393)), in Rust and in Python. Every
+existing optimizer gives the same result bit for bit, and counts per seed of existing
+circuits are unchanged.
+
 ### Added
 
 - The circuit puzzle's campaign (M26 slice 1, `docs/game-noise.md`): eight levels after
@@ -117,6 +128,16 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   duel, and its seed-42 director digest now leaves out the log's `version` line, whose
   Q-Core version had made it stale on `main`
   ([#416](https://github.com/itopall/Q-Core/issues/416)).
+
+### Known limitations
+
+- M25: no trust-exact or trust-krylov method; Newton-CG and trust-ncg take no bounds
+  (L-BFGS-B is the only bounded quasi-Newton method). The SciPy comparison is within
+  `1e-12` (`1e-10` for L-BFGS-B, `1e-9` on one long Rosenbrock path), not bitwise, and
+  long Rosenbrock runs are compared only up to an iteration limit; full convergence is
+  checked analytically.
+- M25: as in M24, a line-search or rejected trust-region trial is evaluated in full, so
+  with a cost that returns a Hessian each trial still computes it.
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains
