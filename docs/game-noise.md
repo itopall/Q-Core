@@ -422,6 +422,9 @@ Bot figures, seeds 1–200, at most 600 turns (no run hit the limit), rules 2 �
 Floor 1 is unchanged by construction; the heal turns floor-2 and floor-3 deaths into
 wins. The owner's seed-2 inputs replayed under rules 3 still win, with 9 HP instead of 3.
 
+**Second play, rules 3.** The owner played again on rules 3 and found the game better
+balanced. That run was not saved.
+
 **Headless check**, rules 3: 56 PASS. Re-pinned: the seed-12 winning run `341ca41d…` →
 `26043d89…` (still a win in 116 turns, 9 HP left instead of 4), because of the new
 `heal` events and the HP carried down. The seed-42 bot run and the Brute duel never take
