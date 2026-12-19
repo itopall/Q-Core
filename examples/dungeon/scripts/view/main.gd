@@ -243,6 +243,8 @@ func _describe(events: Array[String]) -> PackedStringArray:
 				out.append("Your shield blocks the blow.")
 			"stairs":
 				out.append("You go down the stairs.")
+			"heal":
+				out.append("You catch your breath (HP %s)." % parts[1])
 			"won":
 				out.append("You escape the dungeon!")
 			"player_dead":
