@@ -23,21 +23,22 @@ const SELF_PATH: String = "res://scripts/game/run_state.gd"
 # under the same version. Bump it with every change that can make saved inputs replay
 # differently: tuning constants, the map or spawn generators, turn order, combat, the
 # director calls and their angles or strengths.
-const RULES_VERSION: int = 1
+const RULES_VERSION: int = 2
 
 const PLAYER_MAX_HP: int = 10
 const PLAYER_ATTACK: int = 1
 const MAX_FLOORS: int = 3
 
-# Floor conditions (docs/dungeon.md D4): one generate_world per floor on
-# "world:f<floor>", before the map. Links: alarm -> crowded, dark -> traps,
-# rich -> traps (indices into WORLD_FACTORS).
+# Floor conditions (docs/dungeon.md D4, docs/game-noise.md D6): one generate_world per
+# floor on "world:f<floor>", before the map. Links: alarm -> crowded, dark -> traps,
+# rich -> traps (indices into WORLD_FACTORS). `storm` has no link.
 const WORLD_FACTORS: Array = [
 	{"name": "dark", "prior": 0.30},
 	{"name": "alarm", "prior": 0.25},
 	{"name": "crowded", "prior": 0.35},
 	{"name": "rich", "prior": 0.30},
 	{"name": "traps", "prior": 0.30},
+	{"name": "storm", "prior": 0.25},
 ]
 const WORLD_LINKS: Array = [
 	{"from": 1, "to": 2, "strength": 0.6},
@@ -45,9 +46,10 @@ const WORLD_LINKS: Array = [
 	{"from": 3, "to": 4, "strength": 0.3},
 ]
 const DARK_SIGHT_RADIUS: int = 3
-# Alarm packs have three guards. The value was set under the old rotating coupling, where
-# agreement fell above 0.5; with the copying coupling (#307) it rises with strength.
-const ALARM_PACK_STRENGTH: float = 0.5
+# Alarm packs have three guards. With the copying coupling (#307) agreement rises with
+# strength; 0.7 is the lowest strength at which three guards that see the player all
+# agree at least 0.7 of the time (docs/game-noise.md D6, delivery record).
+const ALARM_PACK_STRENGTH: float = 0.7
 const CROWDED_EXTRA_ENEMIES: int = 2
 const BASE_CHESTS: int = 2
 const TRAP_COUNT: int = 3
@@ -71,8 +73,12 @@ const ALLY_DOWN_MAGNITUDE: float = 0.5
 # An enemy decides again after this many turns on the same intent.
 const INTENT_TURNS: int = 3
 # Pack coupling strength without an alarm: the chance that a follower copies the leader's
-# intent (#307). Set by the play-test (docs/dungeon.md D8).
-const PACK_STRENGTH: float = 0.5
+# intent (#307). Measured from pack_distribution like ALARM_PACK_STRENGTH
+# (docs/game-noise.md D6); two guards in sight then agree 0.85 of the time.
+const PACK_STRENGTH: float = 0.7
+# Decoherence strength set on every enemy of a storm floor when it spawns
+# (docs/game-noise.md D6): its intent draws from (1 - d) * P + d / 4.
+const STORM_DECOHERENCE: float = 0.4
 # An enemy that loses sight of the player keeps its news for this many turns before
 # PlayerGone cancels PlayerNear: it keeps hunting instead of forgetting at once.
 const LOSE_SIGHT_TURNS: int = 3
@@ -353,10 +359,7 @@ func _spawn_enemies(f: int) -> void:
 			e.room = r
 			e.pack_key = pack_key
 			e.waypoints.assign([_free_tile_in_room(r, rng), _free_tile_in_room(r, rng)])
-			var res: Dictionary = director.set_disposition(e.key, e.weights())
-			if res.has("error"):
-				push_error("set_disposition(%s): %s" % [e.key, res["error"]])
-			enemies.append(e)
+			_register(e)
 			event_log.append("t%d spawn:e%d:%s:%d,%d" % [turn, e.index, enemy_kind, spot.x, spot.y])
 
 	# Everything below draws from the same generator, after the rooms, in this order.
@@ -372,10 +375,7 @@ func _spawn_enemies(f: int) -> void:
 			e.room = r
 			e.extra = true
 			e.waypoints.assign([_free_tile_in_room(r, rng), _free_tile_in_room(r, rng)])
-			var res: Dictionary = director.set_disposition(e.key, e.weights())
-			if res.has("error"):
-				push_error("set_disposition(%s): %s" % [e.key, res["error"]])
-			enemies.append(e)
+			_register(e)
 			event_log.append("t%d spawn:e%d:%s:%d,%d:extra" % [turn, e.index, enemy_kind, spot.x, spot.y])
 
 	var chests: int = BASE_CHESTS + (1 if world.get("rich", false) else 0)
@@ -391,6 +391,19 @@ func _spawn_enemies(f: int) -> void:
 			if spot != Vector2i(-1, -1):
 				traps[spot] = true
 				event_log.append("t%d trap:%d,%d" % [turn, spot.x, spot.y])
+
+
+# Gives a new enemy its disposition (and, on a storm floor, its decoherence) in the
+# director, then adds it to the floor.
+func _register(e) -> void:
+	var res: Dictionary = director.set_disposition(e.key, e.weights())
+	if res.has("error"):
+		push_error("set_disposition(%s): %s" % [e.key, res["error"]])
+	if world.get("storm", false):
+		res = director.set_decoherence(e.key, STORM_DECOHERENCE)
+		if res.has("error"):
+			push_error("set_decoherence(%s): %s" % [e.key, res["error"]])
+	enemies.append(e)
 
 
 func _free_tile_in_room(r: int, rng: RandomNumberGenerator) -> Vector2i:

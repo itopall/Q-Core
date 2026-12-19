@@ -273,3 +273,105 @@ Each has a proposed answer; the owner's reply (or silence on a point) fixes it.
 - **O7. Record placement.** Proposed: this file, `docs/game-noise.md`; the dungeon's
   play-test results go in its delivery record here, with a pointer from
   `docs/dungeon.md`.
+
+## Delivery record
+
+### Slice 5: dungeon rules 2 (#416)
+
+`RULES_VERSION` 1 → 2 in `examples/dungeon`: the `storm` factor, both pack strengths
+and the Brute's data change together, so a run file saved under rules 1 is rejected at
+line 2 with the rules message (the headless check covers it). Nothing in a crate or the
+binding changes. Every figure below was measured on this branch; the scratch programs
+that produced them are not committed.
+
+**Pack strength.** Exact agreement (all members on the same intent) from
+`pack_distribution` under the copying coupling, guard disposition
+`[0.55, 0.25, 0.05, 0.15]`, "in sight" meaning one `PlayerNear` at 0.9 for every member:
+
+| Strength | Two, unseen | Two, in sight | Three, unseen | Three, in sight | Three in sight, storm (d = 0.4) |
+|---|---:|---:|---:|---:|---:|
+| 0.5 | 0.695 | 0.751 | 0.491 | 0.576 | 0.456 |
+| 0.6 | 0.756 | 0.801 | 0.577 | 0.649 | 0.546 |
+| **0.7** | 0.817 | 0.851 | 0.670 | **0.728** | 0.646 |
+| 0.8 | 0.878 | 0.900 | 0.772 | 0.813 | 0.755 |
+| 0.9 | 0.939 | 0.950 | 0.882 | 0.903 | 0.873 |
+| 1.0 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+
+The lowest strength at which three guards in sight agree at least 0.7 is 0.7 (0.728), so
+`ALARM_PACK_STRENGTH` (packs of three) 0.5 → 0.7. `PACK_STRENGTH` (packs of two) follows
+the same row, 0.5 → 0.7: two guards in sight then agree 0.851 instead of 0.751, and a
+single value keeps the alarm's meaning of "bigger packs, not tighter ones"
+(`docs/dungeon.md` D4). Play-test note: in the second play-test the three guards of an
+alarm pack agreed in only 22 of 66 decisions, and packs looked like separate enemies
+(`docs/dungeon.md` D8, note 2). In the bot runs below, all members agree in 0.66 of
+pack decisions before and 0.78 after.
+
+**Storm.** Intent distributions `[Patrol, Chase, Flee, Ambush]` without and with
+decoherence 0.4 (`(1 − d)·P + d/4`):
+
+| Enemy | Without storm | Storm |
+|---|---|---|
+| Rat, unseen | `.600 .200 .150 .050` | `.460 .220 .190 .130` |
+| Rat, sees the player | `.326 .583 .033 .058` | `.296 .450 .120 .135` |
+| Guard, unseen | `.550 .250 .050 .150` | `.430 .250 .130 .190` |
+| Guard, sees the player | `.237 .660 .001 .103` | `.242 .496 .100 .162` |
+| Brute, unseen | `.400 .350 .050 .200` | `.340 .310 .130 .220` |
+| Brute, sees the player | `.121 .742 .001 .136` | `.173 .545 .100 .182` |
+
+A guard in sight chases with 0.496, the 0.50 of D6. The headless check pins seed 2
+floor 1 as a storm floor (ten enemies, ten `decoherence … 0.4` lines, the log replays).
+Of the floors the stairs bot reached over 100 seeds, 48 of 204 were stormy (prior 0.25).
+`STORM_DECOHERENCE` stays at D6's starting value 0.4; no play-test has seen a storm yet
+(slice 6).
+
+**The Brute** 8 HP / 3 damage → 5 HP / 2 damage, at attack 1 and 10 HP, by direct combat
+calls (the headless check runs the rules-2 column):
+
+| Duel | Rules 1 (8 HP, 3 damage) | Rules 2 (5 HP, 2 damage) |
+|---|---|---|
+| Player strikes first | lost after landing 4 of 8 hits | **won with 2 HP** after 5 hits |
+| Brute ambushes (first hit +1) | lost after landing 2 hits | lost after landing 4 hits |
+| Ambush, one shield | lost after landing 4 hits | won with 2 HP |
+
+The director-driven duel on seed 42 (the player attacks when adjacent, else steps
+closer) is pinned: the Brute chases and hits for 2, ambushes for 3, flees after the third
+hit it takes, comes back, ambushes for 3 again and dies to the fifth hit; the player ends
+with 2 HP. A Brute that sees the player still chases more often than it flees at half
+HP: after two hits (`Damaged` 1/5 each) `.180 .552 .008 .261`, after three
+`.201 .452 .024 .323` (rules 1, four hits of 1/8: `.191 .502 .015 .292`). Play-test note:
+in the second play-test (seed 10) one Brute landed hits for 3, 4 and 3 while the player
+hit nothing (`docs/dungeon.md` D8).
+
+**Bots.** 100 seeds (1–100), the two bots of `docs/dungeon.md` D8 rebuilt on the
+current state layer: *stairs* is the headless check's `_stairs_bot_run` (shortest path to
+the stairs, moves into an enemy in its way, drinks a potion at 4 HP or less); *cautious*
+also waits, up to five turns in a row, while a non-fleeing enemy is within 3 steps. At
+most 600 turns; no run hit the limit. All three changes together, rules 1 → rules 2:
+
+| Figure | Stairs bot | Cautious bot |
+|---|---|---|
+| Wins | 11 → 20 | 1 → 0 |
+| Deaths on floor 1 / 2 / 3 | 41 / 35 / 13 → 30 / 36 / 14 | 81 / 16 / 2 → 81 / 15 / 4 |
+| Killed by a Brute / guard / rat / trap | 53 / 29 / 6 / 1 → 36 / 34 / 9 / 1 | 37 / 51 / 10 / 1 → 35 / 49 / 16 / 0 |
+| Pack decisions where all agree | 3042 / 4579 (0.66) → 4043 / 5160 (0.78) | 2214 / 3324 (0.67) → 2550 / 3265 (0.78) |
+| Flee share of lone decisions | 0.12 → 0.13 | 0.11 → 0.13 |
+| Mean turns | 64.3 → 73.8 | 47.9 → 48.6 |
+
+Brutes go from the first to the second cause of the stairs bot's deaths, packs press
+together, and the cautious bot still dies on floor 1, since waiting next to a chasing
+enemy is the wrong play; bots are no model of a careful human. The small rise in lone
+Flee decisions is the storm's `d/4` share.
+
+**Headless check** (`examples/dungeon/tests/headless_check.gd`), re-pinned for rules 2:
+
+- Seed-42 bot run: event md5 `0fc7d6d7…` → `521b27b9…`; director md5 `61393d59…` →
+  `b03d3497…`, now without the log's `version` header line. The old pin had gone stale on
+  `main` because that line records the Q-Core version (0.17.0) and the pin was taken
+  under 0.14.0; the event md5 still matched. Leaving the line out keeps the pin on the
+  log's content.
+- Seed-12 winning run: `ef79612f…` → `341ca41d…` (still a win, 116 turns, 4 HP left).
+- New: a storm floor (seed 2 floor 1), each enemy's decoherence on every floor of seeds
+  1–30, the storm guard's `P(Chase)` ≈ 0.50, the arithmetic Brute duels, the pinned
+  director-driven duel, and the storm line in the side panel.
+- Mutation checks: dropping the `set_decoherence` call, restoring the rules-1 Brute and
+  restoring `PACK_STRENGTH` 0.5 each fail the check (4, 4 and 2 failures).

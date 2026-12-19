@@ -62,7 +62,8 @@ nothing more.
   - **Rat** — 2 HP, 1 damage; a nuisance that flees when hurt: `[0.60, 0.20, 0.15, 0.05]`
     (tuned from `[0.50, 0.20, 0.25, 0.05]` after the play-test, D8).
   - **Guard** — 4 HP, 2 damage; spawns in packs of two or three: `[0.55, 0.25, 0.05, 0.15]`.
-  - **Brute** — 8 HP, 3 damage, alone; rarely flees: `[0.40, 0.35, 0.05, 0.20]`.
+  - **Brute** — 5 HP, 2 damage, alone; rarely flees: `[0.40, 0.35, 0.05, 0.20]` (8 HP and
+    3 damage before rules 2, `docs/game-noise.md` D6).
 - **Items** (four): a potion (+4 HP), gold (score only), a shield (blocks the next hit)
   and a whetstone (+1 attack). The player picks an item up by stepping on it and uses a
   potion with a key.
@@ -161,7 +162,8 @@ D8); the magnitudes were `0.6` before tuning.
 
 **Packs.** Guards of a pack decide together with `decide_pack` on their shared key, at the
 turn of the pack's first member, when any member qualifies under the rule above. The pack
-strength is `0.5` with or without `alarm` (tuned from `0.8` with it and `0.3` without, D8);
+strength is `0.7` with or without `alarm` (tuned from `0.8` with it and `0.3` without, D8,
+then 0.5, and measured under the copying coupling for rules 2, `docs/game-noise.md` D6);
 the alarm makes packs bigger, not more tightly coupled. Events still
 go to each member's own key.
 
@@ -174,6 +176,7 @@ go to each member's own key.
 | `crowded` | 0.35 | two extra enemies |
 | `rich` | 0.30 | one extra chest; loot luck +0.3 |
 | `traps` | 0.30 | three spike tiles (1 damage when stepped on) |
+| `storm` | 0.25 | every enemy decides with decoherence 0.4 (rules 2, `docs/game-noise.md` D6) |
 
 Links: `alarm → crowded` (0.6), `dark → traps` (0.4), `rich → traps` (0.3): a floor on
 alarm tends to be crowded, and a rich floor tends to be trapped. The factors are
@@ -400,6 +403,10 @@ saved before #307 no longer verify.
 
 **Run files saved before this change** no longer verify: the same inputs now meet different
 enemies, and the replay rejects the first input that no longer applies.
+
+**Rules 2 (M26, #416).** The storm factor, pack strength 0.7 and the Brute at 5 HP and
+2 damage; measured reasons and bot figures are in the delivery record of
+`docs/game-noise.md`.
 
 ## D9. Implementation slices
 

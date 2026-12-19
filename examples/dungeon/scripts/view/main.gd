@@ -302,6 +302,9 @@ func _refresh() -> void:
 		"F4  world: %s" % ("on" if show_world else "off"),
 		"F8 save  F9 check  F10 tamper",
 	])
+	if state.world.get("storm", false):
+		lines.append("")
+		lines.append("Storm: enemies heed less of what they see")
 	if show_world:
 		lines.append("")
 		lines.append("World:")

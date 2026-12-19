@@ -103,6 +103,21 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   L-BFGS-B with bounds `[−π, π]`, and the guide's Optimizers and Rust pages describe
   them ([#415](https://github.com/itopall/Q-Core/issues/415)).
 
+### Changed
+
+- The dungeon's rules 2 (M26 slice 5, `docs/game-noise.md` D6; `RULES_VERSION` 1 → 2, so
+  run files saved under rules 1 are rejected at line 2 by name). A sixth world factor,
+  `storm` (prior 0.25): every enemy of a storm floor gets decoherence 0.4 through
+  `QCoreDirector.set_decoherence` when it spawns, and the side panel names the storm.
+  Both pack strengths go from 0.5 to 0.7, the lowest strength at which three guards that
+  see the player all agree at least 0.7 of the time (exact, from `pack_distribution`).
+  A Brute has 5 HP and 2 damage instead of 8 and 3, so a straight duel at attack 1 is
+  won with 2 HP left. Over 100 seeds the stairs bot wins 20 runs instead of 11 and dies
+  to a Brute 36 times instead of 53. The headless check pins a storm floor and a Brute
+  duel, and its seed-42 director digest now leaves out the log's `version` line, whose
+  Q-Core version had made it stale on `main`
+  ([#416](https://github.com/itopall/Q-Core/issues/416)).
+
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains
 `StepTolerance`, so an exhaustive `match` on it needs a new arm.
