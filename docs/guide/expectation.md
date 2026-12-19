@@ -100,19 +100,24 @@ component comes with a standard error. It costs two estimates per parametric gat
 `lambda x: qcore.gradient(circuit, terms, x)` is a valid `fun`. The methods are
 `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` (exact gradients),
 `"spsa"` (two values per step, no gradient, so it works on shot-based estimates),
-`"nelder_mead"` (the downhill simplex, values only), and the second-order `"qng"` and
-`"newton"` ([below](#hessians-metric-tensor-and-natural-gradient)); options are keyword arguments,
+`"nelder_mead"` (the downhill simplex, values only), the second-order `"qng"` and
+`"newton"` ([below](#hessians-metric-tensor-and-natural-gradient)), and three methods that
+follow SciPy's iterates: `"newton_cg"` and `"trust_ncg"` (Newton steps by conjugate
+gradients, with a line search or in a trust region, on the Hessian) and `"lbfgs_b"`
+(L-BFGS with box bounds, on the gradient); options are keyword arguments,
 and a run is deterministic (SPSA's only randomness is its `seed`). The learning rates and SPSA gains default to starting points tuned
 to the example below, not recommendations.
 
-A small VQE uses L-BFGS on the exact gradient, damped Newton on the exact Hessian, then
+A small VQE uses L-BFGS on the exact gradient; damped Newton, Newton-CG and
+trust-region Newton-CG on the exact Hessian; L-BFGS-B with every angle in `[-π, π]`; then
 SPSA on shot-based energies, once with a hand-tuned gain and once calibrated and
 resampled (see the options below):
 
 <!-- example: bindings/python/examples/vqe.py -->
 ```python
-"""A small VQE: L-BFGS on exact (adjoint) gradients, damped Newton on the exact Hessian,
-then SPSA on shot-based energies, plain and with gain calibration and resampling."""
+"""A small VQE: L-BFGS on exact (adjoint) gradients; damped Newton, Newton-CG and
+trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; then SPSA on
+shot-based energies, plain and with gain calibration and resampling."""
 
 import math
 
@@ -139,6 +144,19 @@ print(f"exact ground energy: {-math.sqrt(2):.9f}")
 # `qcore.hessian` returns (value, gradient, hessian), the triple Newton wants.
 newton = qcore.minimize(lambda x: qcore.hessian(ansatz, hamiltonian, x), start, method="newton")
 print(f"Newton energy after {newton.iterations} iterations: {newton.value:.9f}")
+
+# The same triple feeds SciPy's Newton-CG and trust-ncg, which use the Hessian only in
+# products with a vector.
+for method, name in [("newton_cg", "Newton-CG"), ("trust_ncg", "trust-region Newton-CG")]:
+    run = qcore.minimize(lambda x: qcore.hessian(ansatz, hamiltonian, x), start, method=method)
+    print(f"{name} energy after {run.iterations} iterations: {run.value:.9f}")
+
+# L-BFGS-B keeps every angle it evaluates in [-pi, pi].
+bounded = qcore.minimize(
+    lambda x: qcore.gradient(ansatz, hamiltonian, x), start, method="lbfgs_b",
+    bounds=[(-math.pi, math.pi)] * 4,
+)
+print(f"L-BFGS-B energy in [-π, π] after {bounded.iterations} iterations: {bounded.value:.9f}")
 
 
 # SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).
@@ -182,6 +200,9 @@ print(
 L-BFGS energy after 16 iterations: -1.414213562
 exact ground energy: -1.414213562
 Newton energy after 11 iterations: -1.414213562
+Newton-CG energy after 5 iterations: -1.414213562
+trust-region Newton-CG energy after 11 iterations: -1.414213562
+L-BFGS-B energy in [-π, π] after 14 iterations: -1.414213562
 SPSA energy estimate (4000 shots): -1.4090 ± 0.0157; exact at its parameters: -1.4072
 calibrated SPSA, 2 resamplings: -1.4160 ± 0.0158; exact at its parameters: -1.4128
 ```
@@ -191,10 +212,10 @@ before.
 
 - **Box bounds.** `bounds=[(lower, upper), ...]`, one pair per parameter with `None`
   for an open side (as in SciPy), keeps every point `fun` sees inside the box for
-  `"gradient_descent"`, `"adam"`, `"spsa"` and `"nelder_mead"`: steps are projected
-  onto the box and the gradient tolerance reads the projected gradient. A start
-  outside the box is a `ValueError` (it is not clipped silently), and `"lbfgs"` takes
-  no bounds. Near a wall SPSA clips its perturbations too, so its gradient estimate is
+  `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"` and `"lbfgs_b"`: steps are
+  projected onto the box and the gradient tolerance reads the projected gradient. A
+  start outside the box is a `ValueError` (it is not clipped silently), and `"lbfgs"`,
+  `"qng"`, `"newton"`, `"newton_cg"` and `"trust_ncg"` take no bounds. Near a wall SPSA clips its perturbations too, so its gradient estimate is
   biased there.
 - **Nelder–Mead.** `method="nelder_mead"` follows SciPy's `minimize(method="Nelder-Mead")`
   step for step, with `adaptive` (Gao and Han's dimension-dependent coefficients, meant for
@@ -207,6 +228,18 @@ before.
   step only when it meets both strong-Wolfe conditions (SciPy's search), which keeps
   the curvature pairs well conditioned on hard problems; `"armijo"`, the default,
   only backtracks on sufficient decrease.
+- **Newton-CG, trust-ncg and L-BFGS-B.** `method="newton_cg"`, `"trust_ncg"` and
+  `"lbfgs_b"` follow SciPy's `Newton-CG`, `trust-ncg` and `L-BFGS-B` step for step
+  (`docs/newton-cg-lbfgsb.md`). The first two take the `(value, gradient, hessian)`
+  triple of `"newton"` and read the Hessian only in products with a vector; `"newton_cg"`
+  takes `step_tolerance` (it stops with `reason="step_tolerance"` once a step's 1-norm
+  is at most `P · step_tolerance`, SciPy's `xtol`), `max_cg_iterations`, `armijo` and
+  `curvature`, and `"trust_ncg"` takes `initial_radius`, `max_radius` and `eta`.
+  `"lbfgs_b"` takes `(value, gradient)`, `memory`, `max_evaluations`,
+  `max_line_search_steps` and `bounds`; unlike the other methods its `value_tolerance`
+  is on by default (SciPy's relative reduction test). Each method keeps SciPy's norm in
+  its stop test and its defaults; an option out of range (`eta=0.3`,
+  `armijo >= curvature`, `memory=0`, …) is a `ValueError`.
 - **SPSA calibration and resampling.** `calibration_steps=k` sets the gain `a` from
   `k` perturbations at the start so that the first step moves each parameter by about
   `target_magnitude` (default 0.1); it has its own `calibration_seed`, so the

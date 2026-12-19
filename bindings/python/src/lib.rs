@@ -19,8 +19,8 @@ use qcore_ir::{
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
 };
 use qcore_rt::optimize::{
-    Adam, Bounds, Evaluation, GradientDescent, Lbfgs, LineSearch, NelderMead, Newton,
-    OptimizeError, Optimizer, Qng, Spsa, SpsaCalibration, StopReason,
+    Adam, Bounds, Evaluation, GradientDescent, Lbfgs, LbfgsB, LineSearch, NelderMead, Newton,
+    NewtonCg, OptimizeError, Optimizer, Qng, Spsa, SpsaCalibration, StopReason, TrustNcg,
 };
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
@@ -2189,8 +2189,9 @@ struct PyOptimizeResult {
     /// `True` when the run stopped on a tolerance (never for SPSA).
     #[pyo3(get)]
     converged: bool,
-    /// `"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, or for
-    /// Nelder–Mead `"simplex_tolerance"` and `"max_evaluations"`.
+    /// `"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
+    /// Nelder–Mead and L-BFGS-B `"max_evaluations"`, for Nelder–Mead
+    /// `"simplex_tolerance"`, or for Newton-CG `"step_tolerance"`.
     #[pyo3(get)]
     reason: &'static str,
     history: Vec<(usize, f64, Option<f64>)>,
@@ -2259,13 +2260,25 @@ enum AnyOptimizer {
     NelderMead(NelderMead),
     Qng(Qng),
     Newton(Newton),
+    NewtonCg(NewtonCg),
+    TrustNcg(TrustNcg),
+    LbfgsB(LbfgsB),
 }
 
 /// The refusal of `bounds` by a method that takes none.
 fn no_bounds(method: &str) -> PyErr {
     PyValueError::new_err(format!(
-        "method \"{method}\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\" or \"nelder_mead\""
+        "method \"{method}\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\", \"nelder_mead\" or \"lbfgs_b\""
     ))
+}
+
+/// `max_cg_iterations`: a count, or `None` for the default `20·P`.
+fn option_optional_count(key: &str, v: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    if v.is_none() {
+        Ok(None)
+    } else {
+        option_count(key, v).map(Some)
+    }
 }
 
 fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<AnyOptimizer> {
@@ -2467,8 +2480,72 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
             }
             Ok(AnyOptimizer::Newton(o))
         }
+        "newton_cg" => {
+            let mut o = NewtonCg::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "step_tolerance" => o.step_tolerance = option_number(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "max_cg_iterations" => o.max_cg_iterations = option_optional_count(k, v)?,
+                    "armijo" => o.armijo = option_number(k, v)?,
+                    "curvature" => o.curvature = option_number(k, v)?,
+                    "bounds" => return Err(no_bounds(method)),
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "max_iterations, step_tolerance, gradient_tolerance, value_tolerance, max_cg_iterations, armijo, curvature",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::NewtonCg(o))
+        }
+        "trust_ncg" => {
+            let mut o = TrustNcg::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "initial_radius" => o.initial_radius = option_number(k, v)?,
+                    "max_radius" => o.max_radius = option_number(k, v)?,
+                    "eta" => o.eta = option_number(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "bounds" => return Err(no_bounds(method)),
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "initial_radius, max_radius, eta, max_iterations, gradient_tolerance, value_tolerance",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::TrustNcg(o))
+        }
+        "lbfgs_b" => {
+            let mut o = LbfgsB::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "memory" => o.memory = option_count(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "max_evaluations" => o.max_evaluations = option_count(k, v)?,
+                    "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
+                    "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "max_line_search_steps" => o.max_line_search_steps = option_count(k, v)?,
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "memory, max_iterations, max_evaluations, gradient_tolerance, value_tolerance, max_line_search_steps, bounds",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::LbfgsB(o))
+        }
         other => Err(PyValueError::new_err(format!(
-            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\" or \"newton\""
+            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\", \"newton\", \"newton_cg\", \"trust_ncg\" or \"lbfgs_b\""
         ))),
     }
 }
@@ -2478,7 +2555,8 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
 /// `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
 /// `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
-/// `"spsa"`, `"nelder_mead"`, `"qng"` or `"newton"`; `jac` defaults to `True` for every
+/// `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"` or
+/// `"lbfgs_b"`; `jac` defaults to `True` for every
 /// method but `"spsa"` and `"nelder_mead"`, which never read a gradient. The options are the keyword names
 /// of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
 /// `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
@@ -2487,8 +2565,8 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// `fun` propagates unchanged.
 ///
 /// `bounds=[(lower, upper), ...]`, with `None` for an open side, keeps every evaluated
-/// point in the box for `"gradient_descent"`, `"adam"`, `"spsa"` and `"nelder_mead"`
-/// (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
+/// point in the box for `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"` and
+/// `"lbfgs_b"` (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
 /// `line_search="armijo"` (the default) or `"strong_wolfe"`. `"spsa"` takes
 /// `resamplings` (perturbations averaged per step, default 1) and gain calibration,
 /// which runs when `calibration_steps > 0` with `target_magnitude` (default 0.1) and its
@@ -2512,6 +2590,26 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// `max_line_search_steps` (30) and `max_iterations` (100). The matrix is a `(P, P)`
 /// NumPy array or nested lists, of which only the lower triangle is read; neither method
 /// takes `bounds` or `jac=False`, and a `fun` that returns a pair is a `ValueError`.
+///
+/// `"newton_cg"` (SciPy's `Newton-CG`) solves each Newton step by truncated conjugate
+/// gradients and takes a Wolfe line search; it takes `max_iterations` (1000),
+/// `step_tolerance` (1e-5: stops with `reason="step_tolerance"` when the step's 1-norm
+/// is at most `P · step_tolerance`), `gradient_tolerance` (1e-8, max-norm; 0 turns it
+/// off), `value_tolerance` (0), `max_cg_iterations` (`None`: `20·P`), `armijo` (1e-4)
+/// and `curvature` (0.9). `"trust_ncg"` (SciPy's `trust-ncg`) solves each step by
+/// Steihaug's conjugate gradients inside a trust region; it takes `initial_radius` (1),
+/// `max_radius` (1000), `eta` (0.15, in `[0, 0.25)`), `max_iterations` (1000),
+/// `gradient_tolerance` (1e-4, on the gradient's 2-norm) and `value_tolerance` (0). Both
+/// read only Hessian–vector products of the lower triangle; their `fun` returns
+/// `(value, gradient, hessian)` as for `"newton"`, and neither takes `bounds` or
+/// `jac=False`. `"lbfgs_b"` (SciPy's `L-BFGS-B`) is limited-memory BFGS with box
+/// bounds; its `fun` returns `(value, gradient)` (`jac=False` is a `ValueError`), and it
+/// takes `memory` (10), `max_iterations` (15000), `max_evaluations` (15000: stops with
+/// `reason="max_evaluations"` once the calls exceed it), `gradient_tolerance` (1e-5, on
+/// the projected gradient's max-norm), `value_tolerance` (2.220446049250313e-9, SciPy's
+/// relative reduction test, on by default), `max_line_search_steps` (20) and `bounds`.
+/// Options out of range (for example `eta=0.3` or `armijo >= curvature`) are a
+/// `ValueError` with SciPy's condition.
 #[pyfunction]
 #[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, **options))]
 fn minimize(
@@ -2525,12 +2623,19 @@ fn minimize(
     let optimizer = optimizer_for(method, options)?;
     let second_order = match &optimizer {
         AnyOptimizer::Qng(_) => Some("metric"),
-        AnyOptimizer::Newton(_) => Some("hessian"),
+        AnyOptimizer::Newton(_) | AnyOptimizer::NewtonCg(_) | AnyOptimizer::TrustNcg(_) => {
+            Some("hessian")
+        }
         _ => None,
     };
     if let (Some(matrix), Some(false)) = (second_order, jac) {
         return Err(PyValueError::new_err(format!(
             "method \"{method}\" needs jac=True: fun must return (value, gradient, {matrix})"
+        )));
+    }
+    if let (AnyOptimizer::LbfgsB(_), Some(false)) = (&optimizer, jac) {
+        return Err(PyValueError::new_err(format!(
+            "method \"{method}\" needs jac=True: fun must return (value, gradient)"
         )));
     }
     let jac = jac.unwrap_or(!matches!(method, "spsa" | "nelder_mead"));
@@ -2570,6 +2675,9 @@ fn minimize(
         AnyOptimizer::NelderMead(o) => o.minimize(&mut cost, &x0),
         AnyOptimizer::Qng(o) => o.minimize(&mut cost, &x0),
         AnyOptimizer::Newton(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::NewtonCg(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::TrustNcg(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::LbfgsB(o) => o.minimize(&mut cost, &x0),
     }
     .map_err(|e| match e {
         OptimizeError::Cost(e) => e,
