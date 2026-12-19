@@ -94,6 +94,14 @@ iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
   the box is `InvalidOptions`. `fixtures/scipy/lbfgsb.json` gains a case where a pair
   with `sᵀy ≤ 0` is skipped. Rust only for now; Python comes with the rest of M25
   ([#413](https://github.com/itopall/Q-Core/issues/413)).
+- `qcore.minimize` gains `method="newton_cg"`, `"trust_ncg"` and `"lbfgs_b"` (M25,
+  `docs/newton-cg-lbfgsb.md` D8), with the options of `NewtonCg`, `TrustNcg` and `LbfgsB`
+  as keyword arguments: the first two take the `(value, gradient, hessian)` triple of
+  `"newton"` and refuse `bounds` and `jac=False`; `"lbfgs_b"` takes `(value, gradient)`
+  and `bounds`, and refuses `jac=False`. `OptimizeResult.reason` can be
+  `"step_tolerance"`. The VQE examples (Rust and Python) run Newton-CG, trust-ncg and
+  L-BFGS-B with bounds `[−π, π]`, and the guide's Optimizers and Rust pages describe
+  them ([#415](https://github.com/itopall/Q-Core/issues/415)).
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains
