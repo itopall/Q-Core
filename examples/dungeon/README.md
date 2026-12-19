@@ -9,7 +9,9 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 > Every enemy intent, each floor's conditions and every loot drop come from the
 > director. A run is saved as a text file that replays and rejects tampering.
 > The magnitudes, dispositions and pack strengths below were tuned by play
-> (record in `docs/dungeon.md` D8). Guide page:
+> (record in `docs/dungeon.md` D8); rules 2 (M26) add the `storm` factor and
+> set the pack strength and the Brute from measurements
+> (`docs/game-noise.md`, delivery record). Guide page:
 > [A dungeon run by the director](../../docs/guide/dungeon.md).
 
 ## Prerequisites and build
@@ -36,7 +38,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 - **Space** waits a turn.
 - Moving into an enemy attacks it.
 - Enemies are coloured squares: rats (brown, 2 HP), guards in pairs (red, 4 HP)
-  and brutes (purple, 8 HP). When your HP reaches 0 the run is lost; press
+  and brutes (purple, 5 HP). When your HP reaches 0 the run is lost; press
   **Enter** for a new run.
 - The yellow tile is the stairs to the next floor. **Taking the stairs on floor 3
   wins the run.**
@@ -60,7 +62,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 
 - **Every enemy's intent** is one of Patrol, Chase, Flee or Ambush. A lone
   enemy uses `decide` on its key `f<floor>:e<i>`. A guard pair uses
-  `decide_pack` on `f<floor>:pack<j>` with strength 0.5, and the first living
+  `decide_pack` on `f<floor>:pack<j>` with strength 0.7, and the first living
   member decides for both.
 - An enemy decides again when it has received an event since its last decision,
   or after three turns on the same intent.
@@ -87,6 +89,7 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
   | `crowded` | 0.35 | two extra enemies |
   | `rich` | 0.30 | one extra chest (3 instead of 2), and loot luck +0.3 |
   | `traps` | 0.30 | three spike tiles |
+  | `storm` | 0.25 | every enemy decides with decoherence 0.4 (`set_decoherence`); the side panel says so |
 
   Links: `alarm → crowded` (0.6), `dark → traps` (0.4), `rich → traps` (0.3).
 - **Loot.** Chests and kill drops use `roll_loot` on `loot:f<floor>:c<k>` and
@@ -166,8 +169,9 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
 - Map seeding writes nothing to the director log.
 - Seeds 1–30 spawn rats, guard pairs and brutes.
 - A deterministic bot runs seed 42 and must lose. It walks to the nearest enemy
-  and waits next to it. Its event log and director log match pinned md5s, which
-  fails on any change to enemy order, spawns, events or decisions. Running it
+  and waits next to it. Its event log and director log (without the `version`
+  header line, which names the Q-Core version) match pinned md5s, which fails on any
+  change to enemy order, spawns, events or decisions. Running it
   twice gives the same logs, `QCoreDirector.replay` accepts its log, replaying
   its inputs rebuilds both logs, and no input is accepted once the run is lost.
   Seed 7 gives a different director log.
@@ -175,7 +179,15 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
   exactly three turns: `PlayerGone` and the `lost` event come on the third turn.
 - On seeds 1–30, floors 1–3, every world factor changes the floor as listed
   above (sight, pack size and strength, extra enemies, chests, traps, luck), and
-  every factor is both on and off somewhere.
+  every factor is both on and off somewhere. Every enemy of a storm floor, and
+  only those, has decoherence 0.4.
+- Seed 2 floor 1 is a storm floor: each enemy's decoherence is in the director
+  log, which replays, and a guard there that sees the player chases with about
+  0.50 instead of 0.66.
+- A Brute has 5 HP and 2 damage. Fought by direct combat calls at attack 1, a
+  straight duel is won with 2 HP after 5 hits, and an ambush wins unless a
+  shield blocks a hit. A duel on seed 42 with the director deciding the Brute's
+  intent (it flees once after a hit) matches a pinned event log.
 - A chest rolls a table item through `roll_loot`, the same item for the same
   seed.
 - A stairs bot (it walks to the stairs, attacks what is in the way and drinks a
@@ -189,7 +201,8 @@ Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
   none, is rejected by name at the rules line or the header.
 - `scenes/main.tscn` loads and shows the new-run screen. Starting seed 42
   hides it, and Space spends a turn. F3 and F4 turn on the overlays. F9 reports
-  the replay OK, and F10 shows the rejection at the changed line. P without
+  the replay OK, and F10 shows the rejection at the changed line. The side
+  panel names the storm on seed 2 and not on seed 42. P without
   a potion says so and spends no turn. A won run shows the escape title, and
   Enter reopens the new-run screen.
 

@@ -8,7 +8,9 @@ const KINDS: Dictionary = {
 	# Base disposition over [Patrol, Chase, Flee, Ambush], hit points and damage.
 	"rat": {"weights": [0.60, 0.20, 0.15, 0.05], "hp": 2, "damage": 1, "glyph": "r"},
 	"guard": {"weights": [0.55, 0.25, 0.05, 0.15], "hp": 4, "damage": 2, "glyph": "g"},
-	"brute": {"weights": [0.40, 0.35, 0.05, 0.20], "hp": 8, "damage": 3, "glyph": "B"},
+	# Brute 5 HP / 2 damage (was 8 / 3): a duel at attack 1 is winnable striking first
+	# (docs/game-noise.md D6).
+	"brute": {"weights": [0.40, 0.35, 0.05, 0.20], "hp": 5, "damage": 2, "glyph": "B"},
 }
 
 # Spawn index on the floor; also the order enemies act in.

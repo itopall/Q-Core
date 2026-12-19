@@ -13,14 +13,23 @@ const RunFile = preload("res://scripts/game/run_file.gd")
 const MAP_42_F1_MD5: String = "7b3102ec15b668aea15057fe3a2858a1"
 
 # md5 of the bot run's event log and director log for seed 42 (see _bot_run).
-# Pinned so a change to enemy order, spawns, events or decisions fails.
-const BOT_42_EVENTS_MD5: String = "0fc7d6d7e763e71fd8f4fbf8fd4a5ad6"
-const BOT_42_DIRECTOR_MD5: String = "61393d5943964f77d4489fb16a5b45ac"
+# Pinned so a change to enemy order, spawns, events or decisions fails. The director
+# md5 leaves out the log's `version <Q-Core version>` header line, which would otherwise
+# break the pin on every release.
+const BOT_42_EVENTS_MD5: String = "521b27b9df27fd599119218c21942bf0"
+const BOT_42_DIRECTOR_MD5: String = "b03d34979a696e070d436c4cc1f081ce"
 const BOT_MAX_TURNS: int = 400
 
 # A seed on which the stairs bot (_stairs_bot_run) wins, and the md5 of its event log.
 const WIN_SEED: int = 12
-const WIN_EVENTS_MD5: String = "ef79612fcfa3700bd0804dde1804f089"
+const WIN_EVENTS_MD5: String = "341ca41d0da4d35f16f52541e42a6313"
+
+# A seed and floor that are stormy (docs/game-noise.md D6), and the scripted Brute duel's
+# seed and the md5 of its event log (_check_brute_duel).
+const STORM_SEED: int = 2
+const STORM_FLOOR: int = 1
+const DUEL_SEED: int = 42
+const DUEL_EVENTS_MD5: String = "e1ec11d827d02e9dea539e817a475322"
 
 const SCRIPTED_INPUTS: String = "m:N m:N m:E m:E a:S w m:W m:S m:S m:E m:E m:E w a:N m:N m:W"
 
@@ -83,6 +92,8 @@ func _check_state() -> void:
 	_check_enemies()
 	_check_sight_memory()
 	_check_floors()
+	_check_storm()
+	_check_brute_duel()
 	_check_win()
 	_check_run_file()
 	_state_check_finished = true
@@ -267,7 +278,7 @@ func _check_enemies() -> void:
 	var b1 = _bot_run(42)
 	var b2 = _bot_run(42)
 	var events_md5: String = b1.event_log_text().md5_text()
-	var director_md5: String = b1.director.log().md5_text()
+	var director_md5: String = _without_version(b1.director.log()).md5_text()
 	print("INFO: bot seed 42: outcome=%s turns=%d hp=%d events md5=%s director md5=%s" % [
 		b1.outcome, b1.turn, b1.player_hp, events_md5, director_md5
 	])
@@ -400,22 +411,24 @@ func _check_floors() -> void:
 			var want_luck: float = clampf(0.1 * (f - 1) + (0.3 if rich else 0.0), -1.0, 1.0)
 			var ok: bool = (
 				s.sight_radius() == (3 if dark else 5)
-				and is_equal_approx(s.pack_strength(), 0.5)
+				and is_equal_approx(s.pack_strength(), 0.7)
 				and packs_ok
 				and extras == (2 if w.get("crowded", false) else 0)
 				and s.chest_count() == (3 if rich else 2)
 				and s.traps.size() == (3 if w.get("traps", false) else 0)
 				and is_equal_approx(s.luck(), want_luck)
+				and _decoherence_ok(s)
 			)
 			if not ok:
 				bad.append("seed %d floor %d world %s" % [seed_value, f, str(w)])
 	_assert_cond(
 		bad.is_empty(),
-		"world factors change each floor as designed (sight, packs, extras, chests, traps, luck)",
+		"world factors change each floor as designed (sight, packs, extras, chests, traps, luck, storm)",
 		"; ".join(bad)
 	)
 	_assert_cond(
-		seen_true.size() == 5 and seen_false.size() == 5,
+		seen_true.size() == RunState.WORLD_FACTORS.size()
+			and seen_false.size() == RunState.WORLD_FACTORS.size(),
 		"each world factor is both on and off somewhere in seeds 1-30, floors 1-3",
 		"on=%s off=%s" % [str(seen_true.keys()), str(seen_false.keys())]
 	)
@@ -433,6 +446,162 @@ func _check_floors() -> void:
 		"a chest rolls a table item through roll_loot, the same for the same seed",
 		"events=%s" % str(ea)
 	)
+
+
+# Every enemy of a storm floor has decoherence STORM_DECOHERENCE in the director, and
+# every enemy of any other floor has none.
+func _decoherence_ok(s) -> bool:
+	var want: float = RunState.STORM_DECOHERENCE if s.world.get("storm", false) else 0.0
+	for e in s.enemies:
+		if s.director.decoherence(e.key) != want:
+			return false
+	return true
+
+
+# Returns a director log without its second header line, `version <Q-Core version>`.
+func _without_version(text: String) -> String:
+	var lines: PackedStringArray = text.split("\n")
+	if lines.size() > 1 and lines[1].begins_with("version "):
+		lines.remove_at(1)
+	return "\n".join(lines)
+
+
+# A pinned storm floor: the factor is on, every enemy decides from the decohered
+# distribution (a guard that sees the player chases with about 0.50 instead of 0.66),
+# the director log records each decoherence and replays.
+func _check_storm() -> void:
+	var s = RunState.create(STORM_SEED)
+	for f in range(2, STORM_FLOOR + 1):
+		s._enter_floor(f)
+	var guard_key: String = ""
+	for e in s.enemies:
+		if e.kind == "guard":
+			guard_key = e.key
+			break
+	var lines: int = 0
+	for line in s.director.log().split("\n"):
+		if line.begins_with("decoherence ") and line.ends_with(" 0.4"):
+			lines += 1
+	print("INFO: seed %d floor %d world %s, %d enemies, %d decoherence lines" % [
+		STORM_SEED, STORM_FLOOR, str(s.world), s.enemies.size(), lines
+	])
+	_assert_cond(
+		s.world.get("storm", false) and s.enemies.size() > 0 and lines == s.enemies.size(),
+		"seed %d floor %d is a storm floor and every enemy gets decoherence %.1f" % [STORM_SEED, STORM_FLOOR, RunState.STORM_DECOHERENCE],
+		"world=%s enemies=%d lines=%d" % [str(s.world), s.enemies.size(), lines]
+	)
+	var chase: float = -1.0
+	if guard_key != "":
+		s.director.push_event(guard_key, "PlayerNear", RunState.PLAYER_NEAR_MAGNITUDE)
+		chase = s.director.intent_distribution(guard_key)[1]
+	print("INFO: storm guard that sees the player: P(Chase) = %.4f" % chase)
+	_assert_cond(
+		absf(chase - (0.6 * 0.66 + 0.1)) < 0.01,
+		"a storm guard that sees the player chases with about 0.6 * 0.66 + 0.1 = 0.50",
+		"P(Chase)=%f guard=%s" % [chase, guard_key]
+	)
+	var replay: Dictionary = QCoreDirector.replay(s.director.log())
+	_assert_cond(
+		not replay.has("error"),
+		"a director log with decoherence lines replays",
+		str(replay)
+	)
+
+
+# A Brute alone with the player (docs/game-noise.md D6). With no hit chance a duel is
+# arithmetic: at attack 1 against a 5-HP, 2-damage Brute the player who strikes first
+# wins with 2 HP left; an ambushing Brute (first hit +1) wins unless a shield blocks a
+# hit. Then the same duel with the director deciding the Brute's intent on a pinned seed.
+func _check_brute_duel() -> void:
+	var spec: Dictionary = RunState.Enemy.KINDS["brute"]
+	_assert_cond(
+		int(spec["hp"]) == 5 and int(spec["damage"]) == 2,
+		"a Brute has 5 HP and 2 damage",
+		str(spec)
+	)
+	var straight: Array = _arith_duel(false, 0)
+	var ambushed: Array = _arith_duel(true, 0)
+	var shielded: Array = _arith_duel(true, 1)
+	print("INFO: Brute duel at attack 1 [won, player hp, hits landed]: straight %s, ambushed %s, ambushed with a shield %s" % [
+		str(straight), str(ambushed), str(shielded)
+	])
+	_assert_cond(
+		straight == [true, 2, 5] and ambushed == [false, 0, 4] and shielded == [true, 2, 5],
+		"a straight Brute duel is won with 2 HP after 5 hits; an ambush wins unless a shield blocks",
+		"straight=%s ambushed=%s shielded=%s" % [str(straight), str(ambushed), str(shielded)]
+	)
+
+	# Director-driven: the player attacks the Brute whenever adjacent, else steps toward it.
+	var r = _duel_state(DUEL_SEED)
+	var brute = r.enemies[0]
+	while r.outcome == "" and brute.alive and r.turn < 40:
+		var stepped: bool = false
+		for dir in ["N", "E", "S", "W"]:
+			if r.player_pos + RunState.DIRECTIONS[dir] == brute.pos:
+				r.attack(dir)
+				stepped = true
+				break
+		if stepped:
+			continue
+		var back: Dictionary = r.map.distances_from(brute.pos)
+		for dir in ["N", "E", "S", "W"]:
+			var q: Vector2i = r.player_pos + RunState.DIRECTIONS[dir]
+			if back.has(q) and int(back[q]) < int(back.get(r.player_pos, 1 << 30)):
+				r.move(dir)
+				stepped = true
+				break
+		if not stepped:
+			r.wait()
+	var log_text: String = r.event_log_text()
+	print("INFO: Brute duel seed %d: brute alive=%s player hp=%d turns=%d events md5=%s" % [
+		DUEL_SEED, str(brute.alive), r.player_hp, r.turn, log_text.md5_text()
+	])
+	print("INFO: Brute duel events: %s" % log_text.replace("\n", " | "))
+	_assert_cond(
+		log_text.md5_text() == DUEL_EVENTS_MD5,
+		"the scripted Brute duel on seed %d matches its pinned event log" % DUEL_SEED,
+		"got %s" % log_text.md5_text()
+	)
+
+
+# Fights one Brute by direct combat calls, no director: the Brute hits every turn (the
+# first hit +1 when it ambushes), the player hits back with attack 1. Returns
+# [player won, player HP, hits the player landed].
+func _arith_duel(ambush: bool, shields: int) -> Array:
+	var r = _duel_state(DUEL_SEED)
+	r.shields = shields
+	var brute = r.enemies[0]
+	var hits: int = 0
+	var brute_turn: bool = ambush
+	var first: bool = true
+	var events: Array[String] = []
+	while r.outcome == "" and brute.alive:
+		if brute_turn:
+			r._enemy_attack(brute, RunState.AMBUSH_BONUS if (ambush and first) else 0, events)
+			first = false
+		else:
+			r._player_attack(brute, events)
+			hits += 1
+		brute_turn = not brute_turn
+	return [not brute.alive and r.outcome == "", r.player_hp, hits]
+
+
+# A run on `seed_value` whose floor holds a single Brute two tiles east of the player.
+func _duel_state(seed_value: int):
+	var r = RunState.create(seed_value)
+	r.enemies.clear()
+	var spot: Vector2i = r.player_pos
+	for dx in [2, -2]:
+		var q: Vector2i = r.player_pos + Vector2i(dx, 0)
+		if r.map.is_walkable(q) and r.map.is_walkable(r.player_pos + Vector2i(dx / 2, 0)):
+			spot = q
+			break
+	var e = RunState.Enemy.new()
+	e.setup(0, "brute", r.floor_number, spot)
+	e.key = "duel:brute"
+	e.room = 0
+	r._register(e)
+	return r
 
 
 # Walks to the stairs on every floor: attacks an enemy in the way, drinks a potion at
@@ -645,6 +814,18 @@ func _check_main_scene_headless() -> void:
 			and changed.get_string(1) == rejected.get_string(1),
 		"F9 reports the replay OK and F10 shows the rejection at the changed line",
 		after_f10
+	)
+
+	# The side panel names a storm, with or without the F4 world list; seed 42 has none.
+	var calm_panel: String = panel_text
+	instance.call("new_run", STORM_SEED)
+	await process_frame
+	var storm_panel: String = instance.get("_panel").text
+	_assert_cond(
+		storm_panel.contains("Storm:") and storm_panel.contains("storm: yes")
+			and not calm_panel.contains("Storm:"),
+		"the side panel names a storm floor (seed %d) and not a calm one (seed 42)" % STORM_SEED,
+		"storm=%s calm=%s" % [storm_panel, calm_panel]
 	)
 
 	# Drive the winning stairs run through the scene's state and check the end screen.
