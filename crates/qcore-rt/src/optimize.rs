@@ -12,9 +12,11 @@ use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
 mod dcsrch;
+mod lbfgsb;
 mod newton_cg;
 mod trust_ncg;
 
+pub use lbfgsb::LbfgsB;
 pub use newton_cg::NewtonCg;
 pub use trust_ncg::TrustNcg;
 

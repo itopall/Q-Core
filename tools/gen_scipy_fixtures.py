@@ -422,12 +422,23 @@ def coupled4_h(x):
     return value, gradient, [list(row) for row in a]
 
 
+def concave2_h(x):
+    """−x0² + x1² + 0.5·x0 + 0.3·x1: concave in x0, so on a box L-BFGS-B accepts a step
+    at stpmax with sᵀy ≤ 0 and skips that pair."""
+    a = x[0]
+    b = x[1]
+    value = -(a * a) + b * b + 0.5 * a + 0.3 * b
+    gradient = [-2.0 * a + 0.5, 2.0 * b + 0.3]
+    return value, gradient, [[-2.0, 0.0], [0.0, 2.0]]
+
+
 FUNCTIONS_H = {
     "quadratic2": quadratic2_h,
     "quadratic4": quadratic4_h,
     "rosenbrock2": rosenbrock2_h,
     "saddle2": saddle2_h,
     "coupled4": coupled4_h,
+    "concave2": concave2_h,
 }
 
 MARGIN = 1e-9
@@ -863,6 +874,9 @@ LBFGSB_CASES = [
     ("coupled4_memory2", "coupled4", [0.0, 0.0, 0.0, 0.0],
      [(-1.0, 1.0), (-1.0, 0.0), (-2.0, 2.0), (0.0, 0.5)], {"gtol": 1e-6, "maxcor": 2}),
     ("rosenbrock2_maxfun", "rosenbrock2", [-1.2, 1.0], None, {"gtol": 1e-6, "maxfun": 12}),
+    # A pair with sᵀy ≤ 0 is skipped at iteration 4 while two pairs are kept (#413).
+    ("concave2_pair_skipped", "concave2", [0.2, 0.1], [(-1.0, 1.0), (-1.0, 1.0)],
+     {"gtol": 1e-6}),
 ]
 
 
