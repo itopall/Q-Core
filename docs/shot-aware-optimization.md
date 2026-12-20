@@ -1,8 +1,7 @@
 # Shot-aware optimization (M27): design record
 
-**Status:** proposed (#429), for the scope proposed in #427 (2026-12-20). Every open
-point carries a proposed answer; the owner's decisions are recorded at the end once
-the review settles them.
+**Status:** approved by the owner (#429, PR #430) with the proposed answer to each open
+point (recorded at the end), for the scope proposed in #427 (PR #428).
 
 **Goal.** The optimizers of M14, M22, M24 and M25 (`qcore_rt::optimize`,
 `docs/optimizers.md`, `docs/optimizer-extensions.md`,
@@ -369,36 +368,36 @@ Ordered by what each PR's tests read (`AGENTS.md`):
 PRs 4 and 5 touch separate parts of `optimize.rs` and can be drafted in parallel once
 3 lands; they still merge one at a time.
 
-## Open points (proposed answers)
+## Owner decisions (2026-12-20)
 
-The five points of #427, then the ones this record adds. Each names the alternative
-not proposed.
+The owner took the proposed answer to each point: the five points of #427, then the
+two this record adds. Each names the alternative not taken.
 
 1. **How the request reaches the cost.** A new required `minimize_requested` with
-   `minimize` as a provided wrapper (D1). (Not proposed: changing `minimize`'s
+   `minimize` as a provided wrapper (D1). (Not taken: changing `minimize`'s
    signature, which breaks every caller; a `Cost` trait with blanket impls for both
    closure shapes, which needs no second method but makes every error message and
    Python adapter generic over it.)
 2. **What a request holds.** Parts, value shots and per-component gradient shots;
    more than requested is allowed and reused, less is today's error (D1, D2). (Not
-   proposed: requiring exactly the requested parts, which would break every existing
+   taken: requiring exactly the requested parts, which would break every existing
    cost.)
 3. **QN-SPSA's fidelity.** A second closure through `minimize_with_fidelity`, and
-   `FidelityRequired` through the trait (D5). (Not proposed: a fidelity part in the
+   `FidelityRequired` through the trait (D5). (Not taken: a fidelity part in the
    request, which keeps one closure but forces a value into every fidelity call.)
 4. **No pinned reference.** The fixture environment stays unchanged; formulas on
-   replayed random inputs plus statistical tests (D5, D6, Tests). (Not proposed:
+   replayed random inputs plus statistical tests (D5, D6, Tests). (Not taken:
    adding `qiskit-algorithms` to pin one QN-SPSA step with injected perturbations,
    a new fixture dependency for one check.)
 5. **Shot budget and stops.** `StopReason::ShotBudget` on requested shots, plus
-   `max_iterations`; `Step::shots` cumulative (D3, D6). (Not proposed: a budget on
+   `max_iterations`; `Step::shots` cumulative (D3, D6). (Not taken: a budget on
    reported shots, which depends on the cost's grouping and cannot be checked before
    the iteration runs.)
 6. **Rosalin as a pairing, not a type** (D6). `Icans` plus `Allocation::Sampled`; the
    proposal's `method="rosalin"` becomes `method="icans"` with
-   `shot_cost(..., allocation="sampled")`. (Not proposed: a `Rosalin` type and
+   `shot_cost(..., allocation="sampled")`. (Not taken: a `Rosalin` type and
    method name that only fix the allocation.)
 7. **Shot-based fidelity without an IR change** (D4). A crate-private inverse of a
-   bound unitary circuit in `qcore_rt`. (Not proposed: `Circuit::inverse` in the IR,
+   bound unitary circuit in `qcore_rt`. (Not taken: `Circuit::inverse` in the IR,
    which is a public IR change, or exact fidelity only, which leaves QN-SPSA without
    a shot-based run.)
