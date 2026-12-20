@@ -24,6 +24,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `with_shots` and `with_std_errors`); `Step` and `OptimizeResult` gain `shots`, the
   running sum of reported shots, or `None` once a call reported none
   ([#431](https://github.com/itopall/Q-Core/issues/431)).
+- Shot-aware building blocks (M27 slice 2, `docs/shot-aware-optimization.md` D4):
+  `Allocation::Sampled`, Rosalin's weighted random sampling of terms (each shot
+  measures one term drawn by `|c_k| / Σ|c_k|`; unbiased, with per-shot variance
+  `M² − (⟨O⟩ − c_I)²`); `parameter_shift_per_component`, the parameter-shift gradient
+  with shots per parameter (equal shots give `parameter_shift` bit for bit);
+  `fidelity`, `|⟨ψ(x)|ψ(y)⟩|²` from two state vectors, and `fidelity_shots`, its
+  compute–uncompute estimate `U(y)† U(x)` (no IR change: the inverse is built inside
+  `qcore_rt`); and two costs taking a `Request`: `exact_cost`, which computes only the
+  requested parts, and `shot_cost`, which estimates the value and gradient with the
+  requested shots and reports shots and standard errors
+  ([#433](https://github.com/itopall/Q-Core/issues/433)).
 
 ### Changed
 
@@ -35,6 +46,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   variants that exhaustive matches must cover; the Python module reports
   `"shot_budget"` as a reason
   ([#431](https://github.com/itopall/Q-Core/issues/431)).
+- Breaking: `Allocation` gains `Sampled` and `EstimateError` gains `UnsupportedRequest`,
+  which exhaustive matches must cover
+  ([#433](https://github.com/itopall/Q-Core/issues/433)).
 
 ## [0.18.0] — 2026-12-20
 

@@ -182,7 +182,8 @@ Building blocks in `qcore_rt`, each deterministic per seed and thread-independen
   appends the inverse of each op in reverse order (`Sdg` for `S`, `Tdg` for `T`, the
   negated constant angle for `Rx`, `Ry`, `Rz`, `Phase` and `Mcp`; self-inverse gates
   as they are); a circuit with measurement, reset, delay, classical control or noise is
-  `SimError::InvalidParameters`. The IR is not changed.
+  `SimError::NonUnitaryCircuit` (#433; this record first named `InvalidParameters`).
+  The IR is not changed.
 - **Request-aware costs.** `exact_cost(circuit, observable)` returns a cost
   `FnMut(&[f64], &Request) -> Result<Evaluation, SimError>` that computes only the
   requested parts (value by `expectation`, gradient by adjoint differentiation, metric
@@ -191,8 +192,10 @@ Building blocks in `qcore_rt`, each deterministic per seed and thread-independen
   `value_shots` (or `default_shots`) and the gradient by
   `parameter_shift_per_component` with `gradient_shots` (or `default_shots` for every
   component); it reports `shots` and both standard errors, refuses a metric or Hessian
-  request (`SimError::InvalidParameters`, until M28), and draws each call's seeds
-  from one `SeededRng::new(seed)` it owns, value before gradient. With
+  request (`EstimateError::UnsupportedRequest`, until M28; #433, this record first named
+  `SimError::InvalidParameters`), and draws two seeds per call from one
+  `SeededRng::new(seed)` it owns, value before gradient, whether or not the gradient is
+  requested, so a call's seeds do not depend on earlier requests. With
   `options.allocation = Allocation::Sampled` it is Rosalin's estimator.
 
 ## D5. QN-SPSA
