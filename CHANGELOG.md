@@ -35,6 +35,14 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   requested parts, and `shot_cost`, which estimates the value and gradient with the
   requested shots and reports shots and standard errors
   ([#433](https://github.com/itopall/Q-Core/issues/433)).
+- `optimize::Icans` (M27 slice 3, `docs/shot-aware-optimization.md` D6): iCANS, gradient
+  descent that sets each parameter's gradient shots per iteration from bias-corrected
+  running averages of the gradient and its per-shot variance, capped at the shots of
+  the parameter with the largest expected gain per shot. It needs the gradient's
+  standard errors (`StdErrorRequired`) and a Lipschitz constant, and can stop on a
+  `shot_budget` of requested shots (`StopReason::ShotBudget`). Over `shot_cost` with
+  `Allocation::Sampled` it is Rosalin
+  ([#435](https://github.com/itopall/Q-Core/issues/435)).
 - `QnSpsa` (M27 slice 4, `docs/shot-aware-optimization.md` D5): quantum-natural SPSA,
   SPSA's gradient estimate preconditioned by a running average of a
   simultaneous-perturbation metric estimate from four fidelities per resampling,

@@ -261,7 +261,13 @@ from 0, with `s_i = min_shots` at the start and `χ = ξ = 0`:
   shots (`value_shots + Σ s_i`) would take the requested total past `shot_budget`
   (open point 5: the budget counts requested shots, which the optimizer knows exactly,
   not reported ones, which depend on the cost's grouping). `converged = false` in both
-  cases; a final value-only evaluation at `x` with `value_shots` gives `value`.
+  cases; a final value-only evaluation at `x` with `value_shots` gives `value`. As
+  delivered (#435) the budget test also reserves that final evaluation's
+  `value_shots`, so the requested total never passes `shot_budget`, and a
+  `shot_budget` below `value_shots` is `InvalidOptions`.
+- **Zero variance.** A component whose variance average is zero gets `s_i = 0` in
+  step 5 and no defined gain per shot; as delivered (#435) its `γ_i` is `−∞`, so it
+  never sets `s_max` and ends at `min_shots`.
 - `Step::value` is the iteration's value estimate; `Step::gradient_norm` is `‖g‖∞`.
 - iCANS2 (the paper's variant with a per-parameter cap) is left out; adding it later is
   one option flag.
