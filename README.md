@@ -16,12 +16,12 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `crates/qcore-rt` | Runtime: `run(circuit, shots, seed) -> Counts`, `expectation(circuit, observable)`, gradients, optimizers, interactive `Session` with shared classical state |
 | `crates/qcore-algo` | Reference algorithms (Bell, GHZ, DJ, BV, QFT, Grover, QAOA MaxCut, Simon, amplitude estimation, order finding and Shor) |
 | `crates/qcore-qasm` | OpenQASM 3 subset: `parse` (reads `qiskit.qasm3.dumps` output) and `to_qasm3` |
-| `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check) and four built-in levels |
-| `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot, and the `Director` with a replay log |
+| `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check, on the density matrix for noisy levels) and twelve built-in levels in four chapters |
+| `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs with optional decoherence, world model and loot, and the `Director` with a replay log |
 | `bindings/python` | PyO3 module `qcore` (distribution `qcore-sim`), built with maturin (outside the Cargo workspace) |
 | `bindings/godot` | Godot 4 extension (GDExtension, gdext) for `Session`, the circuit puzzle and `QCoreDirector`, built with cargo (outside the Cargo workspace) |
-| `examples/godot-puzzle` | Godot 4 project: the circuit puzzle on the extension, with a headless check |
-| `examples/dungeon` | Godot 4 project: a turn-based roguelike run by `QCoreDirector` (M20), with a headless check |
+| `examples/godot-puzzle` | Godot 4 project: the circuit puzzle campaign on the extension, with a headless check |
+| `examples/dungeon` | Godot 4 project: a turn-based roguelike run by `QCoreDirector` (M20, rebalanced in M26), with a headless check |
 | `tools/` | Aer and SciPy fixture generators, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
 The current release is **v0.18.0** (milestones M0–M26); see

@@ -16,9 +16,10 @@ Rust library. This guide shows how to use it; the design decisions behind it are
 7. [OpenQASM 3 and Qiskit](qasm.md) — import, export, the supported subset
 8. [Algorithms](algorithms.md) — Simon, amplitude estimation, order finding and Shor,
    Trotter circuits and phase estimation
-9. [Games in Godot](godot.md) — the Godot 4 extension and a circuit puzzle
-10. [Quantum director](director.md) — enemy intent, packs, world generation, loot and
-    replay logs in Rust and Godot
+9. [Games in Godot](godot.md) — the Godot 4 extension and a circuit-puzzle campaign
+   with noisy levels
+10. [Quantum director](director.md) — enemy intent, packs, decoherence, world
+    generation, loot and replay logs in Rust and Godot
 11. [A dungeon run by the director](dungeon.md) — a playable Godot roguelike whose
     enemies, floors and loot come from the director, with replay and cheat checks
 12. [Rust](rust.md) — the same features from the Rust crates

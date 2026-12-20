@@ -31,20 +31,47 @@ dependency stays in the binding's own manifest and does not reach the workspace.
 ## The puzzle
 
 The player places gates on a board of up to four qubits to turn |0…0⟩ into a target
-outcome distribution. Four levels ship with it:
+outcome distribution. Twelve levels ship with it, in four chapters
+(`qcore_game::chapters()`); the window lists them grouped by chapter, in play order:
 
-1. **Flip** — one qubit, only `X`: reach |1⟩.
-2. **Coin** — one qubit, only `H`: an even 50/50 split.
-3. **Bell** — two qubits, `H` and `CX`: outcomes `00` and `11` at one half each.
-4. **Interference** — one qubit, `H` and `Z`: reach |1⟩. `H` `Z` `H` does it; `H` `H`
-   does not, which is the point.
+| Chapter | Levels | What it teaches |
+|---|---|---|
+| Basics | Flip, Coin, Two Coins | `X` flips a qubit, `H` splits it 50/50 |
+| Entanglement | Bell, Anti-Bell, GHZ | `H` then `CX` correlates qubits |
+| Interference | Interference, Half Turns, Eighth Turns, Kickback | phases cancel: `H` `Z` `H` reaches \|1⟩ where `H` `H` does not, `S S = Z`, `T T T T = Z`, and phase kickback through `CX` |
+| Noise | Fragile Bell, Fragile GHZ | every gate costs fidelity |
+
+A level's index in `levels()` is its identity: the four original levels (M18) keep
+indices 0 to 3 and their results, and the eight later ones follow, so a level index a
+game saved stays valid.
 
 A level is solved when the largest difference between the exact probabilities and the
-target is at most `1e-6`. The check uses exact probabilities, never sampled counts, so a
-correct board cannot fail by chance. **Measure** runs the placed circuit once with the
-seed in the seed field and shows one outcome; it never decides a win. Outcomes are
-shown as bitstrings with the highest qubit first; inside Q-Core qubit `q` is bit `q` of
-the outcome index.
+target is at most the level's tolerance (`1e-6` on every noiseless level). The check
+uses exact probabilities, never sampled counts, so a correct board cannot fail by
+chance. **Measure** runs the placed circuit once with the seed in the seed field and
+shows one outcome; it never decides a win. Outcomes are shown as bitstrings with the
+highest qubit first; inside Q-Core qubit `q` is bit `q` of the outcome index.
+
+### Noisy levels
+
+The two levels of the Noise chapter put a depolarizing error after every gate (10% after
+each one-qubit and each two-qubit gate). Their win check runs the board on the density
+matrix with that noise model and reads its exact probabilities, so it is still a
+deterministic check with no draws. The target is the noiseless one, and the level's
+tolerance sits between the reference solution and the best circuit that is right
+without noise but uses more gates:
+
+| Level | Tolerance | Reference solution ends | A longer circuit, right without noise, ends |
+|---|---|---|---|
+| Fragile Bell | `0.045` | `0.025` from the target (`H`, `CX`) | `0.068` (`H`, `CX`, `Z`, `Z`) |
+| Fragile GHZ | `0.08` | `0.06` (`H`, `CX`, `CX`) | `0.098` (the first `CX` built from `H`, `CZ`, `H`) |
+
+So the shortest correct circuit wins and a correct but longer one loses. The gate budget
+leaves room to build the longer one. On a noisy level the window adds a line naming the
+error per gate and, under the bars, a fidelity floor: the fidelity to the same circuit
+without noise is at least the product of `1 − p` over the placed gates. **Measure** on a
+noisy level samples the level's density matrix with the given seed; the same seed gives
+the same outcome.
 
 ## The GDScript surface
 
@@ -57,13 +84,21 @@ var result: Dictionary = puzzle.evaluate()
 print(result["solved"], result["probabilities"])
 print(puzzle.measure(7))                  # one outcome index, seed 7
 
+for chapter in puzzle.chapters():         # {name, levels, indices}, in play order
+	print(chapter["name"], chapter["indices"])
+puzzle.load_level(10)                     # Fragile Bell
+print(puzzle.level_info()["noise"])       # {"one_qubit": 0.1, "two_qubit": 0.1}
+
 var session := QCoreSession.create(2, 7)  # null (and an engine error) on failure
 session.apply_gate("H", PackedInt64Array([0]))
 print(session.probabilities())
 ```
 
-- `QCorePuzzle`: `level_count()`, `load_level(index)`, `level_info()` (qubits, columns,
-  allowed gates, target, budget, tolerance), `place(column, qubit, gate, partner)`,
+- `QCorePuzzle`: `level_count()`, `chapters()` (an `Array` of
+  `{name, levels, indices}`: each chapter's level ids and their indices for
+  `load_level`), `load_level(index)`, `level_info()` (index, id, name, qubits, columns,
+  allowed gates, target, budget, tolerance, `chapter`, and `noise`: `{}` on a noiseless
+  level, `{one_qubit, two_qubit}` on a noisy one), `place(column, qubit, gate, partner)`,
   `clear(column, qubit)`, `evaluate()` and `measure(seed)`.
 - `QCoreSession`: `create(num_qubits, seed)`, `apply_gate(name, qubits)`,
   `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
@@ -76,23 +111,27 @@ print(session.probabilities())
 
 ## Checking it
 
-`examples/godot-puzzle/tests/headless_check.gd` loads every level, places its reference
-solution and asserts that it solves the level, and runs the scene's handlers without
-a window:
+`examples/godot-puzzle/tests/headless_check.gd` loads all twelve levels through the
+binding, places each reference solution and asserts that it solves the level. On each
+noisy level it also places the pinned longer circuit and asserts that it loses, and
+checks that `measure` with one seed gives the same outcome twice. It runs the scene's
+handlers, the level list and the noise line without a window:
 
 ```bash
 godot --headless --path examples/godot-puzzle --script res://tests/headless_check.gd
 ```
 
 What a script cannot check — the layout, the bar chart, the mouse flow — is the manual
-checklist in the project's README.
+checklist in the project's README. No person has played the window yet: the M26
+play-test skipped it, so whether the Noise chapter reads to a player is unchecked.
 
 ## Limits
 
 - Up to four qubits; noiseless levels run on the state vector, the two noisy levels on
   the density matrix with a depolarizing error after every gate.
-- One puzzle with twelve levels in four chapters (`qcore_game::chapters()`); the window
-  does not group them by chapter or show the noise yet (M26, `docs/game-noise.md`).
+- One puzzle with twelve levels in four chapters, and only depolarizing noise per gate:
+  no idle errors, no readout errors, no rotation gates (`docs/game-noise.md`).
+- Unplayed by a person; the headless check is the only evidence for the window.
 - No Unity, C ABI or WebAssembly binding.
 - Linux only has been built and loaded.
 

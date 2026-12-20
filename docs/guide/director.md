@@ -96,6 +96,39 @@ and the chance that all members agree rises steadily in between. `Director::deci
 drains every member's pending events and advances `pack_key`'s counter, leaving
 each member's individual counter untouched.
 
+## Decoherence
+
+A key can carry a decoherence strength `d` in `0.0..=1.0` (`Director::set_decoherence(key,
+d)`, read back with `decoherence(key)`). It models the intent register passing through a
+two-qubit depolarizing channel before it is measured, `ρ → (1 − d)ρ + d·I/4`, so the
+key's decisions draw from
+
+`Q = (1 − d)·P + d/4`
+
+where `P` is the distribution from its disposition and events. At `d = 1` the intent
+ignores both: every intent has probability `1/4`. A game uses it for a condition that
+makes enemies act less on what they see, such as the dungeon's storm floors
+([A dungeon run by the director](dungeon.md)). A guard that sees the player chases with
+`0.66`; at `d = 0.4` with `0.6·0.66 + 0.1 ≈ 0.50`.
+
+- **Same seed, same draws.** For `d > 0` the decision computes `P` exactly, mixes it into
+  `Q`, prepares `Q` with `prepare_distribution` on the same stream seed and measures the
+  same two qubits. Only the prepared state differs; there is no density-matrix session.
+- **`d = 0` is today's path.** It is the default, and every decision per seed is bit for
+  bit what it was before decoherence existed.
+- **Persistent per key,** like the disposition, until set again. A value outside
+  `0.0..=1.0` or not finite is `InvalidDecoherence`.
+- **`intent_distribution` returns `Q`,** the distribution the next decision actually
+  draws from.
+- **Packs** apply each member's own `d` to that member's distribution before the
+  coupling: the leader draws from its `Q`, and a follower from
+  `(1 − strength)·Q_j + strength·[f = l]`. When every member has `d = 0` the pack runs
+  exactly as before.
+
+The free functions `intent_distribution_with_decoherence`,
+`decide_intent_with_decoherence`, `pack_distribution_with_decoherence` and
+`decide_pack_with_decoherence` do the same without a `Director`.
+
 ## World generation
 
 A `WorldSpec` lists `1..=16` named boolean `Factor`s (`MAX_WORLD_FACTORS = 16`,
@@ -137,7 +170,8 @@ text log (no external serialization dependency):
 
 - **Header (lines 1–3):** `qcore-director-log 1` (format version),
   `version <crate-version>`, and `seed <run_seed>`.
-- **Body lines:** `disposition`, `event`, `decide`, `pack`, `world` and `loot`.
+- **Body lines:** `disposition`, `decoherence`, `event`, `decide`, `pack`, `world` and
+  `loot`.
   Floats use Rust's shortest round-trip decimal formatting.
 
 `Director::replay(text)` (and `Director::from_log(text)`, which also returns
@@ -152,7 +186,13 @@ number — serving both as a network-sync check and as a server-side cheat check
 belonging to independent keys may be regrouped or reordered arbitrarily as long
 as each key's own lines keep their relative order. A `pack` line is the one
 cross-key dependency: it reads and drains its member keys' dispositions and
-pending events, so those member lines must precede the `pack` line.
+pending events, so those member lines must precede the `pack` line. A `decoherence
+<key> <d>` line belongs to its key's stream like a `disposition` line, and a `pack` line
+also depends on its members' `decoherence` lines.
+
+The `decoherence` line did not change the format version (`qcore-director-log 1`): every
+older log still replays, and a build from before the line rejects a log that holds one
+at that line.
 
 ## Rust example
 
@@ -310,6 +350,8 @@ func _run_director_sequence() -> Dictionary:
 | `run_seed()` | `int` | — |
 | `log()` | `String` | — |
 | `set_disposition(key: String, weights: PackedFloat64Array)` | `Dictionary` (`{}`) | `{"error": String}` |
+| `set_decoherence(key: String, d: float)` | `Dictionary` (`{}`) | `{"error": String}` |
+| `decoherence(key: String)` | `float` (`0.0` when unset) | — |
 | `push_event(key: String, kind: String, magnitude: float)` | `Dictionary` (`{}`) | `{"error": String}` |
 | `intent_distribution(key: String)` | `PackedFloat64Array` | empty array |
 | `decide(key: String)` | `String` | `""` |
@@ -337,7 +379,9 @@ pattern, so GDScript and Rust produce byte-identical logs for the same calls.
 - **Tuned by one game:** the M20 dungeon tuned the magnitudes it passes and kept
   the event rotation table in `intent.rs` and `LOOT_ANGLE` in `loot.rs`
   ([`docs/dungeon.md`](../dungeon.md), D8). Its play-test led to the copying
-  pack coupling (#307).
+  pack coupling (#307). Decoherence has one user so far, the dungeon's storm at
+  `d = 0.4` ([`docs/game-noise.md`](../game-noise.md), delivery record); no play-test
+  has judged that value apart from the rest of the storm floor.
 - **Log format:** plain text only (no compact binary encoding yet).
 
 Next: [A dungeon run by the director](dungeon.md).

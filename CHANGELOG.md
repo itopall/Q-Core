@@ -36,6 +36,19 @@ SciPy 1.15.3 on new fixtures (`fixtures/scipy/{trust_ncg, newton_cg, lbfgsb, dcs
 existing optimizer gives the same result bit for bit, and counts per seed of existing
 circuits are unchanged.
 
+Milestone M26, noise in the games, a puzzle campaign and a dungeon rebalance, designed
+in [docs/game-noise.md](docs/game-noise.md)
+([#387](https://github.com/itopall/Q-Core/issues/387),
+[#388](https://github.com/itopall/Q-Core/pull/388)) and closed out in
+[#424](https://github.com/itopall/Q-Core/issues/424): the circuit puzzle grows into a
+twelve-level campaign in four chapters whose last two levels are noisy, with every gate
+costing fidelity and the win check still on exact probabilities (density matrix, no
+draws); the director gains an optional decoherence strength on intent decisions; and
+the dungeon uses it on storm floors, with pack strength, the Brute and a stairs heal
+retuned from measured agreement, bot runs and the owner's play-test (rules 3). The guide's
+Godot, director and dungeon pages describe all of it. The four M18 levels, every
+decision at decoherence 0 and counts per seed of existing circuits are unchanged.
+
 ### Added
 
 - The circuit puzzle's campaign (M26 slice 1, `docs/game-noise.md`): eight levels after
@@ -159,6 +172,13 @@ circuits are unchanged.
   checked analytically.
 - M25: as in M24, a line-search or rejected trust-region trial is evaluated in full, so
   with a cost that returns a Hessian each trial still computes it.
+- M26: no person has played the puzzle window, so whether the campaign and its Noise
+  chapter read to a player is unchecked; its headless check is the only evidence. The
+  puzzle has only depolarizing noise per gate (no idle or readout errors) and no
+  rotation gates.
+- M26: the storm's decoherence 0.4 is the design's starting value, not judged on its own
+  in play; the dungeon was played on Linux only, and no CI job builds the Godot binding
+  or runs either headless check.
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains
