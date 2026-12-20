@@ -19,8 +19,9 @@ use qcore_ir::{
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
 };
 use qcore_rt::optimize::{
-    Adam, Bounds, Evaluation, GradientDescent, Lbfgs, LbfgsB, LineSearch, NelderMead, Newton,
-    NewtonCg, OptimizeError, Optimizer, Qng, Spsa, SpsaCalibration, StopReason, TrustNcg,
+    Adam, Bounds, Evaluation, GradientDescent, Icans, Lbfgs, LbfgsB, LineSearch, NelderMead,
+    Newton, NewtonCg, OptimizeError, Optimizer, QnSpsa, Qng, Request, Spsa, SpsaCalibration,
+    StopReason, TrustNcg,
 };
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
@@ -1888,9 +1889,10 @@ fn estimate_options(allocation: &str, grouping: &str) -> PyResult<qcore_rt::Esti
             "equal" => qcore_rt::Allocation::Equal,
             "weighted" => qcore_rt::Allocation::Weighted,
             "variance" => qcore_rt::Allocation::Variance,
+            "sampled" => qcore_rt::Allocation::Sampled,
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "unknown allocation {other:?}; expected \"equal\", \"weighted\" or \"variance\""
+                    "unknown allocation {other:?}; expected \"equal\", \"weighted\", \"variance\" or \"sampled\""
                 )))
             }
         },
@@ -2172,8 +2174,343 @@ fn square_matrix(m: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
     (rows == columns).then(|| view.iter().copied().collect())
 }
 
+/// What one call of a cost asks for, as `minimize(..., pass_request=True)` passes it
+/// to `fun(x, request)`: `gradient`, `metric` and `hessian` (bools; the value is always
+/// wanted), `value_shots` (shots for the value estimate) and `gradient_shots` (shots per
+/// gradient component), `None` for the cost's own default.
+///
+/// A cost may return more than it was asked for; the optimizers then use what came
+/// back. `Request()` asks for the value alone; the constructor takes the same names as
+/// keywords, for calling a cost such as `shot_cost`'s directly.
+#[pyclass(name = "Request", module = "qcore", frozen)]
+#[derive(Clone)]
+struct PyRequest {
+    inner: Request,
+}
+
+#[pymethods]
+impl PyRequest {
+    #[new]
+    #[pyo3(signature = (gradient = false, metric = false, hessian = false, value_shots = None, gradient_shots = None))]
+    fn new(
+        gradient: bool,
+        metric: bool,
+        hessian: bool,
+        value_shots: Option<u64>,
+        gradient_shots: Option<Vec<u64>>,
+    ) -> Self {
+        Self {
+            inner: Request::value()
+                .gradient(gradient)
+                .metric(metric)
+                .hessian(hessian)
+                .with_value_shots(value_shots)
+                .with_gradient_shots(gradient_shots),
+        }
+    }
+
+    /// Whether the gradient is wanted.
+    #[getter]
+    fn gradient(&self) -> bool {
+        self.inner.gradient
+    }
+
+    /// Whether the metric tensor is wanted.
+    #[getter]
+    fn metric(&self) -> bool {
+        self.inner.metric
+    }
+
+    /// Whether the Hessian is wanted.
+    #[getter]
+    fn hessian(&self) -> bool {
+        self.inner.hessian
+    }
+
+    /// Shots for the value estimate, or `None` for the cost's default.
+    #[getter]
+    fn value_shots(&self) -> Option<u64> {
+        self.inner.value_shots
+    }
+
+    /// Shots per gradient component, or `None` for the cost's default.
+    #[getter]
+    fn gradient_shots(&self) -> Option<Vec<u64>> {
+        self.inner.gradient_shots.clone()
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+
+    fn __repr__(&self) -> String {
+        let r = &self.inner;
+        format!(
+            "Request(gradient={}, metric={}, hessian={}, value_shots={}, gradient_shots={})",
+            py_bool(r.gradient),
+            py_bool(r.metric),
+            py_bool(r.hessian),
+            r.value_shots.map_or("None".to_string(), |v| v.to_string()),
+            r.gradient_shots
+                .as_ref()
+                .map_or("None".to_string(), |v| format!("{v:?}")),
+        )
+    }
+}
+
+fn py_bool(b: bool) -> &'static str {
+    if b {
+        "True"
+    } else {
+        "False"
+    }
+}
+
+/// What one call of a cost returns: `value`, and when computed `gradient`, `metric` and
+/// `hessian` (`(P, P)` arrays), `shots` (the shots the call ran) and the standard errors
+/// `value_std_error` and `gradient_std_errors`.
+///
+/// `fun` may return one in place of a tuple for every `minimize` method. `"icans"` reads
+/// `gradient_std_errors`; `OptimizeResult.shots` sums `shots` when every call reports
+/// them. A `metric` or `hessian` that is not a square matrix is a `ValueError`.
+#[pyclass(name = "Evaluation", module = "qcore", frozen)]
+#[derive(Clone)]
+struct PyEvaluation {
+    inner: Evaluation,
+}
+
+/// The side of a square matrix stored row-major in `m`.
+fn side(m: &[f64]) -> usize {
+    (m.len() as f64).sqrt().round() as usize
+}
+
+#[pymethods]
+impl PyEvaluation {
+    #[new]
+    #[pyo3(signature = (value, gradient = None, metric = None, hessian = None, shots = None, value_std_error = None, gradient_std_errors = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        value: f64,
+        gradient: Option<Vec<f64>>,
+        metric: Option<&Bound<'_, PyAny>>,
+        hessian: Option<&Bound<'_, PyAny>>,
+        shots: Option<u64>,
+        value_std_error: Option<f64>,
+        gradient_std_errors: Option<Vec<f64>>,
+    ) -> PyResult<Self> {
+        let square = |name: &str, m: Option<&Bound<'_, PyAny>>| -> PyResult<Option<Vec<f64>>> {
+            m.map(|m| {
+                square_matrix(m).ok_or_else(|| {
+                    PyValueError::new_err(format!("{name} must be a square matrix of numbers"))
+                })
+            })
+            .transpose()
+        };
+        let mut inner = Evaluation::value_only(value);
+        inner.gradient = gradient;
+        inner.metric = square("metric", metric)?;
+        inner.hessian = square("hessian", hessian)?;
+        inner.shots = shots;
+        inner.value_std_error = value_std_error;
+        inner.gradient_std_errors = gradient_std_errors;
+        Ok(Self { inner })
+    }
+
+    /// The cost's value.
+    #[getter]
+    fn value(&self) -> f64 {
+        self.inner.value
+    }
+
+    /// The gradient, or `None`.
+    #[getter]
+    fn gradient(&self) -> Option<Vec<f64>> {
+        self.inner.gradient.clone()
+    }
+
+    /// The metric tensor as a `(P, P)` `float64` array, or `None`.
+    #[getter]
+    fn metric<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
+        self.inner
+            .metric
+            .clone()
+            .map(|m| {
+                let n = side(&m);
+                real_square(py, m, n)
+            })
+            .transpose()
+    }
+
+    /// The Hessian as a `(P, P)` `float64` array, or `None`.
+    #[getter]
+    fn hessian<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
+        self.inner
+            .hessian
+            .clone()
+            .map(|m| {
+                let n = side(&m);
+                real_square(py, m, n)
+            })
+            .transpose()
+    }
+
+    /// The shots the call ran, or `None`.
+    #[getter]
+    fn shots(&self) -> Option<u64> {
+        self.inner.shots
+    }
+
+    /// The value's standard error, or `None`.
+    #[getter]
+    fn value_std_error(&self) -> Option<f64> {
+        self.inner.value_std_error
+    }
+
+    /// Each gradient component's standard error, or `None`.
+    #[getter]
+    fn gradient_std_errors(&self) -> Option<Vec<f64>> {
+        self.inner.gradient_std_errors.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Evaluation(value={}, gradient={}, shots={})",
+            self.inner.value,
+            self.inner
+                .gradient
+                .as_ref()
+                .map_or("None".to_string(), |g| format!("{g:?}")),
+            self.inner
+                .shots
+                .map_or("None".to_string(), |s| s.to_string()),
+        )
+    }
+}
+
+/// The exact cost of `exact_cost`: called as `cost(x, request)`, it returns an
+/// `Evaluation` with the value and only the requested gradient, metric and Hessian.
+#[pyclass(name = "ExactCost", module = "qcore", frozen)]
+struct PyExactCost {
+    circuit: Circuit,
+    observable: Observable,
+}
+
+#[pymethods]
+impl PyExactCost {
+    fn __call__(&self, x: Vec<f64>, request: &PyRequest) -> PyResult<PyEvaluation> {
+        let inner = qcore_rt::exact_cost(&self.circuit, &self.observable)(&x, &request.inner)
+            .map_err(value_error)?;
+        Ok(PyEvaluation { inner })
+    }
+}
+
+/// A cost for `minimize(..., pass_request=True)` that computes `⟨O⟩` exactly and only
+/// the parts each request asks for: the value by `expectation`, the gradient by adjoint
+/// differentiation, the metric by `metric_tensor`, the Hessian by `hessian`.
+///
+/// Returns a callable `cost(x, request)` giving an `Evaluation` (no shots or standard
+/// errors: it is exact). `terms` are as in `expectation`; the circuit must have no
+/// measurement, reset or control flow.
+#[pyfunction]
+fn exact_cost(circuit: &PyCircuit, terms: Vec<PyTerm>) -> PyResult<PyExactCost> {
+    let observable = observable(circuit.inner.num_qubits(), terms)?;
+    Ok(PyExactCost {
+        circuit: circuit.inner.clone(),
+        observable,
+    })
+}
+
+/// The shot-based cost of `shot_cost`: called as `cost(x, request)`, it returns an
+/// `Evaluation` with the estimated value, the requested gradient, the shots spent and
+/// the standard errors. Each call advances its own seed stream.
+#[pyclass(name = "ShotCost", module = "qcore")]
+struct PyShotCost {
+    inner: qcore_rt::ShotCost<StateVectorBackend>,
+}
+
+#[pymethods]
+impl PyShotCost {
+    fn __call__(&mut self, x: Vec<f64>, request: &PyRequest) -> PyResult<PyEvaluation> {
+        let inner = self
+            .inner
+            .evaluate(&x, &request.inner)
+            .map_err(value_error)?;
+        Ok(PyEvaluation { inner })
+    }
+}
+
+/// A cost for `minimize(..., pass_request=True)` that estimates `⟨O⟩` from shots on the
+/// state-vector simulator, and the gradient, when requested, by the parameter-shift rule
+/// with shots per component.
+///
+/// Returns a callable `cost(x, request)` giving an `Evaluation`. The value takes the
+/// request's `value_shots` (or `default_shots`); gradient component `i` takes
+/// `gradient_shots[i]` (or `default_shots`) per shifted estimate. Each `Evaluation`
+/// reports the shots its estimates ran and the standard errors of the value and of each
+/// gradient component. `allocation` is as in `estimate`; with `"sampled"` (one term
+/// drawn per shot by `|c_k| / Σ|c_k|`) and `method="icans"` this is Rosalin.
+///
+/// Every call draws two seeds from one stream started at `seed`, the value's then the
+/// gradient's, so call `n` gets the same seeds whatever earlier calls asked for. A
+/// metric or Hessian request, or `gradient_shots` of the wrong length, is a
+/// `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (circuit, terms, default_shots, seed = 0, allocation = "equal"))]
+fn shot_cost(
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    default_shots: usize,
+    seed: u64,
+    allocation: &str,
+) -> PyResult<PyShotCost> {
+    let observable = observable(circuit.inner.num_qubits(), terms)?;
+    let options = estimate_options(allocation, "term_order")?;
+    Ok(PyShotCost {
+        inner: qcore_rt::ShotCost::new(
+            StateVectorBackend::default(),
+            circuit.inner.clone(),
+            observable,
+            default_shots,
+            options,
+            seed,
+        ),
+    })
+}
+
+/// `|⟨ψ(x)|ψ(y)⟩|²` for the circuit's final states at parameters `x` and `y`.
+///
+/// Without `shots` it is exact, from two state vectors. With `shots` it is estimated by
+/// running `U(y)† U(x)` and counting the all-zero outcomes (the compute–uncompute
+/// method), with `seed`; the estimate's standard error is `√(F(1 − F) / shots)`. The
+/// circuit must have no measurement, reset or control flow (`ValueError`); `shots`
+/// below 2 is a `ValueError`. `fidelity=lambda x, y: qcore.fidelity(circuit, x, y)` is
+/// what `minimize(..., method="qnspsa")` takes.
+#[pyfunction]
+#[pyo3(signature = (circuit, x, y, shots = None, seed = 0))]
+fn fidelity(
+    circuit: &PyCircuit,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    shots: Option<usize>,
+    seed: u64,
+) -> PyResult<f64> {
+    match shots {
+        None => qcore_rt::fidelity(&circuit.inner, &x, &y).map_err(value_error),
+        Some(shots) => qcore_rt::fidelity_shots(
+            &StateVectorBackend::default(),
+            &circuit.inner,
+            &x,
+            &y,
+            shots,
+            seed,
+        )
+        .map(|e| e.value)
+        .map_err(value_error),
+    }
+}
+
 /// The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
-/// `evaluations`, `converged`, `reason` and `history`.
+/// `evaluations`, `converged`, `reason`, `history`, `shots` and `history_shots`.
 #[pyclass(name = "OptimizeResult", module = "qcore", frozen)]
 struct PyOptimizeResult {
     x: Vec<f64>,
@@ -2191,10 +2528,16 @@ struct PyOptimizeResult {
     converged: bool,
     /// `"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
     /// Nelder–Mead and L-BFGS-B `"max_evaluations"`, for Nelder–Mead
-    /// `"simplex_tolerance"`, or for Newton-CG `"step_tolerance"`.
+    /// `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, or for iCANS
+    /// `"shot_budget"`.
     #[pyo3(get)]
     reason: &'static str,
     history: Vec<(usize, f64, Option<f64>)>,
+    /// The shots every call of `fun` reported in its `Evaluation`, summed; `None` when
+    /// one call reported none (every tuple-returning `fun`).
+    #[pyo3(get)]
+    shots: Option<u64>,
+    history_shots: Vec<Option<u64>>,
 }
 
 #[pymethods]
@@ -2210,6 +2553,12 @@ impl PyOptimizeResult {
     #[getter]
     fn history(&self) -> Vec<(usize, f64, Option<f64>)> {
         self.history.clone()
+    }
+
+    /// The running shot total at each `history` entry, as `shots` counts it.
+    #[getter]
+    fn history_shots(&self) -> Vec<Option<u64>> {
+        self.history_shots.clone()
     }
 
     fn __repr__(&self) -> String {
@@ -2263,6 +2612,9 @@ enum AnyOptimizer {
     NewtonCg(NewtonCg),
     TrustNcg(TrustNcg),
     LbfgsB(LbfgsB),
+    Icans(Icans),
+    /// QN-SPSA with the `fidelity` callable.
+    QnSpsa(QnSpsa, Py<PyAny>),
 }
 
 /// The refusal of `bounds` by a method that takes none.
@@ -2544,8 +2896,74 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
             }
             Ok(AnyOptimizer::LbfgsB(o))
         }
+        "icans" => {
+            let mut o = Icans::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "learning_rate" => o.learning_rate = option_number(k, v)?,
+                    "lipschitz" => o.lipschitz = Some(option_number(k, v)?),
+                    "min_shots" => o.min_shots = option_seed(k, v)?,
+                    "mu" => o.mu = option_number(k, v)?,
+                    "bias" => o.bias = option_number(k, v)?,
+                    "value_shots" => o.value_shots = option_seed(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "shot_budget" => {
+                        o.shot_budget = if v.is_none() {
+                            None
+                        } else {
+                            Some(option_seed(k, v)?)
+                        }
+                    }
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "learning_rate, lipschitz, min_shots, mu, bias, value_shots, max_iterations, shot_budget",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Icans(o))
+        }
+        "qnspsa" => {
+            let mut o = QnSpsa::default();
+            let mut fidelity = None;
+            for (k, v) in &items {
+                match k.as_str() {
+                    "a" => o.a = option_number(k, v)?,
+                    "c" => o.c = option_number(k, v)?,
+                    "big_a" => o.big_a = option_number(k, v)?,
+                    "alpha" => o.alpha = option_number(k, v)?,
+                    "gamma" => o.gamma = option_number(k, v)?,
+                    "max_iterations" => o.max_iterations = option_count(k, v)?,
+                    "seed" => o.seed = option_seed(k, v)?,
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
+                    "resamplings" => o.resamplings = option_count(k, v)?,
+                    "regularization" => o.regularization = option_number(k, v)?,
+                    "fidelity" => {
+                        if !v.is_callable() {
+                            return Err(PyValueError::new_err(
+                                "option `fidelity` must be a callable fidelity(x, y) -> float",
+                            ));
+                        }
+                        fidelity = Some(v.clone().unbind());
+                    }
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "a, c, big_a, alpha, gamma, max_iterations, seed, bounds, resamplings, regularization, fidelity",
+                        ))
+                    }
+                }
+            }
+            let fidelity = fidelity.ok_or_else(|| {
+                PyValueError::new_err(
+                    "method \"qnspsa\" needs fidelity=callable(x, y) -> float, for example lambda x, y: qcore.fidelity(circuit, x, y)",
+                )
+            })?;
+            Ok(AnyOptimizer::QnSpsa(o, fidelity))
+        }
         other => Err(PyValueError::new_err(format!(
-            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\", \"newton\", \"newton_cg\", \"trust_ncg\" or \"lbfgs_b\""
+            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\", \"newton\", \"newton_cg\", \"trust_ncg\", \"lbfgs_b\", \"icans\" or \"qnspsa\""
         ))),
     }
 }
@@ -2610,17 +3028,43 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// relative reduction test, on by default), `max_line_search_steps` (20) and `bounds`.
 /// Options out of range (for example `eta=0.3` or `armijo >= curvature`) are a
 /// `ValueError` with SciPy's condition.
+///
+/// With `pass_request=True`, every method calls `fun(x, request)` with a `Request`
+/// saying what the call needs (the gradient, metric or Hessian, and shots), so a costly
+/// `fun` computes only that; `qcore.exact_cost` and `qcore.shot_cost` build such a
+/// `fun`. Any `fun` may return an `Evaluation` in place of a tuple; `shots` then sums
+/// the shots each `Evaluation` reports.
+///
+/// `"icans"` (iCANS) is gradient descent that picks each parameter's gradient shots per
+/// iteration from running averages of the gradient and its per-shot variance. It needs
+/// `pass_request=True` and a `fun` returning an `Evaluation` with
+/// `gradient_std_errors` (`qcore.shot_cost`'s does), and takes `lipschitz` (required: a
+/// Lipschitz constant of the gradient; `Σ|c_k|` bounds it for Pauli rotations),
+/// `learning_rate` (0.1, below `2 / lipschitz`), `min_shots` (2), `mu` (0.99), `bias`
+/// (1e-6), `value_shots` (100), `max_iterations` (100) and `shot_budget` (`None`: stops
+/// with `reason="shot_budget"` before the requested shots, final evaluation included,
+/// would pass it). Over `shot_cost(..., allocation="sampled")` it is Rosalin.
+/// `"qnspsa"` (quantum-natural SPSA) preconditions SPSA's step by a running estimate of
+/// the metric from four fidelities per iteration; it takes SPSA's options without
+/// calibration, `regularization` (1e-2) and a required `fidelity=callable(x, y)`, for
+/// example `lambda x, y: qcore.fidelity(circuit, x, y)`; its `fun` returns a float.
 #[pyfunction]
-#[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, **options))]
+#[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, pass_request = false, **options))]
 fn minimize(
     fun: &Bound<'_, PyAny>,
     x0: Vec<f64>,
     method: &str,
     jac: Option<bool>,
+    pass_request: bool,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PyOptimizeResult> {
     let py = fun.py();
     let optimizer = optimizer_for(method, options)?;
+    if matches!(optimizer, AnyOptimizer::Icans(_)) && !pass_request {
+        return Err(PyValueError::new_err(
+            "method \"icans\" needs pass_request=True: fun(x, request) must return a qcore.Evaluation with gradient_std_errors",
+        ));
+    }
     let second_order = match &optimizer {
         AnyOptimizer::Qng(_) => Some("metric"),
         AnyOptimizer::Newton(_) | AnyOptimizer::NewtonCg(_) | AnyOptimizer::TrustNcg(_) => {
@@ -2638,9 +3082,20 @@ fn minimize(
             "method \"{method}\" needs jac=True: fun must return (value, gradient)"
         )));
     }
-    let jac = jac.unwrap_or(!matches!(method, "spsa" | "nelder_mead"));
-    let mut cost = |x: &[f64]| -> PyResult<Evaluation> {
-        let out = fun.call1((PyList::new(py, x)?,))?;
+    let jac = jac.unwrap_or(!matches!(method, "spsa" | "nelder_mead" | "qnspsa"));
+    let mut cost = |x: &[f64], request: &Request| -> PyResult<Evaluation> {
+        let point = PyList::new(py, x)?;
+        let out = if pass_request {
+            let request = PyRequest {
+                inner: request.clone(),
+            };
+            fun.call1((point, request))?
+        } else {
+            fun.call1((point,))?
+        };
+        if let Ok(e) = out.cast::<PyEvaluation>() {
+            return Ok(e.get().inner.clone());
+        }
         if let Some(matrix) = second_order {
             let expected = || {
                 PyValueError::new_err(format!(
@@ -2668,16 +3123,27 @@ fn minimize(
         }
     };
     let result = match &optimizer {
-        AnyOptimizer::GradientDescent(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::Adam(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::Lbfgs(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::Spsa(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::NelderMead(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::Qng(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::Newton(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::NewtonCg(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::TrustNcg(o) => o.minimize(&mut cost, &x0),
-        AnyOptimizer::LbfgsB(o) => o.minimize(&mut cost, &x0),
+        AnyOptimizer::GradientDescent(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::Adam(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::Lbfgs(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::Spsa(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::NelderMead(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::Qng(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::Newton(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::NewtonCg(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::TrustNcg(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::LbfgsB(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::Icans(o) => o.minimize_requested(&mut cost, &x0),
+        AnyOptimizer::QnSpsa(o, fidelity) => {
+            let fidelity = fidelity.bind(py);
+            let mut f = |x: &[f64], y: &[f64]| -> PyResult<f64> {
+                fidelity
+                    .call1((PyList::new(py, x)?, PyList::new(py, y)?))?
+                    .extract::<f64>()
+                    .map_err(|_| PyValueError::new_err("fidelity(x, y) must return a float"))
+            };
+            o.minimize_with_fidelity_requested(&mut cost, &mut f, &x0)
+        }
     }
     .map_err(|e| match e {
         OptimizeError::Cost(e) => e,
@@ -2698,11 +3164,13 @@ fn minimize(
             StopReason::StepTolerance => "step_tolerance",
             StopReason::ShotBudget => "shot_budget",
         },
+        history_shots: result.history.iter().map(|s| s.shots).collect(),
         history: result
             .history
             .into_iter()
             .map(|s| (s.iteration, s.value, s.gradient_norm))
             .collect(),
+        shots: result.shots,
     })
 }
 
@@ -3327,6 +3795,10 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyExpr>()?;
     m.add_class::<PyVar>()?;
     m.add_class::<PyOptimizeResult>()?;
+    m.add_class::<PyRequest>()?;
+    m.add_class::<PyEvaluation>()?;
+    m.add_class::<PyExactCost>()?;
+    m.add_class::<PyShotCost>()?;
     m.add_class::<PyAmplitudeEstimate>()?;
     m.add_function(wrap_pyfunction!(statevector, m)?)?;
     m.add_function(wrap_pyfunction!(density_matrix, m)?)?;
@@ -3344,6 +3816,9 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(natural_gradient, m)?)?;
     m.add_function(wrap_pyfunction!(metric_evaluation, m)?)?;
     m.add_function(wrap_pyfunction!(minimize, m)?)?;
+    m.add_function(wrap_pyfunction!(exact_cost, m)?)?;
+    m.add_function(wrap_pyfunction!(shot_cost, m)?)?;
+    m.add_function(wrap_pyfunction!(fidelity, m)?)?;
     m.add_function(wrap_pyfunction!(trotter, m)?)?;
     m.add_function(wrap_pyfunction!(controlled, m)?)?;
     m.add_function(wrap_pyfunction!(phase_estimation, m)?)?;

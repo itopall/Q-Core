@@ -227,7 +227,7 @@ class ErrorTests(unittest.TestCase):
                     qcore.minimize(fun, [1.0, 2.0], method=method, **options)
 
     def test_an_unknown_method_lists_the_new_ones(self):
-        with self.assertRaisesRegex(ValueError, '"newton_cg", "trust_ncg" or "lbfgs_b"'):
+        with self.assertRaisesRegex(ValueError, '"newton_cg", "trust_ncg", "lbfgs_b",'):
             qcore.minimize(rosenbrock_pair, [1.0, 2.0], method="trust_exact")
 
 

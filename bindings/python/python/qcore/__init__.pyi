@@ -50,11 +50,13 @@ _OptimizerOption = Union[
     str,
     Sequence[tuple[Optional[float], Optional[float]]],
     Sequence[Sequence[float]],
+    Callable[[list[float], list[float]], float],
     None,
 ]
 """A `minimize` option: a number, `adaptive` or `backtracking` (bool), `line_search`
 (str), `bounds` (`(lower, upper)` pairs, `None` for an open side), `initial_simplex`
-(vertices) or `max_cg_iterations=None` (the default)."""
+(vertices), `fidelity` (a callable `fidelity(x, y)`) or `max_cg_iterations=None` and
+`shot_budget=None` (the defaults)."""
 
 @final
 class Param:
@@ -264,7 +266,7 @@ expr = Expr
 @final
 class OptimizeResult:
     """The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
-    `evaluations`, `converged`, `reason` and `history`."""
+    `evaluations`, `converged`, `reason`, `history`, `shots` and `history_shots`."""
 
     @property
     def x(self) -> NDArray[np.float64]:
@@ -282,14 +284,124 @@ class OptimizeResult:
     def converged(self) -> bool:
         """`True` when the run stopped on a tolerance (never for SPSA)."""
     @property
-    def reason(self) -> Literal["gradient_tolerance", "value_tolerance", "max_iterations"]:
+    def reason(
+        self,
+    ) -> Literal[
+        "gradient_tolerance",
+        "value_tolerance",
+        "max_iterations",
+        "simplex_tolerance",
+        "max_evaluations",
+        "step_tolerance",
+        "shot_budget",
+    ]:
         """`"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
         Nelder–Mead and L-BFGS-B `"max_evaluations"`, for Nelder–Mead
-        `"simplex_tolerance"`, or for Newton-CG `"step_tolerance"`."""
+        `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, or for iCANS
+        `"shot_budget"`."""
     @property
     def history(self) -> list[tuple[int, float, Optional[float]]]:
         """One `(iteration, value, gradient_norm)` per iteration, the start included;
         `gradient_norm` is the max-norm of the gradient, `None` for SPSA and Nelder–Mead."""
+    @property
+    def shots(self) -> Optional[int]:
+        """The shots every call of `fun` reported in its `Evaluation`, summed; `None` when
+        one call reported none (every tuple-returning `fun`)."""
+    @property
+    def history_shots(self) -> list[Optional[int]]:
+        """The running shot total at each `history` entry, as `shots` counts it."""
+
+@final
+class Request:
+    """What one call of a cost asks for, as `minimize(..., pass_request=True)` passes it
+    to `fun(x, request)`: `gradient`, `metric` and `hessian` (bools; the value is always
+    wanted), `value_shots` (shots for the value estimate) and `gradient_shots` (shots per
+    gradient component), `None` for the cost's own default.
+
+    A cost may return more than it was asked for; the optimizers then use what came
+    back. `Request()` asks for the value alone; the constructor takes the same names as
+    keywords, for calling a cost such as `shot_cost`'s directly."""
+
+    def __new__(
+        cls,
+        gradient: bool = False,
+        metric: bool = False,
+        hessian: bool = False,
+        value_shots: Optional[int] = None,
+        gradient_shots: Optional[Sequence[int]] = None,
+    ) -> Request: ...
+    @property
+    def gradient(self) -> bool:
+        """Whether the gradient is wanted."""
+    @property
+    def metric(self) -> bool:
+        """Whether the metric tensor is wanted."""
+    @property
+    def hessian(self) -> bool:
+        """Whether the Hessian is wanted."""
+    @property
+    def value_shots(self) -> Optional[int]:
+        """Shots for the value estimate, or `None` for the cost's default."""
+    @property
+    def gradient_shots(self) -> Optional[list[int]]:
+        """Shots per gradient component, or `None` for the cost's default."""
+
+@final
+class Evaluation:
+    """What one call of a cost returns: `value`, and when computed `gradient`, `metric` and
+    `hessian` (`(P, P)` arrays), `shots` (the shots the call ran) and the standard errors
+    `value_std_error` and `gradient_std_errors`.
+
+    `fun` may return one in place of a tuple for every `minimize` method. `"icans"` reads
+    `gradient_std_errors`; `OptimizeResult.shots` sums `shots` when every call reports
+    them. A `metric` or `hessian` that is not a square matrix is a `ValueError`."""
+
+    def __new__(
+        cls,
+        value: float,
+        gradient: Optional[Sequence[float]] = None,
+        metric: Optional[Union[NDArray[np.float64], Sequence[Sequence[float]]]] = None,
+        hessian: Optional[Union[NDArray[np.float64], Sequence[Sequence[float]]]] = None,
+        shots: Optional[int] = None,
+        value_std_error: Optional[float] = None,
+        gradient_std_errors: Optional[Sequence[float]] = None,
+    ) -> Evaluation: ...
+    @property
+    def value(self) -> float:
+        """The cost's value."""
+    @property
+    def gradient(self) -> Optional[list[float]]:
+        """The gradient, or `None`."""
+    @property
+    def metric(self) -> Optional[NDArray[np.float64]]:
+        """The metric tensor as a `(P, P)` `float64` array, or `None`."""
+    @property
+    def hessian(self) -> Optional[NDArray[np.float64]]:
+        """The Hessian as a `(P, P)` `float64` array, or `None`."""
+    @property
+    def shots(self) -> Optional[int]:
+        """The shots the call ran, or `None`."""
+    @property
+    def value_std_error(self) -> Optional[float]:
+        """The value's standard error, or `None`."""
+    @property
+    def gradient_std_errors(self) -> Optional[list[float]]:
+        """Each gradient component's standard error, or `None`."""
+
+@final
+class ExactCost:
+    """The exact cost of `exact_cost`: called as `cost(x, request)`, it returns an
+    `Evaluation` with the value and only the requested gradient, metric and Hessian."""
+
+    def __call__(self, x: Sequence[float], request: Request) -> Evaluation: ...
+
+@final
+class ShotCost:
+    """The shot-based cost of `shot_cost`: called as `cost(x, request)`, it returns an
+    `Evaluation` with the estimated value, the requested gradient, the shots spent and
+    the standard errors. Each call advances its own seed stream."""
+
+    def __call__(self, x: Sequence[float], request: Request) -> Evaluation: ...
 
 @final
 class AmplitudeEstimate:
@@ -802,7 +914,7 @@ def estimate(
     method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
-    allocation: Literal["equal", "weighted", "variance"] = "equal",
+    allocation: Literal["equal", "weighted", "variance", "sampled"] = "equal",
     grouping: Literal["term_order", "largest_first"] = "term_order",
 ) -> _Estimate:
     """Shot-based estimate of `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense
@@ -844,7 +956,7 @@ def parameter_shift(
     method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
-    allocation: Literal["equal", "weighted", "variance"] = "equal",
+    allocation: Literal["equal", "weighted", "variance", "sampled"] = "equal",
     grouping: Literal["term_order", "largest_first"] = "term_order",
 ) -> tuple[list[float], list[float]]:
     """Shot-based gradient of `⟨O⟩` by the parameter-shift rule, returning
@@ -884,7 +996,7 @@ def parameter_shift_hessian(
     method: Literal["statevector", "stabilizer", "mps", "density_matrix"] = "statevector",
     max_bond: Optional[int] = None,
     truncation_threshold: Optional[float] = None,
-    allocation: Literal["equal", "weighted", "variance"] = "equal",
+    allocation: Literal["equal", "weighted", "variance", "sampled"] = "equal",
     grouping: Literal["term_order", "largest_first"] = "term_order",
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Shot-based Hessian of `⟨O⟩` by the second-order parameter-shift rule, returning
@@ -933,12 +1045,24 @@ def metric_evaluation(
     circuit must have no measurement, reset or control flow."""
 
 def minimize(
-    fun: Callable[
-        [list[float]],
-        Union[
-            float,
-            tuple[float, Sequence[float]],
-            tuple[float, Sequence[float], Union[NDArray[np.float64], Sequence[Sequence[float]]]],
+    fun: Union[
+        Callable[
+            [list[float]],
+            Union[
+                float,
+                tuple[float, Sequence[float]],
+                tuple[float, Sequence[float], Union[NDArray[np.float64], Sequence[Sequence[float]]]],
+                Evaluation,
+            ],
+        ],
+        Callable[
+            [list[float], Request],
+            Union[
+                float,
+                tuple[float, Sequence[float]],
+                tuple[float, Sequence[float], Union[NDArray[np.float64], Sequence[Sequence[float]]]],
+                Evaluation,
+            ],
         ],
     ],
     x0: Sequence[float],
@@ -953,8 +1077,11 @@ def minimize(
         "newton_cg",
         "trust_ncg",
         "lbfgs_b",
+        "icans",
+        "qnspsa",
     ] = "lbfgs",
     jac: Optional[bool] = None,
+    pass_request: bool = False,
     **options: _OptimizerOption,
 ) -> OptimizeResult:
     """Minimizes `fun` from `x0` and returns an `OptimizeResult`.
@@ -1016,7 +1143,75 @@ def minimize(
     the projected gradient's max-norm), `value_tolerance` (2.220446049250313e-9, SciPy's
     relative reduction test, on by default), `max_line_search_steps` (20) and `bounds`.
     Options out of range (for example `eta=0.3` or `armijo >= curvature`) are a
-    `ValueError` with SciPy's condition."""
+    `ValueError` with SciPy's condition.
+
+    With `pass_request=True`, every method calls `fun(x, request)` with a `Request`
+    saying what the call needs (the gradient, metric or Hessian, and shots), so a costly
+    `fun` computes only that; `qcore.exact_cost` and `qcore.shot_cost` build such a
+    `fun`. Any `fun` may return an `Evaluation` in place of a tuple; `shots` then sums
+    the shots each `Evaluation` reports.
+
+    `"icans"` (iCANS) is gradient descent that picks each parameter's gradient shots per
+    iteration from running averages of the gradient and its per-shot variance. It needs
+    `pass_request=True` and a `fun` returning an `Evaluation` with
+    `gradient_std_errors` (`qcore.shot_cost`'s does), and takes `lipschitz` (required: a
+    Lipschitz constant of the gradient; `Σ|c_k|` bounds it for Pauli rotations),
+    `learning_rate` (0.1, below `2 / lipschitz`), `min_shots` (2), `mu` (0.99), `bias`
+    (1e-6), `value_shots` (100), `max_iterations` (100) and `shot_budget` (`None`: stops
+    with `reason="shot_budget"` before the requested shots, final evaluation included,
+    would pass it). Over `shot_cost(..., allocation="sampled")` it is Rosalin.
+    `"qnspsa"` (quantum-natural SPSA) preconditions SPSA's step by a running estimate of
+    the metric from four fidelities per iteration; it takes SPSA's options without
+    calibration, `regularization` (1e-2) and a required `fidelity=callable(x, y)`, for
+    example `lambda x, y: qcore.fidelity(circuit, x, y)`; its `fun` returns a float."""
+
+def exact_cost(circuit: Circuit, terms: _PauliTerms) -> ExactCost:
+    """A cost for `minimize(..., pass_request=True)` that computes `⟨O⟩` exactly and only
+    the parts each request asks for: the value by `expectation`, the gradient by adjoint
+    differentiation, the metric by `metric_tensor`, the Hessian by `hessian`.
+
+    Returns a callable `cost(x, request)` giving an `Evaluation` (no shots or standard
+    errors: it is exact). `terms` are as in `expectation`; the circuit must have no
+    measurement, reset or control flow."""
+
+def shot_cost(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    default_shots: int,
+    seed: int = 0,
+    allocation: Literal["equal", "weighted", "variance", "sampled"] = "equal",
+) -> ShotCost:
+    """A cost for `minimize(..., pass_request=True)` that estimates `⟨O⟩` from shots on the
+    state-vector simulator, and the gradient, when requested, by the parameter-shift rule
+    with shots per component.
+
+    Returns a callable `cost(x, request)` giving an `Evaluation`. The value takes the
+    request's `value_shots` (or `default_shots`); gradient component `i` takes
+    `gradient_shots[i]` (or `default_shots`) per shifted estimate. Each `Evaluation`
+    reports the shots its estimates ran and the standard errors of the value and of each
+    gradient component. `allocation` is as in `estimate`; with `"sampled"` (one term
+    drawn per shot by `|c_k| / Σ|c_k|`) and `method="icans"` this is Rosalin.
+
+    Every call draws two seeds from one stream started at `seed`, the value's then the
+    gradient's, so call `n` gets the same seeds whatever earlier calls asked for. A
+    metric or Hessian request, or `gradient_shots` of the wrong length, is a
+    `ValueError`."""
+
+def fidelity(
+    circuit: Circuit,
+    x: Sequence[float],
+    y: Sequence[float],
+    shots: Optional[int] = None,
+    seed: int = 0,
+) -> float:
+    """`|⟨ψ(x)|ψ(y)⟩|²` for the circuit's final states at parameters `x` and `y`.
+
+    Without `shots` it is exact, from two state vectors. With `shots` it is estimated by
+    running `U(y)† U(x)` and counting the all-zero outcomes (the compute–uncompute
+    method), with `seed`; the estimate's standard error is `√(F(1 − F) / shots)`. The
+    circuit must have no measurement, reset or control flow (`ValueError`); `shots`
+    below 2 is a `ValueError`. `fidelity=lambda x, y: qcore.fidelity(circuit, x, y)` is
+    what `minimize(..., method="qnspsa")` takes."""
 
 def trotter(
     terms: _PauliTerms,
