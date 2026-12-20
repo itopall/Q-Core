@@ -33,8 +33,10 @@ is one turn:
 - **Space** waits a turn.
 - **P** drinks a potion.
 
-Take the stairs on floor 3 to win; the run is lost when your HP reaches 0. The project's
-README lists every tile, item and key.
+Take the stairs on floor 3 to win; the run is lost when your HP reaches 0. Taking the
+stairs down heals 3 HP, up to the maximum of 10 ("You catch your breath"); otherwise
+only a potion restores HP, and potions are easy to forget: the side panel counts them,
+and **P** drinks one. The project's README lists every tile, item and key.
 
 ## What the director decides
 
@@ -57,7 +59,7 @@ intent:
 |---|---|---|---|
 | Rat | `[0.60, 0.20, 0.15, 0.05]` | 2 | 1 |
 | Guard | `[0.55, 0.25, 0.05, 0.15]` | 4 | 2 |
-| Brute | `[0.40, 0.35, 0.05, 0.20]` | 8 | 3 |
+| Brute | `[0.40, 0.35, 0.05, 0.20]` | 5 | 2 |
 
 Game events reach the director through `push_event`:
 
@@ -80,10 +82,10 @@ three turns on the same intent. Each intent is one action per turn:
 `PlayerGone` has the same magnitude as `PlayerNear`, so an enemy that loses the player for
 good returns exactly to its base mood.
 
-A guard pack decides together with `decide_pack` at strength 0.5. The first living member
-decides for the whole pack.
+A guard pack decides together with `decide_pack` at strength 0.7. The first living member
+leads, and each other member copies its intent with probability 0.7.
 
-**Floors.** `generate_world` sets five linked factors on each floor:
+**Floors.** `generate_world` sets six factors on each floor:
 
 | Factor | Effect |
 |---|---|
@@ -92,9 +94,24 @@ decides for the whole pack.
 | `crowded` | two extra enemies |
 | `rich` | one extra chest and loot luck +0.3 |
 | `traps` | three spike tiles |
+| `storm` | every enemy gets decoherence 0.4 (prior 0.25, no link) |
 
 The links are `alarm → crowded`, `dark → traps` and `rich → traps`, so an alarm floor is
 also likely crowded.
+
+**Storm floors.** On a storm floor the game calls
+`set_decoherence(key, STORM_DECOHERENCE)` with `0.4` for every enemy when it spawns, and
+the side panel says "Storm: enemies heed less of what they see". Each decision then
+draws from `0.6·P + 0.1` ([Decoherence](director.md#decoherence)): a guard that sees the
+player chases with 0.50 instead of 0.66 and flees or ambushes more often. The
+`decoherence` lines go into the director log, so a storm floor replays like any other.
+
+```gdscript
+# run_state.gd, when an enemy spawns
+var res: Dictionary = director.set_disposition(e.key, e.weights())
+if world.get("storm", false):
+	res = director.set_decoherence(e.key, STORM_DECOHERENCE)
+```
 
 **Loot.** Loot rolls over potion, gold, shield and whetstone with weights
 `[0.45, 0.25, 0.18, 0.12]`. Luck is 0.1 per floor below the first, plus 0.3 on a rich
@@ -143,8 +160,11 @@ director
 check rejects the copy at exactly that line.
 
 A run file replays only under the game rules it was recorded with. The `rules` line
-holds the game-rules version, and a file saved under other rules is rejected before any
-replay with `run file was saved with rules version X, this build uses Y`. A file written
+holds the game-rules version (`RULES_VERSION`, now 3), and a file saved under other
+rules is rejected before any replay with
+`run file was saved with rules version X, this build uses Y`. The version goes up
+whenever a change would replay the same inputs differently: rules 2 added the storm,
+the pack strength and the Brute's data, and rules 3 the stairs heal. A file written
 by a different Godot version gets a warning, because the map comes from Godot's generator.
 
 **Debug overlays.** **F3** shows each enemy's intent, and hovering an enemy shows its
@@ -152,23 +172,34 @@ exact distribution from `intent_distribution`. **F4** lists the floor's factors.
 
 ## Tuned by play
 
-The magnitudes, the rat's disposition and the pack strength above were set by four
-recorded play-test runs, not by guesswork. The record is in
-[`docs/dungeon.md`](../dungeon.md), D8, with the distributions before and after each
-change. Three findings matter to any game that uses the director:
+The magnitudes, the dispositions, the pack strength, the Brute and the stairs heal were
+set by recorded play-tests and measured bot runs, not by guesswork. The first round is
+in [`docs/dungeon.md`](../dungeon.md), D8; rules 2 and 3 are in the delivery record of
+[`docs/game-noise.md`](../game-noise.md), each change with the distributions or bot
+figures before and after. The findings that matter to any game that uses the director:
 
 - **An enemy that forgets the player the turn the sight line breaks makes sneaking
   safe.** Delaying `PlayerGone` by three turns kept the cancellation property and fixed
   it.
 - **Packs need a coupling that copies.** The M19 coupling rotated a follower's intent
   bits by a controlled `Ry(strength × π)`. With it, agreement peaked near strength 0.5
-  and then fell: three guards that see the player agreed 0.51 at 0.5 and 0.41 at 0.6.
-  Since #307 a follower copies the leader's intent with probability `strength`, so
-  agreement keeps rising with it. At the dungeon's 0.5, three guards in sight now agree
-  0.58.
-- **Most of the tuning fits in the magnitudes the game passes.** The crate's event angle
-  table and `LOOT_ANGLE` were kept, and decisions per seed are unchanged for every other
-  user of the crate.
+  and then fell. Since #307 a follower copies the leader's intent with probability
+  `strength`, so agreement keeps rising with it. The strength was then read off the exact
+  agreement from `pack_distribution`: 0.7 is the lowest value at which three guards that
+  see the player all agree at least 0.7 of the time (0.728; 0.576 at the old 0.5).
+- **Fix a fight in the enemy's data, not the player's growth.** With no hit chance a duel
+  is arithmetic. At attack 1 a Brute of 8 HP and 3 damage won every straight duel; at
+  5 HP and 2 damage a player who strikes first wins with 2 HP left, and an ambushing
+  Brute still wins unless a shield blocks a hit. With rules 2 as a whole, a bot that
+  walks to the stairs won 20 of 100 seeds instead of 11, and Brutes went from its first
+  to its second cause of death.
+- **Later floors need a way back up.** Nothing restored HP between floors except a
+  potion, so runs got much harder floor by floor. The stairs heal (rules 3) raised the
+  bot's HP on reaching floor 3 from 5.2 to 8.3 on average and its wins from 38 to 56
+  over 200 seeds; the owner found the game better balanced.
+- **Most of the tuning fits in what the game passes.** The crate's event angle table and
+  `LOOT_ANGLE` were kept, and decisions per seed are unchanged for every other user of
+  the crate.
 
 ## Checking it
 
@@ -182,7 +213,10 @@ The headless check covers:
 - the input rules;
 - pinned event and director logs of a scripted bot run;
 - the three-turn sight memory;
-- every world factor's effect;
+- every world factor's effect, including a pinned storm floor and each enemy's
+  decoherence;
+- the Brute duels at attack 1, arithmetic and director-driven;
+- the stairs heal;
 - a scripted winning run;
 - the run file, replay and tamper rejection;
 - the scene's keys without a window.
@@ -197,7 +231,9 @@ in the project's README.
   game would send.
 - Built and played on Linux only.
 - No CI job runs the headless check yet.
-- The pack strength stays at 0.5 from the play-test with the old coupling. With the
-  copying coupling a higher strength is the next thing to try in play.
+- The storm's decoherence (0.4) is the design's starting value; play drew no complaint
+  about it, but no play-test judged it on its own.
+- A careful bot that waits while enemies are near still dies on floor 1 almost every
+  time; bots are no model of a careful human, and the balance rests on a few played runs.
 
 Next: [Rust](rust.md).

@@ -1,7 +1,9 @@
 # Noise in the games, a puzzle campaign and a dungeon rebalance (M26): design record
 
-**Status:** design — proposal #382 (PR #384), design #387 (PR #388, approved by the owner
-with the proposed answer to each open point at the end of this file). Builds on the circuit puzzle of
+**Status:** delivered — proposal #382 (PR #384), design #387 (PR #388, approved by the
+owner with the proposed answer to each open point at the end of this file), delivered in
+#399, #404, #411, #418, #422 and #424 (see "Delivery record"). The puzzle window's human
+play, one of the exit criteria, is not met (slice 6). Builds on the circuit puzzle of
 M18 (`docs/godot-puzzle.md`, `qcore-game`, `examples/godot-puzzle`), the quantum director
 of M19 (`docs/director.md`, `qcore-director`) and the dungeon of M20 (`docs/dungeon.md`,
 `examples/dungeon`).
@@ -275,6 +277,60 @@ Each has a proposed answer; the owner's reply (or silence on a point) fixes it.
   `docs/dungeon.md`.
 
 ## Delivery record
+
+| Slice | Issue / PR | What landed |
+|---|---|---|
+| — | #382 / #384, #387 / #388 | The proposal, then this record with the owner's answers. |
+| 1 | #390 / #399 | `LevelNoise`, the density-matrix win check, the eight new levels and `chapters()` in `qcore-game` (D1–D3), with the rule tests. |
+| 2 | #403 / #404 | `Level::session(seed)`, `QCorePuzzle.chapters()`, the `level_info` keys `chapter` and `noise`, noisy `measure`; the window's level list by chapter, noise line and fidelity floor; the headless check (D4). |
+| 3–4 | #407, #408 / #411 | `Director::set_decoherence`, the mixed decision and pack paths, the `decoherence` log line and replay (D5); `QCoreDirector.set_decoherence` and `decoherence`. |
+| 5 | #416 / #418 | Dungeon rules 2: `storm`, both pack strengths 0.7, the Brute at 5 HP / 2 damage, re-pinned headless check (D6; record below). |
+| 6 | #421 / #422 | The play-test and rules 3, the stairs heal (record below). |
+| 7 | #424 | The guide pages (`docs/guide/godot.md`, `director.md`, `dungeon.md`, the guide index and the README layout table) and this close-out. The minor release follows separately. |
+
+### Close-out (#424)
+
+Where the delivery departs from or adds to D1–D7:
+
+- **Noisy tolerances (D2, D3).** Both noisy levels put 10% depolarizing after every
+  one- and two-qubit gate. `fragile-bell`: reference solution 0.025 from the target,
+  tolerance 0.045, the losing H, CX, Z, Z 0.06775. `fragile-ghz`: 0.06, 0.08 and 0.098475
+  for a GHZ whose first CX is built from H, CZ, H (#399).
+- **A shared session builder (D3, D4).** `Level::session(seed)` builds the level's
+  state-vector or density-matrix session, so `evaluate` (with seed 0) and the binding's
+  `measure` cannot drift apart; noiseless levels still run on `Session::new(n, 0)` bit
+  for bit (#404).
+- **The window (D4).** `chapters()` returns each chapter's level indices beside its ids,
+  so the window needs no lookup. The "fidelity hint" is a floor, the product of `1 − p`
+  over the placed gates, not an estimate. The board's slots shrink on the 7-column,
+  3-qubit level so it fits the 1000×640 window (#404).
+- **Director API (D5).** Beyond the design, free functions with a `_with_decoherence`
+  suffix for intent circuits, distributions and decisions, alone and in packs, and a
+  `DecoherenceLengthMismatch` error when the free pack functions get fewer or more
+  strengths than dispositions. `rayon`, already in the workspace, enters
+  `qcore-director` as a dev-dependency only, for the thread-count test (#411).
+- **Both pack strengths (D6).** D6 named `ALARM_PACK_STRENGTH`; `PACK_STRENGTH` followed
+  the same row (0.7), so bigger alarm packs are not also tighter ones (#418).
+- **The seed-42 digest (D7).** The headless check's director digest leaves out the log's
+  `version` line, which records the Q-Core version and had made the old pin stale on
+  `main` (#418).
+- **Rules 3 (D8, slice 6).** The play-test's one round of changes was the stairs heal,
+  `RULES_VERSION` 2 → 3 (#422).
+- **Human play (D7).** The dungeon was played on rules 2, including the storm floor of
+  seed 2 (one run saved, others played but not saved), and again on rules 3. The puzzle
+  window was not played: the owner skipped it as a game nobody would play, so the
+  exit criterion "human play of the puzzle window" is not met and whether the Noise
+  chapter reads to a player is unchecked; the headless check (89 PASS) is the only
+  evidence for the window.
+- **Mutation checks (D7).** Each listed mutation failed a check and was reverted: noisy
+  levels on the state vector and a tolerance that admits the loser (#399); `measure` on
+  the state vector and `level_info` without `noise` (#404); `d/4` without the `(1 − d)`
+  factor, `d = 0` on the new path for singles and packs, `replay` skipping the
+  `decoherence` line, followers ignoring their `d` (#411); no `set_decoherence` call, the
+  rules-1 Brute, `PACK_STRENGTH` 0.5 (#418); `STAIRS_HEAL = 0` (#422).
+- **Unchanged.** No change to the IR, a backend, `run`, the OpenQASM 3 subset or counts
+  per seed of existing circuits; no new external dependency in the workspace or the
+  binding's manifest; the Python binding is untouched.
 
 ### Slice 5: dungeon rules 2 (#416)
 
