@@ -5,7 +5,7 @@
 use super::{
     check_start, dcsrch, dot, finish, invalid, max_norm, non_negative, strong_wolfe_search_from,
     tolerance_stop, DcsrchOptions, Evaluation, Evaluator, Failure, OptimizeError, OptimizeResult,
-    Optimizer, SecondOrder, Step, StopReason,
+    Optimizer, Request, RequestedCost, SecondOrder, Step, StopReason,
 };
 use crate::linalg::symmetric_mul_vec;
 
@@ -165,9 +165,9 @@ struct Trial {
 }
 
 impl Optimizer for NewtonCg {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         self.check_options()?;
@@ -183,7 +183,7 @@ impl Optimizer for NewtonCg {
             stpmin: AMIN,
             stpmax: AMAX,
         };
-        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut ev = Evaluator::new(cost, n);
         let mut x = start.to_vec();
         let (mut value, mut gradient, mut hessian) =
             ev.call_second_order(&x, SecondOrder::Hessian)?;
@@ -196,6 +196,7 @@ impl Optimizer for NewtonCg {
                 iteration: k,
                 value,
                 gradient_norm: Some(grad_norm),
+                shots: ev.shots,
             });
             let stop = (k == self.max_iterations)
                 .then_some(StopReason::MaxIterations)
@@ -216,7 +217,7 @@ impl Optimizer for NewtonCg {
                     )
                 });
             if let Some(reason) = stop {
-                return Ok(finish(x, value, k, ev.count, reason, history));
+                return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
 
             let Some(p) = truncated_cg(&gradient, &hessian, cg_steps) else {
@@ -227,6 +228,7 @@ impl Optimizer for NewtonCg {
                     ev.count,
                     StopReason::MaxIterations,
                     history,
+                    ev.shots,
                 ));
             };
             let derphi0 = dot(&gradient, &p);
@@ -245,7 +247,7 @@ impl Optimizer for NewtonCg {
                 let candidate: Vec<f64> =
                     x.iter().zip(&p).map(|(xi, pi)| xi + alpha * pi).collect();
                 if candidate != last.x {
-                    let evaluation = ev.evaluate(&candidate)?;
+                    let evaluation = ev.evaluate(&candidate, &Request::with_gradient())?;
                     let trial_gradient = ev.checked_gradient(evaluation.gradient)?;
                     last = Trial {
                         x: candidate,
@@ -288,16 +290,16 @@ impl Optimizer for NewtonCg {
                     ev.count,
                     StopReason::MaxIterations,
                     history,
+                    ev.shots,
                 ));
             };
             let update: Vec<f64> = p.iter().map(|pi| alpha * pi).collect();
             let update_l1norm = l1_norm(&update);
-            let parts = ev.second_order_parts(
+            let parts = ev.complete_second_order(
+                &trial.x,
                 Evaluation {
-                    value: trial.value,
-                    gradient: Some(trial.gradient),
-                    metric: None,
                     hessian: trial.hessian,
+                    ..Evaluation::with_gradient(trial.value, trial.gradient)
                 },
                 SecondOrder::Hessian,
             )?;
@@ -310,6 +312,7 @@ impl Optimizer for NewtonCg {
                     iteration: k,
                     value,
                     gradient_norm: Some(max_norm(&gradient)),
+                    shots: ev.shots,
                 });
                 return Ok(finish(
                     x,
@@ -318,6 +321,7 @@ impl Optimizer for NewtonCg {
                     ev.count,
                     StopReason::StepTolerance,
                     history,
+                    ev.shots,
                 ));
             }
         }

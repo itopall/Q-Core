@@ -38,6 +38,14 @@ pub struct Evaluation {
     /// The Hessian, row-major `P × P`, or `None`. Read only by the Newton optimizer
     /// (`docs/natural-gradient-newton.md` D1), which reads its lower triangle.
     pub hessian: Option<Vec<f64>>,
+    /// Shots this evaluation spent, when the cost reports them
+    /// (`docs/shot-aware-optimization.md` D3).
+    pub shots: Option<u64>,
+    /// The standard error of `value`, when the cost estimates it from shots.
+    pub value_std_error: Option<f64>,
+    /// The standard error of each gradient component (`P` entries), when the cost
+    /// estimates the gradient from shots.
+    pub gradient_std_errors: Option<Vec<f64>>,
 }
 
 impl Evaluation {
@@ -48,6 +56,9 @@ impl Evaluation {
             gradient: None,
             metric: None,
             hessian: None,
+            shots: None,
+            value_std_error: None,
+            gradient_std_errors: None,
         }
     }
 
@@ -58,6 +69,9 @@ impl Evaluation {
             gradient: Some(gradient),
             metric: None,
             hessian: None,
+            shots: None,
+            value_std_error: None,
+            gradient_std_errors: None,
         }
     }
 
@@ -68,6 +82,9 @@ impl Evaluation {
             gradient: Some(gradient),
             metric: Some(metric),
             hessian: None,
+            shots: None,
+            value_std_error: None,
+            gradient_std_errors: None,
         }
     }
 
@@ -78,6 +95,98 @@ impl Evaluation {
             gradient: Some(gradient),
             metric: None,
             hessian: Some(hessian),
+            shots: None,
+            value_std_error: None,
+            gradient_std_errors: None,
+        }
+    }
+
+    /// This evaluation with the shots it spent.
+    pub fn with_shots(self, shots: u64) -> Self {
+        Self {
+            shots: Some(shots),
+            ..self
+        }
+    }
+
+    /// This evaluation with the standard errors of its value and gradient components.
+    pub fn with_std_errors(
+        self,
+        value_std_error: Option<f64>,
+        gradient_std_errors: Option<Vec<f64>>,
+    ) -> Self {
+        Self {
+            value_std_error,
+            gradient_std_errors,
+            ..self
+        }
+    }
+}
+
+/// A cost function that receives a [`Request`] with every call
+/// (`docs/shot-aware-optimization.md` D1).
+pub type RequestedCost<'a, E> = dyn FnMut(&[f64], &Request) -> Result<Evaluation, E> + 'a;
+
+/// What an optimizer asks of one cost evaluation (`docs/shot-aware-optimization.md`
+/// D1). The value is always requested. A cost may return more than it was asked (the
+/// optimizer ignores or reuses it) but not less: a missing requested part fails as
+/// [`OptimizeError::GradientRequired`], [`OptimizeError::MetricRequired`] or
+/// [`OptimizeError::HessianRequired`]. Shots are a request, not a contract: the
+/// optimizer reads only what the cost reports in [`Evaluation::shots`].
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Request {
+    pub gradient: bool,
+    pub metric: bool,
+    pub hessian: bool,
+    /// Shots for the value's estimate; `None`: the cost chooses.
+    pub value_shots: Option<u64>,
+    /// Shots per gradient component (`P` entries); `None`: the cost chooses.
+    pub gradient_shots: Option<Vec<u64>>,
+}
+
+impl Request {
+    /// The value only.
+    pub fn value() -> Self {
+        Self::default()
+    }
+
+    /// The value and the gradient.
+    pub fn with_gradient() -> Self {
+        Self {
+            gradient: true,
+            ..Self::default()
+        }
+    }
+
+    /// This request with the gradient asked for or not.
+    pub fn gradient(self, gradient: bool) -> Self {
+        Self { gradient, ..self }
+    }
+
+    /// This request with the metric tensor asked for or not.
+    pub fn metric(self, metric: bool) -> Self {
+        Self { metric, ..self }
+    }
+
+    /// This request with the Hessian asked for or not.
+    pub fn hessian(self, hessian: bool) -> Self {
+        Self { hessian, ..self }
+    }
+
+    /// This request with shots for the value.
+    pub fn with_value_shots(self, shots: Option<u64>) -> Self {
+        Self {
+            value_shots: shots,
+            ..self
+        }
+    }
+
+    /// This request with shots per gradient component.
+    pub fn with_gradient_shots(self, shots: Option<Vec<u64>>) -> Self {
+        Self {
+            gradient_shots: shots,
+            ..self
         }
     }
 }
@@ -107,6 +216,9 @@ pub enum StopReason {
     /// Newton-CG: the step just taken has `‖Δx‖₁ ≤ P · step_tolerance` (SciPy's `xtol`
     /// test, `docs/newton-cg-lbfgsb.md` D1).
     StepTolerance,
+    /// The next iteration's requested shots would pass the optimizer's `shot_budget`
+    /// (`docs/shot-aware-optimization.md` D6).
+    ShotBudget,
 }
 
 /// One entry of [`OptimizeResult::history`].
@@ -119,6 +231,9 @@ pub struct Step {
     pub value: f64,
     /// `‖g‖∞`, or `None` for SPSA.
     pub gradient_norm: Option<f64>,
+    /// Shots the cost reported up to and including this step, or `None` once one
+    /// evaluation reported none (`docs/shot-aware-optimization.md` D3).
+    pub shots: Option<u64>,
 }
 
 /// The outcome of a run.
@@ -130,13 +245,17 @@ pub struct OptimizeResult {
     pub value: f64,
     /// Steps taken.
     pub iterations: usize,
-    /// Calls of the cost function.
+    /// Calls of the cost function, including the follow-up calls that fetch the parts
+    /// an accepted trial point lacks (`docs/shot-aware-optimization.md` D2).
     pub evaluations: usize,
     /// `true` when the run stopped on a tolerance (never for SPSA).
     pub converged: bool,
     pub reason: StopReason,
     /// One entry per iteration, the start included.
     pub history: Vec<Step>,
+    /// Shots the cost reported over the run, follow-up calls included, or `None` when
+    /// one evaluation reported none (`docs/shot-aware-optimization.md` D3).
+    pub shots: Option<u64>,
 }
 
 /// Why a run failed.
@@ -161,6 +280,11 @@ pub enum OptimizeError<E> {
     NonFinite,
     /// An option out of range, or an empty start.
     InvalidOptions(String),
+    /// A shot-adaptive optimizer got a gradient without standard errors
+    /// (`docs/shot-aware-optimization.md` D3).
+    StdErrorRequired,
+    /// QN-SPSA was run without a fidelity (`docs/shot-aware-optimization.md` D5).
+    FidelityRequired,
 }
 
 impl<E: fmt::Display> fmt::Display for OptimizeError<E> {
@@ -179,6 +303,10 @@ impl<E: fmt::Display> fmt::Display for OptimizeError<E> {
             }
             Self::NonFinite => write!(f, "a parameter, value or gradient is not finite"),
             Self::InvalidOptions(m) => write!(f, "invalid options: {m}"),
+            Self::StdErrorRequired => {
+                write!(f, "this optimizer needs the gradient's standard errors")
+            }
+            Self::FidelityRequired => write!(f, "this optimizer needs a fidelity"),
         }
     }
 }
@@ -246,12 +374,24 @@ impl Bounds {
 
 /// A minimizer of a cost function over a parameter vector.
 pub trait Optimizer {
-    /// Minimizes `cost` from `start`. The cost function is called at least once.
+    /// Minimizes `cost` from `start`, telling the cost what each evaluation needs
+    /// (`docs/shot-aware-optimization.md` D1, D2). The cost function is called at least
+    /// once.
+    fn minimize_requested<E>(
+        &self,
+        cost: &mut RequestedCost<'_, E>,
+        start: &[f64],
+    ) -> Result<OptimizeResult, OptimizeError<E>>;
+
+    /// Minimizes a cost that ignores requests from `start`. The cost function is
+    /// called at least once.
     fn minimize<E>(
         &self,
         cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
         start: &[f64],
-    ) -> Result<OptimizeResult, OptimizeError<E>>;
+    ) -> Result<OptimizeResult, OptimizeError<E>> {
+        self.minimize_requested(&mut |x: &[f64], _: &Request| cost(x), start)
+    }
 }
 
 type Failure<E> = OptimizeError<E>;
@@ -344,11 +484,14 @@ fn projected_max_norm(x: &[f64], gradient: &[f64], bounds: &Bounds) -> f64 {
     m
 }
 
-/// Calls the cost function, counts the calls and checks what comes back.
+/// Calls the cost function with a request per call, counts the calls, sums the shots
+/// the cost reports and checks what comes back (`docs/shot-aware-optimization.md` D2).
 struct Evaluator<'a, E> {
-    cost: &'a mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+    cost: &'a mut RequestedCost<'a, E>,
     n: usize,
     count: usize,
+    /// The running sum of reported shots; `None` once one evaluation reported none.
+    shots: Option<u64>,
 }
 
 /// The second-order part an optimizer reads from an [`Evaluation`].
@@ -358,12 +501,57 @@ enum SecondOrder {
     Hessian,
 }
 
+impl SecondOrder {
+    /// The request for an iterate: value, gradient and this part.
+    fn request(self) -> Request {
+        Request::with_gradient()
+            .metric(self == SecondOrder::Metric)
+            .hessian(self == SecondOrder::Hessian)
+    }
+
+    fn is_missing(self, evaluation: &Evaluation) -> bool {
+        match self {
+            SecondOrder::Metric => evaluation.metric.is_none(),
+            SecondOrder::Hessian => evaluation.hessian.is_none(),
+        }
+    }
+}
+
+impl<'a, E> Evaluator<'a, E> {
+    fn new(cost: &'a mut RequestedCost<'a, E>, n: usize) -> Self {
+        Self {
+            cost,
+            n,
+            count: 0,
+            shots: Some(0),
+        }
+    }
+}
+
 impl<E> Evaluator<'_, E> {
     /// The value, and the gradient when `need_gradient` (an empty vector otherwise).
     fn call(&mut self, x: &[f64], need_gradient: bool) -> Result<(f64, Vec<f64>), Failure<E>> {
-        let evaluation = self.evaluate(x)?;
+        let request = Request::value().gradient(need_gradient);
+        let evaluation = self.evaluate(x, &request)?;
         if !need_gradient {
             return Ok((evaluation.value, Vec::new()));
+        }
+        let gradient = self.checked_gradient(evaluation.gradient)?;
+        Ok((evaluation.value, gradient))
+    }
+
+    /// The value and gradient of a trial point that was evaluated for its value only
+    /// and has been accepted: the trial's own gradient when the cost returned one,
+    /// otherwise one follow-up call at `x` for the gradient alone. The value stays the
+    /// trial's.
+    fn complete_gradient(
+        &mut self,
+        x: &[f64],
+        mut evaluation: Evaluation,
+    ) -> Result<(f64, Vec<f64>), Failure<E>> {
+        if evaluation.gradient.is_none() {
+            let more = self.evaluate(x, &Request::with_gradient())?;
+            evaluation.gradient = more.gradient;
         }
         let gradient = self.checked_gradient(evaluation.gradient)?;
         Ok((evaluation.value, gradient))
@@ -376,13 +564,42 @@ impl<E> Evaluator<'_, E> {
         x: &[f64],
         need: SecondOrder,
     ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
-        let evaluation = self.evaluate(x)?;
+        let evaluation = self.evaluate(x, &need.request())?;
         self.second_order_parts(evaluation, need)
     }
 
-    /// The checked value, gradient and metric or Hessian of an evaluation already made:
-    /// a line-search trial is evaluated first and checked only once it is accepted
-    /// (`docs/natural-gradient-newton.md` D2).
+    /// The checked parts of an accepted trial point at `x`: what the trial's
+    /// evaluation already carries, and one follow-up call requesting only the parts it
+    /// lacks (`docs/shot-aware-optimization.md` D2). The value stays the trial's. A
+    /// cost that ignores requests returns every part, so no follow-up call happens.
+    fn complete_second_order(
+        &mut self,
+        x: &[f64],
+        mut evaluation: Evaluation,
+        need: SecondOrder,
+    ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
+        let need_gradient = evaluation.gradient.is_none();
+        let need_matrix = need.is_missing(&evaluation);
+        if need_gradient || need_matrix {
+            let request = Request::value()
+                .gradient(need_gradient)
+                .metric(need_matrix && need == SecondOrder::Metric)
+                .hessian(need_matrix && need == SecondOrder::Hessian);
+            let more = self.evaluate(x, &request)?;
+            if need_gradient {
+                evaluation.gradient = more.gradient;
+            }
+            if need_matrix {
+                match need {
+                    SecondOrder::Metric => evaluation.metric = more.metric,
+                    SecondOrder::Hessian => evaluation.hessian = more.hessian,
+                }
+            }
+        }
+        self.second_order_parts(evaluation, need)
+    }
+
+    /// The checked value, gradient and metric or Hessian of an evaluation already made.
     fn second_order_parts(
         &self,
         evaluation: Evaluation,
@@ -406,13 +623,18 @@ impl<E> Evaluator<'_, E> {
         Ok((evaluation.value, gradient, matrix))
     }
 
-    /// One counted call of the cost at a finite `x`, with a finite value.
-    fn evaluate(&mut self, x: &[f64]) -> Result<Evaluation, Failure<E>> {
+    /// One counted call of the cost at a finite `x` with `request`, with a finite
+    /// value; its reported shots join the running sum.
+    fn evaluate(&mut self, x: &[f64], request: &Request) -> Result<Evaluation, Failure<E>> {
         if x.iter().any(|v| !v.is_finite()) {
             return Err(OptimizeError::NonFinite);
         }
         self.count += 1;
-        let evaluation = (self.cost)(x).map_err(OptimizeError::Cost)?;
+        let evaluation = (self.cost)(x, request).map_err(OptimizeError::Cost)?;
+        self.shots = match (self.shots, evaluation.shots) {
+            (Some(total), Some(spent)) => Some(total.saturating_add(spent)),
+            _ => None,
+        };
         if !evaluation.value.is_finite() {
             return Err(OptimizeError::NonFinite);
         }
@@ -473,12 +695,14 @@ fn finish(
     evaluations: usize,
     reason: StopReason,
     history: Vec<Step>,
+    shots: Option<u64>,
 ) -> OptimizeResult {
     OptimizeResult {
         x,
         value,
         iterations,
         evaluations,
+        shots,
         converged: matches!(
             reason,
             StopReason::GradientTolerance
@@ -517,9 +741,9 @@ impl Default for GradientDescent {
 }
 
 impl Optimizer for GradientDescent {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         positive("learning_rate", self.learning_rate)?;
@@ -529,11 +753,7 @@ impl Optimizer for GradientDescent {
         check_start(start)?;
         check_bounds(self.bounds.as_ref(), start)?;
 
-        let mut ev = Evaluator {
-            cost,
-            n: start.len(),
-            count: 0,
-        };
+        let mut ev = Evaluator::new(cost, start.len());
         let mut x = start.to_vec();
         let mut velocity = vec![0.0; x.len()];
         let mut history = Vec::new();
@@ -549,6 +769,7 @@ impl Optimizer for GradientDescent {
                 iteration: k,
                 value,
                 gradient_norm: Some(grad_norm),
+                shots: ev.shots,
             });
             let stop = tolerance_stop(
                 k,
@@ -560,7 +781,7 @@ impl Optimizer for GradientDescent {
             )
             .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
             if let Some(reason) = stop {
-                return Ok(finish(x, value, k, ev.count, reason, history));
+                return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
             if let Some(bounds) = &self.bounds {
                 for (((xi, vi), gi), (&lo, &hi)) in x
@@ -616,9 +837,9 @@ impl Default for Adam {
 }
 
 impl Optimizer for Adam {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         positive("learning_rate", self.learning_rate)?;
@@ -630,11 +851,7 @@ impl Optimizer for Adam {
         check_start(start)?;
         check_bounds(self.bounds.as_ref(), start)?;
 
-        let mut ev = Evaluator {
-            cost,
-            n: start.len(),
-            count: 0,
-        };
+        let mut ev = Evaluator::new(cost, start.len());
         let mut x = start.to_vec();
         let mut first = vec![0.0; x.len()];
         let mut second = vec![0.0; x.len()];
@@ -653,6 +870,7 @@ impl Optimizer for Adam {
                 iteration: k,
                 value,
                 gradient_norm: Some(grad_norm),
+                shots: ev.shots,
             });
             let stop = tolerance_stop(
                 k,
@@ -664,7 +882,7 @@ impl Optimizer for Adam {
             )
             .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
             if let Some(reason) = stop {
-                return Ok(finish(x, value, k, ev.count, reason, history));
+                return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
             b1t *= self.beta1;
             b2t *= self.beta2;
@@ -739,9 +957,9 @@ const ARMIJO: f64 = 1e-4;
 const CURVATURE: f64 = 1e-10;
 
 impl Optimizer for Lbfgs {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         if self.memory == 0 {
@@ -751,11 +969,7 @@ impl Optimizer for Lbfgs {
         non_negative("value_tolerance", self.value_tolerance)?;
         check_start(start)?;
 
-        let mut ev = Evaluator {
-            cost,
-            n: start.len(),
-            count: 0,
-        };
+        let mut ev = Evaluator::new(cost, start.len());
         let mut x = start.to_vec();
         let (mut value, mut gradient) = ev.call(&x, true)?;
         // Pairs (s, y, 1/sᵀy), oldest first.
@@ -769,6 +983,7 @@ impl Optimizer for Lbfgs {
                 iteration: k,
                 value,
                 gradient_norm: Some(grad_norm),
+                shots: ev.shots,
             });
             let stop = tolerance_stop(
                 k,
@@ -780,7 +995,7 @@ impl Optimizer for Lbfgs {
             )
             .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
             if let Some(reason) = stop {
-                return Ok(finish(x, value, k, ev.count, reason, history));
+                return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
 
             let mut direction = two_loop(&gradient, &pairs);
@@ -806,8 +1021,9 @@ impl Optimizer for Lbfgs {
                             .zip(&direction)
                             .map(|(xi, di)| xi + alpha * di)
                             .collect();
-                        let (v, g) = ev.call(&candidate, true)?;
-                        if v <= value + ARMIJO * alpha * slope {
+                        let evaluation = ev.evaluate(&candidate, &Request::value())?;
+                        if evaluation.value <= value + ARMIJO * alpha * slope {
+                            let (v, g) = ev.complete_gradient(&candidate, evaluation)?;
                             accepted = Some((candidate, v, g));
                             break;
                         }
@@ -843,6 +1059,7 @@ impl Optimizer for Lbfgs {
                     ev.count,
                     StopReason::MaxIterations,
                     history,
+                    ev.shots,
                 ));
             };
 
@@ -1238,11 +1455,8 @@ impl Spsa {
         let Some(calibration) = &self.calibration else {
             return Ok(self.clone());
         };
-        let mut ev = Evaluator {
-            cost,
-            n: start.len(),
-            count: 0,
-        };
+        let mut cost = |x: &[f64], _: &Request| cost(x);
+        let mut ev = Evaluator::new(&mut cost, start.len());
         let a = self.calibrate(calibration, &mut ev, start)?;
         Ok(Spsa {
             a,
@@ -1253,9 +1467,9 @@ impl Spsa {
 }
 
 impl Optimizer for Spsa {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         if self.calibration.is_none() {
@@ -1263,11 +1477,7 @@ impl Optimizer for Spsa {
         }
         self.check_options(start)?;
 
-        let mut ev = Evaluator {
-            cost,
-            n: start.len(),
-            count: 0,
-        };
+        let mut ev = Evaluator::new(cost, start.len());
         let gain = match &self.calibration {
             Some(calibration) => self.calibrate(calibration, &mut ev, start)?,
             None => self.a,
@@ -1313,6 +1523,7 @@ impl Optimizer for Spsa {
                 iteration: k,
                 value: value_sum / (2.0 * rf),
                 gradient_norm: None,
+                shots: ev.shots,
             });
             match bounds {
                 Some(bounds) => {
@@ -1336,6 +1547,7 @@ impl Optimizer for Spsa {
             iteration: self.max_iterations,
             value,
             gradient_norm: None,
+            shots: ev.shots,
         });
         Ok(finish(
             x,
@@ -1344,6 +1556,7 @@ impl Optimizer for Spsa {
             ev.count,
             StopReason::MaxIterations,
             history,
+            ev.shots,
         ))
     }
 }
@@ -1603,12 +1816,12 @@ pub struct Simplex {
 }
 
 impl Optimizer for NelderMead {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
-        self.minimize_with_simplex(cost, start)
+        self.minimize_with_simplex_requested(cost, start)
             .map(|(result, _)| result)
     }
 }
@@ -1619,6 +1832,16 @@ impl NelderMead {
     pub fn minimize_with_simplex<E>(
         &self,
         cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        start: &[f64],
+    ) -> Result<(OptimizeResult, Simplex), OptimizeError<E>> {
+        self.minimize_with_simplex_requested(&mut |x: &[f64], _: &Request| cost(x), start)
+    }
+
+    /// [`Optimizer::minimize_requested`], also returning the final simplex
+    /// (`docs/shot-aware-optimization.md` D1).
+    pub fn minimize_with_simplex_requested<E>(
+        &self,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<(OptimizeResult, Simplex), OptimizeError<E>> {
         non_negative("xatol", self.xatol)?;
@@ -1647,7 +1870,7 @@ impl NelderMead {
         }
         let coefficients = SimplexCoefficients::new(self.adaptive, n);
 
-        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut ev = Evaluator::new(cost, n);
         let mut fsim = Vec::with_capacity(n + 1);
         for vertex in &sim {
             fsim.push(ev.call(vertex, false)?.0);
@@ -1657,6 +1880,7 @@ impl NelderMead {
             iteration: 0,
             value: fsim[0],
             gradient_norm: None,
+            shots: ev.shots,
         }];
         let mut k = 0;
         loop {
@@ -1677,7 +1901,15 @@ impl NelderMead {
                     .then_some(StopReason::SimplexTolerance)
             };
             if let Some(reason) = stop {
-                let result = finish(sim[0].clone(), fsim[0], k, ev.count, reason, history);
+                let result = finish(
+                    sim[0].clone(),
+                    fsim[0],
+                    k,
+                    ev.count,
+                    reason,
+                    history,
+                    ev.shots,
+                );
                 return Ok((
                     result,
                     Simplex {
@@ -1701,6 +1933,7 @@ impl NelderMead {
                     iteration: k,
                     value: fsim[0],
                     gradient_norm: None,
+                    shots: ev.shots,
                 });
             }
         }
@@ -1748,9 +1981,9 @@ impl Default for Qng {
 }
 
 impl Optimizer for Qng {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         positive("learning_rate", self.learning_rate)?;
@@ -1760,7 +1993,7 @@ impl Optimizer for Qng {
         check_start(start)?;
 
         let n = start.len();
-        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut ev = Evaluator::new(cost, n);
         let mut x = start.to_vec();
         let (mut value, mut gradient, mut metric) =
             ev.call_second_order(&x, SecondOrder::Metric)?;
@@ -1773,6 +2006,7 @@ impl Optimizer for Qng {
                 iteration: k,
                 value,
                 gradient_norm: Some(grad_norm),
+                shots: ev.shots,
             });
             let stop = tolerance_stop(
                 k,
@@ -1784,7 +2018,7 @@ impl Optimizer for Qng {
             )
             .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
             if let Some(reason) = stop {
-                return Ok(finish(x, value, k, ev.count, reason, history));
+                return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
 
             // `(g + εI) d = ∇f`, in the order of `natural_gradient` (D3).
@@ -1805,9 +2039,10 @@ impl Optimizer for Qng {
                         .zip(&direction)
                         .map(|(xi, di)| xi - alpha * di)
                         .collect();
-                    let evaluation = ev.evaluate(&candidate)?;
+                    let evaluation = ev.evaluate(&candidate, &Request::value())?;
                     if evaluation.value <= value - ARMIJO * alpha * slope {
-                        let parts = ev.second_order_parts(evaluation, SecondOrder::Metric)?;
+                        let parts =
+                            ev.complete_second_order(&candidate, evaluation, SecondOrder::Metric)?;
                         accepted = Some((candidate, parts));
                         break;
                     }
@@ -1821,6 +2056,7 @@ impl Optimizer for Qng {
                         ev.count,
                         StopReason::MaxIterations,
                         history,
+                        ev.shots,
                     ));
                 };
                 step
@@ -1907,9 +2143,9 @@ fn damped_cholesky(hessian: &[f64], n: usize) -> Result<Vec<f64>, usize> {
 }
 
 impl Optimizer for Newton {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         non_negative("gradient_tolerance", self.gradient_tolerance)?;
@@ -1917,7 +2153,7 @@ impl Optimizer for Newton {
         check_start(start)?;
 
         let n = start.len();
-        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut ev = Evaluator::new(cost, n);
         let mut x = start.to_vec();
         let (mut value, mut gradient, mut hessian) =
             ev.call_second_order(&x, SecondOrder::Hessian)?;
@@ -1930,6 +2166,7 @@ impl Optimizer for Newton {
                 iteration: k,
                 value,
                 gradient_norm: Some(grad_norm),
+                shots: ev.shots,
             });
             let stop = tolerance_stop(
                 k,
@@ -1941,7 +2178,7 @@ impl Optimizer for Newton {
             )
             .or((k == self.max_iterations).then_some(StopReason::MaxIterations));
             if let Some(reason) = stop {
-                return Ok(finish(x, value, k, ev.count, reason, history));
+                return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
 
             let l = damped_cholesky(&hessian, n)
@@ -1958,9 +2195,10 @@ impl Optimizer for Newton {
                     .zip(&direction)
                     .map(|(xi, pi)| xi + alpha * pi)
                     .collect();
-                let evaluation = ev.evaluate(&candidate)?;
+                let evaluation = ev.evaluate(&candidate, &Request::value())?;
                 if evaluation.value <= value + ARMIJO * alpha * slope {
-                    let parts = ev.second_order_parts(evaluation, SecondOrder::Hessian)?;
+                    let parts =
+                        ev.complete_second_order(&candidate, evaluation, SecondOrder::Hessian)?;
                     accepted = Some((candidate, parts));
                     break;
                 }
@@ -1974,6 +2212,7 @@ impl Optimizer for Newton {
                     ev.count,
                     StopReason::MaxIterations,
                     history,
+                    ev.shots,
                 ));
             };
             previous = value;
@@ -1994,12 +2233,9 @@ mod tests {
         evaluation: Evaluation,
         need: SecondOrder,
     ) -> Result<(f64, Vec<f64>, Vec<f64>), OptimizeError<Infallible>> {
-        let mut cost = |_: &[f64]| -> Result<Evaluation, Infallible> { Ok(evaluation.clone()) };
-        let mut ev = Evaluator {
-            cost: &mut cost,
-            n: 2,
-            count: 0,
-        };
+        let mut cost =
+            |_: &[f64], _: &Request| -> Result<Evaluation, Infallible> { Ok(evaluation.clone()) };
+        let mut ev = Evaluator::new(&mut cost, 2);
         ev.call_second_order(&[0.0, 0.0], need)
     }
 

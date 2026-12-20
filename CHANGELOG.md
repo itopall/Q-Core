@@ -7,6 +7,35 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- Cost requests (M27 slice 1, `docs/shot-aware-optimization.md` D1–D3): every optimizer
+  now tells the cost what each evaluation needs through `Optimizer::minimize_requested`
+  and a `Request` (gradient, metric, Hessian, shots for the value and per gradient
+  component). Line-search and trust-region trials ask for the value only (value and
+  gradient for the Wolfe searches); an accepted trial that lacks a part gets one
+  follow-up call for just that part, so a request-aware cost computes Hessians and
+  metrics only at iterates. `minimize` keeps its signature as a wrapper whose cost
+  ignores the request: such a cost returns every part, no follow-up call happens, and
+  every optimizer gives the same result bit for bit.
+  `NelderMead::minimize_with_simplex_requested` is the twin of `minimize_with_simplex`,
+  and `RequestedCost` names the request-taking cost type.
+  `Evaluation` gains `shots`, `value_std_error` and `gradient_std_errors` (with
+  `with_shots` and `with_std_errors`); `Step` and `OptimizeResult` gain `shots`, the
+  running sum of reported shots, or `None` once a call reported none
+  ([#431](https://github.com/itopall/Q-Core/issues/431)).
+
+### Changed
+
+- Breaking: `Optimizer`'s required method is now `minimize_requested`, and `minimize` is
+  provided. A type outside Q-Core that implements `Optimizer` renames its `minimize`
+  and takes the extra `&Request` argument. `Evaluation`, `Step` and `OptimizeResult`
+  gain public fields (struct literals need them), and `OptimizeError`
+  (`StdErrorRequired`, `FidelityRequired`) and `StopReason` (`ShotBudget`) gain
+  variants that exhaustive matches must cover; the Python module reports
+  `"shot_budget"` as a reason
+  ([#431](https://github.com/itopall/Q-Core/issues/431)).
+
 ## [0.18.0] — 2026-12-20
 
 Milestones M25 and M26 ship. M25 adds Newton-CG, trust-region Newton-CG and L-BFGS-B

@@ -14,8 +14,8 @@
 
 use super::{
     check_bounds, check_start, dcsrch::Dcsrch, finish, invalid, max_norm, non_negative, Bounds,
-    DcsrchOptions, DcsrchTask, Evaluation, Evaluator, Failure, OptimizeError, OptimizeResult,
-    Optimizer, Step, StopReason,
+    DcsrchOptions, DcsrchTask, Evaluator, Failure, OptimizeError, OptimizeResult, Optimizer,
+    RequestedCost, Step, StopReason,
 };
 
 /// L-BFGS-B (`docs/newton-cg-lbfgsb.md` D5), as SciPy's `minimize(method="L-BFGS-B")`:
@@ -1100,9 +1100,9 @@ enum Search {
 }
 
 impl Optimizer for LbfgsB {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         self.check_options(start)?;
@@ -1114,7 +1114,7 @@ impl Optimizer for LbfgsB {
         // SciPy: `factr = ftol / eps`, then `tol = factr · epsmach`.
         let tol = (self.value_tolerance / EPSMACH) * EPSMACH;
 
-        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut ev = Evaluator::new(cost, n);
         let mut x = start.to_vec();
         let mut mem = Memory::new(n, m);
         let mut w = Work {
@@ -1147,6 +1147,7 @@ impl Optimizer for LbfgsB {
             iteration: 0,
             value: f,
             gradient_norm: Some(max_norm(&g)),
+            shots: ev.shots,
         }];
         let mut n_iterations = 0;
         let mut iter = 0usize;
@@ -1162,6 +1163,7 @@ impl Optimizer for LbfgsB {
                 ev.count,
                 StopReason::GradientTolerance,
                 history,
+                ev.shots,
             ));
         }
         loop {
@@ -1299,6 +1301,7 @@ impl Optimizer for LbfgsB {
                             ev.count,
                             StopReason::MaxIterations,
                             history,
+                            ev.shots,
                         ));
                     }
                     mem.reset();
@@ -1317,6 +1320,7 @@ impl Optimizer for LbfgsB {
                 iteration: n_iterations,
                 value: f,
                 gradient_norm: Some(max_norm(&g)),
+                shots: ev.shots,
             });
             let limit = if n_iterations >= self.max_iterations {
                 Some(StopReason::MaxIterations)
@@ -1326,7 +1330,15 @@ impl Optimizer for LbfgsB {
                 None
             };
             if let Some(reason) = limit {
-                return Ok(finish(x, f, n_iterations, ev.count, reason, history));
+                return Ok(finish(
+                    x,
+                    f,
+                    n_iterations,
+                    ev.count,
+                    reason,
+                    history,
+                    ev.shots,
+                ));
             }
 
             // LINE777
@@ -1338,6 +1350,7 @@ impl Optimizer for LbfgsB {
                     ev.count,
                     StopReason::GradientTolerance,
                     history,
+                    ev.shots,
                 ));
             }
             let ddum = fold.abs().max(f.abs()).max(1.0);
@@ -1349,6 +1362,7 @@ impl Optimizer for LbfgsB {
                     ev.count,
                     StopReason::ValueTolerance,
                     history,
+                    ev.shots,
                 ));
             }
             for i in 0..n {
