@@ -13,7 +13,9 @@ Milestones M25 and M26 ship. M25 adds Newton-CG, trust-region Newton-CG and L-BF
 behind the unchanged `Optimizer` trait, in Rust and in Python, each matching SciPy 1.15.3
 point for point. M26 brings noise into the games: the circuit puzzle gets a twelve-level
 campaign whose noisy levels are judged on the density matrix, the director gets
-decoherence on its intent decisions, and the dungeon moves to rules 3. Every existing
+decoherence on its intent decisions, and the dungeon moves to rules 3; the guide's Godot,
+director and dungeon pages describe them, and no person has played the puzzle window
+yet (see Known limitations). Every existing
 optimizer gives the same result bit for bit, counts per seed of existing circuits are
 unchanged, and the director's decisions per seed are unchanged at the default
 decoherence 0. Like 0.17.0, it ships as prebuilt wheels and the sdist attached to the
