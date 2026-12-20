@@ -212,6 +212,9 @@ Building blocks in `qcore_rt`, each deterministic per seed and thread-independen
 3. Metric estimate from four fidelities with the reference point `x`:
    `δF = F(x, x + c_kΔ₁ + c_kΔ₂) − F(x, x + c_kΔ₁) − F(x, x − c_kΔ₁ + c_kΔ₂) + F(x, x − c_kΔ₁)`,
    `Ĝ = −½ · δF / (2 c_k²) · (Δ₁Δ₂ᵀ + Δ₂Δ₁ᵀ) / 2`.
+   With bounds, the four fidelity points are clipped to the box like the cost's
+   (`x ± c_kΔ₁ + c_kΔ₂` clipped once, after both perturbations; #436, this record named
+   clipping for the cost's points only).
 
 Then, with `ĝ` and `Ĝ` the means over the resamplings:
 
@@ -227,6 +230,8 @@ Then, with `ĝ` and `Ĝ` the means over the resamplings:
   shape `Simplex` uses for its extra input. `Optimizer::minimize(_requested)` on
   `QnSpsa` fails with `FidelityRequired` before any evaluation. `fidelity` and a
   closure over `fidelity_shots` both fit the signature.
+  `QnSpsa::minimize_with_fidelity_requested` is its twin for a request-taking cost
+  (every call requests the value only), as `Simplex`'s methods come in pairs (#436).
 - History, stop and result follow `Spsa`: `Step::value` is the mean of the iteration's
   two perturbed values, the run ends at `max_iterations` (`converged = false`) with one
   final value-only evaluation at `x`. Fidelity calls are not counted in
@@ -326,7 +331,8 @@ from 0, with `s_i = min_shots` at the start and `χ = ξ = 0`:
 - **QN-SPSA.** For a fixed seed, the test replays the `Δ`s from `SeededRng` in D5's
   order and checks the first three iterates against a direct evaluation of D5's
   formulas within `1e-12` (value, `ĝ`, `Ĝ`, `Ḡ`, `M`, step); the Jacobi
-  eigensolver reconstructs random symmetric matrices within `1e-12`; on the VQE
+  eigensolver reconstructs random symmetric matrices within `1e-12` (a unit test in
+  `linalg`, since the solver is crate-private; #436); on the VQE
   example with exact fidelity QN-SPSA reaches the ground energy within `1e-3` at a
   fixed seed (no claim that it beats `Spsa` at every seed).
 - **iCANS.** D6's shot rule on given `g` and `S` sequences equals a direct evaluation

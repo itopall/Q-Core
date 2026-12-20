@@ -15,11 +15,13 @@ mod dcsrch;
 mod icans;
 mod lbfgsb;
 mod newton_cg;
+mod qn_spsa;
 mod trust_ncg;
 
 pub use icans::Icans;
 pub use lbfgsb::LbfgsB;
 pub use newton_cg::NewtonCg;
+pub use qn_spsa::{Fidelity, QnSpsa};
 pub use trust_ncg::TrustNcg;
 
 /// MINPACK-2's `dcsrch` line search (`docs/newton-cg-lbfgsb.md` D3). Public for the
