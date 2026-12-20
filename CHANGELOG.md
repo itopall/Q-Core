@@ -35,6 +35,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   requested parts, and `shot_cost`, which estimates the value and gradient with the
   requested shots and reports shots and standard errors
   ([#433](https://github.com/itopall/Q-Core/issues/433)).
+- `QnSpsa` (M27 slice 4, `docs/shot-aware-optimization.md` D5): quantum-natural SPSA,
+  SPSA's gradient estimate preconditioned by a running average of a
+  simultaneous-perturbation metric estimate from four fidelities per resampling,
+  regularised as `|Ḡ| + βI` (`regularization`, default `1e-2`) through a crate-private
+  cyclic Jacobi eigensolver. It takes `Spsa`'s gains and options (no calibration) and
+  the fidelity through `QnSpsa::minimize_with_fidelity` (or
+  `minimize_with_fidelity_requested`), which `qcore_rt::fidelity` and a closure over
+  `fidelity_shots` both fit; `Optimizer::minimize` on it fails with
+  `OptimizeError::FidelityRequired` before any evaluation
+  ([#436](https://github.com/itopall/Q-Core/issues/436)).
 
 ### Changed
 
