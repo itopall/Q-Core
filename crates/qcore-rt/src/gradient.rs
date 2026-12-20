@@ -6,7 +6,7 @@
 use crate::estimate::{estimate_with_options, EstimateError, EstimateOptions};
 use crate::linalg;
 use crate::optimize::Evaluation;
-use qcore_ir::{Angle, Circuit, Gate, Observable, Op};
+use qcore_ir::{Angle, Circuit, Gate, IrError, Observable, Op};
 use qcore_sim::{Backend, SeededRng, SimError, SimOptions, StateVector};
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -61,6 +61,73 @@ pub fn parameter_shift(
     seed: u64,
     options: EstimateOptions,
 ) -> Result<ShiftGradient, EstimateError> {
+    shift_gradient(
+        backend,
+        circuit,
+        observable,
+        values,
+        &|_| shots,
+        seed,
+        options,
+    )
+    .map(|(gradient, _)| gradient)
+}
+
+/// As [`parameter_shift`], with `shots[i]` shots for every shifted estimate of
+/// parameter `i`'s occurrences (`docs/shot-aware-optimization.md` D4). The seeds are
+/// drawn in the same occurrence order, so with every entry equal to `s` it gives
+/// [`parameter_shift`]'s result for `s` bit for bit.
+///
+/// Fails as [`parameter_shift`] does, and with [`SimError::InvalidParameters`]
+/// (`IrError::ParamCountMismatch`) when `shots` has a length other than `num_params`.
+#[allow(clippy::too_many_arguments)]
+pub fn parameter_shift_per_component(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    observable: &Observable,
+    values: &[f64],
+    shots: &[usize],
+    seed: u64,
+    options: EstimateOptions,
+) -> Result<ShiftGradient, EstimateError> {
+    check_shot_count(circuit, shots.len())?;
+    shift_gradient(
+        backend,
+        circuit,
+        observable,
+        values,
+        &|i| shots[i],
+        seed,
+        options,
+    )
+    .map(|(gradient, _)| gradient)
+}
+
+/// `Ok` when `got` is the circuit's parameter count.
+pub(crate) fn check_shot_count(circuit: &Circuit, got: usize) -> Result<(), SimError> {
+    let expected = circuit.num_params();
+    if got == expected {
+        Ok(())
+    } else {
+        Err(SimError::InvalidParameters(IrError::ParamCountMismatch {
+            expected,
+            got,
+        }))
+    }
+}
+
+/// The parameter-shift gradient with `shots_of(i)` shots per shifted estimate of
+/// parameter `i`, and the shots its estimates spent in total.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shift_gradient(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    observable: &Observable,
+    values: &[f64],
+    shots_of: &dyn Fn(usize) -> usize,
+    seed: u64,
+    options: EstimateOptions,
+) -> Result<(ShiftGradient, u64), EstimateError> {
     if circuit.has_non_unitary() {
         return Err(SimError::NonUnitaryCircuit.into());
     }
@@ -75,12 +142,14 @@ pub fn parameter_shift(
     let num_params = circuit.num_params();
     let mut gradient = vec![0.0; num_params];
     let mut variances = vec![0.0; num_params];
+    let mut spent = 0u64;
     let mut rng = SeededRng::new(seed);
     for (k, op) in circuit.ops().iter().enumerate() {
         let Some(Angle::Param { index, coeff }) = op.angle() else {
             continue;
         };
         let theta = coeff * values[index];
+        let shots = shots_of(index);
         let mut run = |shift: f64| {
             let shifted = with_op_angles(&bound, &[(k, theta + shift)])?;
             estimate_with_options(
@@ -94,14 +163,23 @@ pub fn parameter_shift(
         };
         let plus = run(FRAC_PI_2)?;
         let minus = run(-FRAC_PI_2)?;
+        spent += plus
+            .group_shots
+            .iter()
+            .chain(&minus.group_shots)
+            .map(|&n| n as u64)
+            .sum::<u64>();
         gradient[index] += coeff * (plus.value - minus.value) / 2.0;
         variances[index] +=
             coeff * coeff * (plus.std_error.powi(2) + minus.std_error.powi(2)) / 4.0;
     }
-    Ok(ShiftGradient {
-        gradient,
-        std_errors: variances.into_iter().map(f64::sqrt).collect(),
-    })
+    Ok((
+        ShiftGradient {
+            gradient,
+            std_errors: variances.into_iter().map(f64::sqrt).collect(),
+        },
+        spent,
+    ))
 }
 
 /// Exact `⟨O⟩`, its gradient and its Hessian with respect to every parameter of

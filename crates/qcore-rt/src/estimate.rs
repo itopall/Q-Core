@@ -58,6 +58,19 @@ pub enum Allocation {
     /// one pseudo-shot at the bound, so a group whose few pilot shots all agreed still
     /// gets a share. A group's mean and variance pool its pilot and main shots.
     Variance,
+    /// `shots` in total, each measuring one term drawn with probability `|c_k| / M`,
+    /// `M = Σ_k |c_k|` over the non-identity terms (Rosalin's weighted random sampling,
+    /// `docs/shot-aware-optimization.md` D4). The draws come first, one
+    /// [`SeededRng::next_u64`] per shot from the seed's stream, its top 53 bits mapped to
+    /// `[0, 1)` and then by cumulative probability in term order; each drawn term then
+    /// runs its count of shots in its own circuit, in term order. A shot of term `k` with
+    /// outcome `b = ±1` contributes `M · sign(c_k) · b`; the estimate is the identity
+    /// terms' constant plus the mean contribution (unbiased, per-shot variance
+    /// `M² − (⟨O⟩ − c_I)²`), and its standard error the contributions' sample standard
+    /// deviation over `√shots`. [`Estimate::groups`] counts the drawn terms and
+    /// [`Estimate::group_shots`] gives their shots in term order. The [`Grouping`] is
+    /// ignored: every draw measures one term.
+    Sampled,
 }
 
 /// The order in which terms are offered to the greedy qubit-wise grouping.
@@ -84,6 +97,9 @@ pub enum EstimateError {
     TooFewShots { shots: usize, groups: usize },
     /// The circuit or a backend rejected the run.
     Sim(SimError),
+    /// A cost built by [`crate::shot_cost`] was asked for a metric or Hessian, which it
+    /// cannot estimate from shots (`docs/shot-aware-optimization.md` D4).
+    UnsupportedRequest,
 }
 
 impl fmt::Display for EstimateError {
@@ -95,6 +111,10 @@ impl fmt::Display for EstimateError {
                  per group"
             ),
             EstimateError::Sim(e) => e.fmt(f),
+            EstimateError::UnsupportedRequest => write!(
+                f,
+                "this cost cannot give the requested metric or Hessian from shots"
+            ),
         }
     }
 }
@@ -185,6 +205,9 @@ pub fn estimate_with_options(
         }
         .into());
     }
+    if options.allocation == Allocation::Sampled {
+        return estimate_sampled(backend, circuit, observable, shots, seed);
+    }
     let (constant, groups) = qubit_wise_groups(observable, options.grouping);
     let g = groups.len();
     let too_few = EstimateError::TooFewShots { shots, groups: g };
@@ -236,6 +259,7 @@ pub fn estimate_with_options(
             let plan = split(shots - pilot * g, 0, &sigmas);
             round(&plan, &mut outcomes, &mut group_shots)?;
         }
+        Allocation::Sampled => unreachable!("handled by estimate_sampled above"),
     }
     let (mut value, mut variance) = (constant, 0.0);
     for ((group, o), &n) in groups.iter().zip(&outcomes).zip(&group_shots) {
@@ -247,6 +271,94 @@ pub fn estimate_with_options(
         value,
         std_error: variance.sqrt(),
         groups: g,
+        shots,
+        group_shots,
+    })
+}
+
+/// [`Allocation::Sampled`]: weighted random sampling of terms (Rosalin). The circuit
+/// and observable sizes are already checked.
+fn estimate_sampled(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    observable: &Observable,
+    shots: usize,
+    seed: u64,
+) -> Result<Estimate, EstimateError> {
+    let mut constant = 0.0;
+    let mut terms: Vec<(f64, Group)> = Vec::new();
+    for (c, p) in observable.terms() {
+        let support = p.x_mask() | p.z_mask();
+        if support == 0 {
+            constant += c;
+            continue;
+        }
+        let basis: Vec<(usize, Letter)> = (0..observable.num_qubits())
+            .filter_map(|q| letter(p, q).map(|l| (q, l)))
+            .collect();
+        let mask = (1u64 << basis.len()) - 1;
+        terms.push((
+            *c,
+            Group {
+                basis,
+                terms: vec![(*c, mask)],
+            },
+        ));
+    }
+    if shots < 2 {
+        return Err(EstimateError::TooFewShots {
+            shots,
+            groups: terms.len(),
+        });
+    }
+    let m: f64 = terms.iter().map(|(c, _)| c.abs()).sum();
+    if terms.is_empty() || m == 0.0 {
+        return Ok(Estimate {
+            value: constant,
+            std_error: 0.0,
+            groups: 0,
+            shots,
+            group_shots: Vec::new(),
+        });
+    }
+    let mut rng = SeededRng::new(seed);
+    let mut counts = vec![0usize; terms.len()];
+    for _ in 0..shots {
+        let u = (rng.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64);
+        let mut cumulative = 0.0;
+        // The last term takes any `u` that rounding leaves past the final sum.
+        let mut chosen = terms.len() - 1;
+        for (k, (c, _)) in terms.iter().enumerate() {
+            cumulative += c.abs() / m;
+            if u < cumulative {
+                chosen = k;
+                break;
+            }
+        }
+        counts[chosen] += 1;
+    }
+    // Sum of contributions; each has square M², so the sum of squares is shots · M².
+    let mut sum = 0.0;
+    let mut group_shots = Vec::new();
+    for ((c, group), &n) in terms.iter().zip(&counts) {
+        if n == 0 {
+            continue;
+        }
+        let mut outcomes = BTreeMap::new();
+        sample(backend, &group.circuit(circuit), n, &mut rng, &mut outcomes)?;
+        let scale = m / c.abs();
+        for (&bits, &k) in &outcomes {
+            sum += k as f64 * scale * group.value(bits);
+        }
+        group_shots.push(n);
+    }
+    let n = shots as f64;
+    let mean = sum / n;
+    let variance = ((n * m * m - n * mean * mean) / (n - 1.0)).max(0.0);
+    Ok(Estimate {
+        value: constant + mean,
+        std_error: (variance / n).sqrt(),
+        groups: group_shots.len(),
         shots,
         group_shots,
     })

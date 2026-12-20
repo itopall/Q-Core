@@ -1,19 +1,22 @@
 //! Runtime: batch execution with seeded shots, shot-based expectation estimates,
 //! gradients of expectation values, optimizers, and interactive [`Session`]s.
 
+mod cost;
 mod estimate;
 mod gradient;
 mod linalg;
 pub mod optimize;
 mod session;
 
+pub use cost::{exact_cost, fidelity, fidelity_shots, shot_cost};
 pub use estimate::{
     estimate, estimate_on, estimate_with_noise, estimate_with_options, Allocation, Estimate,
     EstimateError, EstimateOptions, Grouping,
 };
 pub use gradient::{
     gradient, hessian, metric_evaluation, metric_tensor, natural_gradient, parameter_shift,
-    parameter_shift_hessian, Gradient, Hessian, NaturalGradient, ShiftGradient, ShiftHessian,
+    parameter_shift_hessian, parameter_shift_per_component, Gradient, Hessian, NaturalGradient,
+    ShiftGradient, ShiftHessian,
 };
 pub use session::Session;
 
