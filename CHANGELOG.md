@@ -7,6 +7,20 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-20
+
+Milestones M25 and M26 ship. M25 adds Newton-CG, trust-region Newton-CG and L-BFGS-B
+behind the unchanged `Optimizer` trait, in Rust and in Python, each matching SciPy 1.15.3
+point for point. M26 brings noise into the games: the circuit puzzle gets a twelve-level
+campaign whose noisy levels are judged on the density matrix, the director gets
+decoherence on its intent decisions, and the dungeon moves to rules 3. Every existing
+optimizer gives the same result bit for bit, counts per seed of existing circuits are
+unchanged, and the director's decisions per seed are unchanged at the default
+decoherence 0. Like 0.17.0, it ships as prebuilt wheels and the sdist attached to the
+GitHub release; nothing is published to crates.io or PyPI. The Godot extension
+(`bindings/godot`) is not part of the wheels: build it from the tag (see
+[docs/guide/godot.md](docs/guide/godot.md)).
+
 Guide section on Trotter circuits (Suzuki orders) and phase estimation, canonical and
 iterative, with a Python and a Rust example (`docs/guide/algorithms.md`,
 `docs/guide/rust.md`). Documentation only; no code or behaviour changes.
@@ -148,7 +162,10 @@ circuits are unchanged.
 
 **Breaking changes** (allowed before 1.0): `qcore_game::Level` gains a public `noise`
 field, so a struct literal of it needs `noise: None`. `StopReason` gains
-`StepTolerance`, so an exhaustive `match` on it needs a new arm.
+`StepTolerance`, so an exhaustive `match` on it needs a new arm; `DirectorError` gains
+`InvalidDecoherence` and `DecoherenceLengthMismatch`, so an exhaustive `match` on it
+needs new arms. `SimError` and `IrError` gain no variants. The dungeon loads no run file
+saved under rules 1 or 2.
 
 ## [0.17.0] — 2026-12-18
 
@@ -1639,7 +1656,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/itopall/Q-Core/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/itopall/Q-Core/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/itopall/Q-Core/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/itopall/Q-Core/compare/v0.14.0...v0.15.0
