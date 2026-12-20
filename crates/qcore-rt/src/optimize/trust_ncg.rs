@@ -2,8 +2,8 @@
 //! `_minimize_trust_region` with `CGSteihaugSubproblem`, line by line.
 
 use super::{
-    check_start, dot, finish, invalid, max_norm, non_negative, Evaluation, Evaluator, Failure,
-    OptimizeError, OptimizeResult, Optimizer, SecondOrder, Step, StopReason,
+    check_start, dot, finish, invalid, max_norm, non_negative, Evaluator, Failure, OptimizeError,
+    OptimizeResult, Optimizer, Request, RequestedCost, SecondOrder, Step, StopReason,
 };
 use crate::linalg::symmetric_mul_vec;
 
@@ -158,16 +158,16 @@ impl TrustNcg {
 }
 
 impl Optimizer for TrustNcg {
-    fn minimize<E>(
+    fn minimize_requested<E>(
         &self,
-        cost: &mut dyn FnMut(&[f64]) -> Result<Evaluation, E>,
+        cost: &mut RequestedCost<'_, E>,
         start: &[f64],
     ) -> Result<OptimizeResult, OptimizeError<E>> {
         self.check_options()?;
         check_start(start)?;
 
         let n = start.len();
-        let mut ev = Evaluator { cost, n, count: 0 };
+        let mut ev = Evaluator::new(cost, n);
         let mut x = start.to_vec();
         let (mut value, mut gradient, mut hessian) =
             ev.call_second_order(&x, SecondOrder::Hessian)?;
@@ -176,6 +176,7 @@ impl Optimizer for TrustNcg {
             iteration: 0,
             value,
             gradient_norm: Some(max_norm(&gradient)),
+            shots: ev.shots,
         }];
         if norm2(&gradient) < self.gradient_tolerance {
             return Ok(finish(
@@ -185,6 +186,7 @@ impl Optimizer for TrustNcg {
                 ev.count,
                 StopReason::GradientTolerance,
                 history,
+                ev.shots,
             ));
         }
         let mut k = 0;
@@ -197,13 +199,14 @@ impl Optimizer for TrustNcg {
                     ev.count,
                     StopReason::MaxIterations,
                     history,
+                    ev.shots,
                 ));
             }
             let (p, hits_boundary) = steihaug(&gradient, &hessian, radius);
             let hp = symmetric_mul_vec(&hessian, &p, n);
             let predicted_value = value + dot(&gradient, &p) + 0.5 * dot(&p, &hp);
             let proposed: Vec<f64> = x.iter().zip(&p).map(|(xi, pi)| xi + pi).collect();
-            let evaluation = ev.evaluate(&proposed)?;
+            let evaluation = ev.evaluate(&proposed, &Request::value())?;
             let actual_reduction = value - evaluation.value;
             let predicted_reduction = value - predicted_value;
             if predicted_reduction <= 0.0 {
@@ -215,6 +218,7 @@ impl Optimizer for TrustNcg {
                     ev.count,
                     StopReason::MaxIterations,
                     history,
+                    ev.shots,
                 ));
             }
             let rho = actual_reduction / predicted_reduction;
@@ -227,7 +231,7 @@ impl Optimizer for TrustNcg {
             let previous = value;
             if accepted {
                 (value, gradient, hessian) =
-                    ev.second_order_parts(evaluation, SecondOrder::Hessian)?;
+                    ev.complete_second_order(&proposed, evaluation, SecondOrder::Hessian)?;
                 x = proposed;
             }
             k += 1;
@@ -235,6 +239,7 @@ impl Optimizer for TrustNcg {
                 iteration: k,
                 value,
                 gradient_norm: Some(max_norm(&gradient)),
+                shots: ev.shots,
             });
             if norm2(&gradient) < self.gradient_tolerance {
                 return Ok(finish(
@@ -244,6 +249,7 @@ impl Optimizer for TrustNcg {
                     ev.count,
                     StopReason::GradientTolerance,
                     history,
+                    ev.shots,
                 ));
             }
             if accepted
@@ -257,6 +263,7 @@ impl Optimizer for TrustNcg {
                     ev.count,
                     StopReason::ValueTolerance,
                     history,
+                    ev.shots,
                 ));
             }
         }
