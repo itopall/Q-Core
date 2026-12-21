@@ -53,6 +53,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `fidelity_shots` both fit; `Optimizer::minimize` on it fails with
   `OptimizeError::FidelityRequired` before any evaluation
   ([#436](https://github.com/itopall/Q-Core/issues/436)).
+- Python, shot-aware optimization (M27 slice 5, `docs/shot-aware-optimization.md` D8):
+  `qcore.minimize(..., pass_request=True)` calls `fun(x, request)` with a `qcore.Request`,
+  and any `fun` may return a `qcore.Evaluation` (shots, standard errors); `method="icans"`
+  and `method="qnspsa"` (with `fidelity=`); `qcore.exact_cost`, `qcore.shot_cost`
+  (`allocation="sampled"` for Rosalin, also accepted by `estimate` and
+  `parameter_shift`) and `qcore.fidelity`; `OptimizeResult.shots` and
+  `history_shots`. In Rust, `qcore_rt::ShotCost`, the owned form of `shot_cost`. New
+  examples `shot_aware.rs` and `shot_aware.py`, shown in the guide's expectation and Rust
+  pages ([#439](https://github.com/itopall/Q-Core/issues/439)).
 
 ### Changed
 

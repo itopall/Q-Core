@@ -8,7 +8,7 @@ mod linalg;
 pub mod optimize;
 mod session;
 
-pub use cost::{exact_cost, fidelity, fidelity_shots, shot_cost};
+pub use cost::{exact_cost, fidelity, fidelity_shots, shot_cost, ShotCost};
 pub use estimate::{
     estimate, estimate_on, estimate_with_noise, estimate_with_options, Allocation, Estimate,
     EstimateError, EstimateOptions, Grouping,

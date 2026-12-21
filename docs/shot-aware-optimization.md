@@ -305,6 +305,16 @@ from 0, with `s_i = min_shots` at the start and `χ = ξ = 0`:
   seed=0)` is exact without `shots` and an `Estimate`'s value with them.
 - `OptimizeResult.shots`, `Step.shots`, `reason` `"shot_budget"`. Stub and docstrings
   through the generator (#135).
+- **As delivered (#439).** `OptimizeResult.history` keeps its `(iteration, value,
+  gradient_norm)` tuples, so code that unpacks three items keeps working; each entry's
+  running shot total is in `OptimizeResult.history_shots`, in place of a `Step.shots`.
+  `qcore.Request(...)` is constructible with the same keywords, for calling a cost
+  directly. `exact_cost` and `shot_cost` return `qcore.ExactCost` and `qcore.ShotCost`
+  callables; `shot_cost` rests on a new owned Rust form, `qcore_rt::ShotCost`, which gives
+  the closure's results call for call (the binding cannot lend the circuit for the
+  closure's lifetime). `qcore.fidelity(..., shots=n)` returns the estimate's value, a
+  float. `allocation="sampled"` is accepted wherever `allocation` is (`estimate`,
+  `parameter_shift`, `shot_cost`).
 
 ## Tests (implementation)
 

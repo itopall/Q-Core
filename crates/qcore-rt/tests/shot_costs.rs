@@ -333,3 +333,29 @@ fn shot_cost_drives_an_optimizer_through_requests() {
     assert_eq!(result.evaluations, 6);
     assert!(result.shots.unwrap() > 0);
 }
+
+#[test]
+fn owned_shot_cost_matches_the_closure_call_for_call() {
+    let backend = StateVectorBackend::default();
+    let (c, o) = (ansatz(), observable());
+    for options in [EstimateOptions::default(), sampled()] {
+        let mut lent = shot_cost(&backend, &c, &o, 150, options, 12);
+        let mut owned =
+            qcore_rt::ShotCost::new(backend.clone(), c.clone(), o.clone(), 150, options, 12);
+        let requests = [
+            Request::value(),
+            Request::with_gradient().with_gradient_shots(Some(vec![10, 30, 50])),
+            Request::with_gradient().with_value_shots(Some(400)),
+        ];
+        for request in &requests {
+            assert_eq!(
+                lent(&X, request).unwrap(),
+                owned.evaluate(&X, request).unwrap()
+            );
+        }
+        assert!(matches!(
+            owned.evaluate(&X, &Request::value().hessian(true)),
+            Err(EstimateError::UnsupportedRequest)
+        ));
+    }
+}

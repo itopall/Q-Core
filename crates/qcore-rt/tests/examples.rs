@@ -8,6 +8,8 @@ mod bell;
 mod natural_gradient;
 #[path = "../examples/session.rs"]
 mod session;
+#[path = "../examples/shot_aware.rs"]
+mod shot_aware;
 #[path = "../examples/trotter_phase.rs"]
 mod trotter_phase;
 #[path = "../examples/vqe.rs"]
@@ -74,4 +76,15 @@ fn natural_gradient_example_needs_fewer_steps() {
 #[test]
 fn trotter_phase_example_runs() {
     trotter_phase::main().unwrap();
+}
+
+#[test]
+fn shot_aware_example_reaches_the_ground_energy() {
+    shot_aware::main().unwrap();
+    for allocation in [qcore_rt::Allocation::Equal, qcore_rt::Allocation::Sampled] {
+        let (gap, shots) = shot_aware::icans(allocation).unwrap();
+        assert!(gap < 1e-2, "{allocation:?}: {gap}");
+        assert!(shots > 0);
+    }
+    assert!(shot_aware::qn_spsa().unwrap() < 1e-3);
 }

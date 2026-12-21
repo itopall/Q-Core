@@ -195,48 +195,126 @@ pub fn shot_cost<'a>(
 ) -> impl FnMut(&[f64], &Request) -> Result<Evaluation, EstimateError> + 'a {
     let mut rng = SeededRng::new(seed);
     move |x: &[f64], request: &Request| {
-        let value_seed = rng.next_u64();
-        let gradient_seed = rng.next_u64();
-        if request.metric || request.hessian {
-            return Err(EstimateError::UnsupportedRequest);
-        }
-        let to_usize = |s: u64| usize::try_from(s).unwrap_or(usize::MAX);
-        let bound = circuit.bind(x).map_err(SimError::InvalidParameters)?;
-        let value_shots = request.value_shots.map_or(default_shots, to_usize);
-        let estimate = estimate_with_options(
+        shot_evaluation(
             backend,
-            &bound,
+            circuit,
             observable,
-            value_shots,
-            value_seed,
+            default_shots,
+            options,
+            &mut rng,
+            x,
+            request,
+        )
+    }
+}
+
+/// [`shot_cost`] owning its backend, circuit and observable, for callers that cannot
+/// lend them for the cost's lifetime (the Python binding). [`ShotCost::evaluate`] gives
+/// what the closure `shot_cost` returns would give for the same arguments, call for
+/// call.
+#[derive(Clone, Debug)]
+pub struct ShotCost<B> {
+    backend: B,
+    circuit: Circuit,
+    observable: Observable,
+    default_shots: usize,
+    options: EstimateOptions,
+    rng: SeededRng,
+}
+
+impl<B: Backend> ShotCost<B> {
+    /// The cost [`shot_cost`] would return for these arguments.
+    pub fn new(
+        backend: B,
+        circuit: Circuit,
+        observable: Observable,
+        default_shots: usize,
+        options: EstimateOptions,
+        seed: u64,
+    ) -> Self {
+        Self {
+            backend,
+            circuit,
+            observable,
+            default_shots,
+            options,
+            rng: SeededRng::new(seed),
+        }
+    }
+
+    /// One call of the cost at `x` with `request`.
+    pub fn evaluate(&mut self, x: &[f64], request: &Request) -> Result<Evaluation, EstimateError> {
+        shot_evaluation(
+            &self.backend,
+            &self.circuit,
+            &self.observable,
+            self.default_shots,
+            self.options,
+            &mut self.rng,
+            x,
+            request,
+        )
+    }
+
+    /// The circuit the cost estimates.
+    pub fn circuit(&self) -> &Circuit {
+        &self.circuit
+    }
+}
+
+/// One call of a [`shot_cost`]: two seeds from `rng`, then the requested estimates.
+#[allow(clippy::too_many_arguments)]
+fn shot_evaluation(
+    backend: &dyn Backend,
+    circuit: &Circuit,
+    observable: &Observable,
+    default_shots: usize,
+    options: EstimateOptions,
+    rng: &mut SeededRng,
+    x: &[f64],
+    request: &Request,
+) -> Result<Evaluation, EstimateError> {
+    let value_seed = rng.next_u64();
+    let gradient_seed = rng.next_u64();
+    if request.metric || request.hessian {
+        return Err(EstimateError::UnsupportedRequest);
+    }
+    let to_usize = |s: u64| usize::try_from(s).unwrap_or(usize::MAX);
+    let bound = circuit.bind(x).map_err(SimError::InvalidParameters)?;
+    let value_shots = request.value_shots.map_or(default_shots, to_usize);
+    let estimate = estimate_with_options(
+        backend,
+        &bound,
+        observable,
+        value_shots,
+        value_seed,
+        options,
+    )?;
+    let mut spent: u64 = estimate.group_shots.iter().map(|&n| n as u64).sum();
+    let mut evaluation = Evaluation::value_only(estimate.value);
+    let mut gradient_std_errors = None;
+    if request.gradient {
+        let shots: Vec<usize> = match &request.gradient_shots {
+            Some(s) => s.iter().map(|&n| to_usize(n)).collect(),
+            None => vec![default_shots; circuit.num_params()],
+        };
+        check_shot_count(circuit, shots.len())?;
+        let (shift, shift_shots) = shift_gradient(
+            backend,
+            circuit,
+            observable,
+            x,
+            &|i| shots[i],
+            gradient_seed,
             options,
         )?;
-        let mut spent: u64 = estimate.group_shots.iter().map(|&n| n as u64).sum();
-        let mut evaluation = Evaluation::value_only(estimate.value);
-        let mut gradient_std_errors = None;
-        if request.gradient {
-            let shots: Vec<usize> = match &request.gradient_shots {
-                Some(s) => s.iter().map(|&n| to_usize(n)).collect(),
-                None => vec![default_shots; circuit.num_params()],
-            };
-            check_shot_count(circuit, shots.len())?;
-            let (shift, shift_shots) = shift_gradient(
-                backend,
-                circuit,
-                observable,
-                x,
-                &|i| shots[i],
-                gradient_seed,
-                options,
-            )?;
-            spent += shift_shots;
-            evaluation.gradient = Some(shift.gradient);
-            gradient_std_errors = Some(shift.std_errors);
-        }
-        Ok(evaluation
-            .with_shots(spent)
-            .with_std_errors(Some(estimate.std_error), gradient_std_errors))
+        spent += shift_shots;
+        evaluation.gradient = Some(shift.gradient);
+        gradient_std_errors = Some(shift.std_errors);
     }
+    Ok(evaluation
+        .with_shots(spent)
+        .with_std_errors(Some(estimate.std_error), gradient_std_errors))
 }
 
 #[cfg(test)]
