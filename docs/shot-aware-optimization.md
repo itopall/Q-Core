@@ -426,3 +426,56 @@ two this record adds. Each names the alternative not taken.
    bound unitary circuit in `qcore_rt`. (Not taken: `Circuit::inverse` in the IR,
    which is a public IR change, or exact fidelity only, which leaves QN-SPSA without
    a shot-based run.)
+
+## Delivery record
+
+M27 landed in five implementation PRs after the proposal (#427, PR #428) and this
+record (#429, PR #430):
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 2 | #431 / #432 | `Request`, `Optimizer::minimize_requested` (required) with `minimize` as a provided wrapper, the Evaluator's per-call requests and one follow-up per accepted trial, `Evaluation::{shots, value_std_error, gradient_std_errors}`, `Step::shots`, `OptimizeResult::shots`, `StdErrorRequired`, `FidelityRequired`, `StopReason::ShotBudget`, the public alias `RequestedCost` |
+| 3 | #433 / #434 | `Allocation::Sampled`, `parameter_shift_per_component`, `fidelity` and `fidelity_shots` with a crate-private inverse, `exact_cost`, `shot_cost`, `EstimateError::UnsupportedRequest` |
+| 4 | #435 / #437 | `optimize::Icans` in its own module, Rosalin as `Icans` over `Allocation::Sampled` |
+| 5 | #436 / #438 | `optimize::QnSpsa` with `minimize_with_fidelity(_requested)`, a crate-private cyclic Jacobi eigensolver in `linalg`; written in a parallel session, merged after step 4 |
+| 6 | #439 / #440 | Python (`pass_request`, `Request`, `Evaluation`, `"icans"`, `"qnspsa"`, `exact_cost`, `shot_cost`, `fidelity`, `OptimizeResult.shots` and `history_shots`), `qcore_rt::ShotCost`, the `shot_aware` examples and the guide's expectation and Rust sections |
+
+**Departures and additions**, each recorded where it applies above:
+
+- Errors (D4): non-invertible ops fail with `SimError::NonUnitaryCircuit`, and
+  `shot_cost` refuses a metric or Hessian with the new `EstimateError::UnsupportedRequest`
+  (this record first named `SimError::InvalidParameters` for both).
+- `shot_cost` draws two seeds per call whatever the request (D4), so a call's seeds do not
+  depend on earlier requests.
+- QN-SPSA (D5): with bounds the fidelity points are clipped to the box too, and
+  `minimize_with_fidelity_requested` was added beside `minimize_with_fidelity`; the
+  Jacobi reconstruction test is a unit test, the solver being crate-private.
+- iCANS (D6): the budget test also reserves the final evaluation's `value_shots`, so the
+  requested total never passes `shot_budget` (a smaller budget is `InvalidOptions`); a
+  component with zero variance average gets `γ_i = −∞` and ends at `min_shots`.
+- Python (D8): `history` keeps its 3-tuples and the shots go to `history_shots`;
+  `Request` is constructible; the costs are `ExactCost` and `ShotCost` callables over
+  a new owned `qcore_rt::ShotCost`; `fidelity(..., shots=n)` returns a float;
+  `allocation="sampled"` is accepted wherever `allocation` is.
+- The examples run iCANS and Rosalin with `min_shots = 10`: at the default 2 the
+  variance estimate is noisy enough that Rosalin, at the example's seed, asked for one
+  iteration larger than the remaining budget and stopped after one step.
+
+**Results.** On the VQE problem (11 seeds, median reported shots until the exact energy is
+within `1e-2` of −√2) iCANS needed 15 568 shots and gradient descent at 1000 shots per
+component 469 800; Rosalin reaches the same target (median about 100 000 shots,
+recorded without a comparison, as the record asks). QN-SPSA with the exact fidelity
+reaches the ground energy within `1e-3` at seed 5. Every pinned M14–M25 run gives the same
+result bit for bit through `minimize` (a 13-run snapshot was compared before and after
+step 2).
+
+**Mutation checks**, each failing a test as the Tests section requires: the Evaluator
+always fetching a follow-up; a `Newton` trial requesting the gradient; `Sampled` without
+`sign(c_k)`; `Ĝ` without the `−½`; `M` from `Ḡ` instead of `|Ḡ|`; iCANS without bias
+correction or with `s_max` at the largest `s_i`; the budget counting reported shots; the
+inverse keeping `S` for `Sdg` (and `Tdg`, `Rz` and `Mcp` left uninverted). The first
+inverse test missed the `S` mutation, its phase gates acting on basis states; the test
+circuit now puts every qubit in superposition first.
+
+**Left for later** (beyond the Out of scope list): iCANS2's per-parameter cap; requests
+that ask a cost for shot-based metrics (M28); `shot_budget` on other optimizers.

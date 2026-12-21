@@ -7,6 +7,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+Milestone M27, shot-aware optimization, designed in
+[docs/shot-aware-optimization.md](docs/shot-aware-optimization.md)
+([#429](https://github.com/itopall/Q-Core/issues/429),
+[#430](https://github.com/itopall/Q-Core/pull/430)) and closed out in
+[#441](https://github.com/itopall/Q-Core/issues/441): every optimizer now tells the cost
+what each evaluation needs (parts and shots), costs report the shots they ran and their
+standard errors, and three shot-frugal methods arrive — iCANS, Rosalin (iCANS over
+weighted term sampling) and QN-SPSA — in Rust and in Python. Through `minimize` every
+existing optimizer gives the same result bit for bit, and counts per seed of existing
+circuits are unchanged.
+
 ### Added
 
 - Cost requests (M27 slice 1, `docs/shot-aware-optimization.md` D1–D3): every optimizer
@@ -76,6 +87,18 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 - Breaking: `Allocation` gains `Sampled` and `EstimateError` gains `UnsupportedRequest`,
   which exhaustive matches must cover
   ([#433](https://github.com/itopall/Q-Core/issues/433)).
+
+### Known limitations
+
+- M27: no installed library pins QN-SPSA, iCANS or Rosalin; each is checked against its
+  paper's formulas on replayed random inputs and by statistical tests, not against a
+  reference implementation. `shot_cost` gives values and gradients only (a metric or
+  Hessian request is `EstimateError::UnsupportedRequest`), so QNG and Newton have no
+  shot-based run yet. `shot_budget` exists only on `Icans`; iCANS2 and QN-SPSA's
+  blocking, Hessian delay and calibration are left out.
+- M27: iCANS at its default `min_shots = 2` can, from a noisy variance estimate, ask for
+  one iteration larger than the remaining budget and stop early; the examples use
+  `min_shots = 10`.
 
 ## [0.18.0] — 2026-12-20
 
