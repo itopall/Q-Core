@@ -5,6 +5,7 @@ mod cost;
 mod estimate;
 mod gradient;
 mod linalg;
+mod metric;
 pub mod optimize;
 mod session;
 
@@ -18,6 +19,7 @@ pub use gradient::{
     parameter_shift_hessian, parameter_shift_per_component, Gradient, Hessian, NaturalGradient,
     ShiftGradient, ShiftHessian,
 };
+pub use metric::{metric_tensor_approx, metric_tensor_shots, MetricApprox, MetricEstimate};
 pub use session::Session;
 
 use qcore_ir::{Circuit, Observable};

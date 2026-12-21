@@ -383,7 +383,10 @@ pub fn parameter_shift_hessian(
 
 /// A copy of the bound circuit `bound` where op `k` has the angle `theta` for every
 /// `(k, theta)` in `angles`.
-fn with_op_angles(bound: &Circuit, angles: &[(usize, f64)]) -> Result<Circuit, SimError> {
+pub(crate) fn with_op_angles(
+    bound: &Circuit,
+    angles: &[(usize, f64)],
+) -> Result<Circuit, SimError> {
     let mut out = bound.empty_like();
     for (i, op) in bound.ops().iter().enumerate() {
         let op = match angles.iter().find(|&&(k, _)| k == i) {

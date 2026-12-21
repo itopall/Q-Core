@@ -23,7 +23,10 @@ pub use noise::{
 };
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
-pub use statevector::{Gradient, Hessian, SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS};
+pub use statevector::{
+    metric_layers, occurrence_metric_to_parameters, Generator, Gradient, Hessian, MetricLayer,
+    SimOptions, StateVector, DEFAULT_MAX_WHILE_ITERATIONS,
+};
 
 use qcore_ir::{Circuit, Op, Qubit};
 use std::fmt;
