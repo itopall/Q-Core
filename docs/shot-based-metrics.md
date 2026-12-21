@@ -1,7 +1,7 @@
 # Shot-based and block-diagonal metrics for QNG (M28): design record
 
-**Status:** proposed (#447), awaiting the owner's decision on the open points at the end,
-for the scope proposed in #445 (PR #446).
+**Status:** approved by the owner (#447, PR #448) with the proposed answer to each open
+point (recorded at the end), for the scope proposed in #445 (PR #446).
 
 **Goal.** `Qng` (`docs/natural-gradient-newton.md`) needs the exact metric of a state
 vector: `shot_cost` refuses a metric request, so natural gradient cannot run from shots.
@@ -59,11 +59,11 @@ Every metric is formed per **occurrence** (a parametric top-level op, as in
 An approximation drops occurrence pairs, not parameter entries: `BlockDiagonal` keeps
 the pairs within one layer (D3), `Diagonal` the pairs `j = k`. So each stays positive
 semidefinite when exact, and equals the corresponding entries of `metric_tensor` when no
-parameter is used twice (open point 1).
+parameter is used twice (owner decision 1).
 
 `shots` is per circuit; fewer than two is `TooFewShots`. A circuit with no parametric op
 gives the zero matrix from no circuits. A non-unitary op is `NonUnitaryCircuit`, as in
-`fidelity`. No standard errors are reported (open point 2). On a noisy backend the
+`fidelity`. No standard errors are reported (owner decision 2). On a noisy backend the
 circuits measure the noisy device, and the result is not an estimate of the pure-state
 metric; the rustdoc says so.
 
@@ -94,7 +94,7 @@ A **layer** is a maximal run of consecutive parametric ops whose generators can 
 in one product basis: `Rx` needs its qubit in `X`, `Ry` in `Y`, `Rz` and `Phase` in `Z`,
 `Mcp` all its qubits in `Z`. An op that needs another basis on a qubit the layer already
 uses starts a new layer; any other op (a gate with a constant angle, `Cx`, a barrier)
-ends the run (open point 3). For these generators "readable in one basis" is the same as
+ends the run (owner decision 3). For these generators "readable in one basis" is the same as
 "commuting".
 
 The generators of a layer commute with every gate of the layer, so for `j, k` in one
@@ -138,7 +138,7 @@ allowed", M27 D1).
 - `shot_cost` and `ShotCost` answer a metric request with `metric_tensor_shots`, with
   `metric_shots` (or `default_shots`) per circuit, and add its shots to
   `Evaluation::shots`. A Hessian request still fails with `UnsupportedRequest`.
-- **Seeds** (open point 4). Metric seeds come from a second generator the cost owns,
+- **Seeds** (owner decision 4). Metric seeds come from a second generator the cost owns,
   `SeededRng::new(seed ^ 0x6D65_7472_6963)`, one `next_u64` per call whether or not the
   metric is asked for. The value and gradient draws are those of v0.19.0, so existing
   `shot_cost` runs repeat.
@@ -161,7 +161,7 @@ New fields, all defaulting to today's behaviour:
   and the solve goes through the same eigenvectors. A full sampled metric can be
   indefinite; without the option this stays `NotPositiveDefinite`, as today. A zero
   eigenvalue with `ε = 0` is `NotPositiveDefinite` too.
-- **Shot budget** (open point 5). The optimizer cannot count the metric's circuits, so it
+- **Shot budget** (owner decision 5). The optimizer cannot count the metric's circuits, so it
   uses the shots the cost reports: before an iteration it stops with `ShotBudget` when
   the total so far plus the previous iteration's spend (the first evaluation's, for the
   first iteration) would exceed `shot_budget`. With fixed shots and no backtracking every
@@ -230,23 +230,26 @@ kernel or sampler changes, so counts per seed of existing circuits are unchanged
    (`tools/sync_guide.py`).
 5. The close-out, then a minor release.
 
-## Open points
+## Owner decisions (2026-12-21)
+
+The owner took the proposed answer, (a), to each point. Each names the alternative not
+taken.
 
 1. **Repeated parameters in an approximation.** (a) drop occurrence pairs, then the chain
    rule (D1): positive semidefinite and `O(layers)` circuits, but a parameter shared
    across layers loses those cross terms. (b) keep every occurrence pair of one
    parameter: matches `metric_tensor`'s entries, but needs the `O(m²)` cross-layer
-   circuits the approximation exists to avoid. *Proposed: (a).* The M28 exit criterion
+   circuits the approximation exists to avoid. *Decided: (a).* The M28 exit criterion
    "equal the corresponding entries" then holds for circuits without a repeated
    parameter.
 2. **Standard errors of the metric.** (a) none; unbiasedness is tested over seeds.
    (b) per entry, which for covariances needs fourth moments that nothing reads.
-   *Proposed: (a).*
+   *Decided: (a).*
 3. **Layer boundaries.** (a) op order: any non-parametric op ends a layer, and nothing is
    reordered. (b) reorder gates on disjoint qubits to merge layers: fewer circuits for
-   interleaved ansätze, at the cost of a scheduling pass. *Proposed: (a).*
+   interleaved ansätze, at the cost of a scheduling pass. *Decided: (a).*
 4. **Metric seeds.** (a) a second generator (D4): v0.19.0 runs repeat. (b) a third draw
    from the one generator: simpler, but changes every existing shot-based run.
-   *Proposed: (a).*
+   *Decided: (a).*
 5. **`Qng`'s shot budget.** (a) predicted from reported shots (D5). (b) no budget on
-   `Qng`, dropping that line of the proposal. *Proposed: (a).*
+   `Qng`, dropping that line of the proposal. *Decided: (a).*
