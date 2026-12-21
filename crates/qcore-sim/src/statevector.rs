@@ -956,9 +956,11 @@ impl branch::Walker for Walker<'_> {
 }
 
 mod gradient;
+mod metric_layers;
 mod second_order;
 
 pub use gradient::Gradient;
+pub use metric_layers::{metric_layers, occurrence_metric_to_parameters, Generator, MetricLayer};
 pub use second_order::Hessian;
 
 #[cfg(test)]

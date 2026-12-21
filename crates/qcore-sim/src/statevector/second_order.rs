@@ -33,14 +33,14 @@ pub struct Hessian {
 
 /// One parametric top-level op: its position in the circuit, its parameter and its
 /// coefficient.
-struct Occurrence {
+pub(super) struct Occurrence {
     pos: usize,
     index: usize,
     coeff: f64,
 }
 
 /// The parametric top-level ops of `circuit`, in op order.
-fn occurrences(circuit: &Circuit) -> Vec<Occurrence> {
+pub(super) fn occurrences(circuit: &Circuit) -> Vec<Occurrence> {
     circuit
         .ops()
         .iter()
@@ -83,7 +83,7 @@ fn bound_angle(op: &Op) -> f64 {
 }
 
 /// `(M + Mᵀ)/2` in place, for a row-major `n × n` matrix.
-fn symmetrise(m: &mut [f64], n: usize) {
+pub(super) fn symmetrise(m: &mut [f64], n: usize) {
     for a in 0..n {
         for b in a + 1..n {
             let s = (m[a * n + b] + m[b * n + a]) / 2.0;
@@ -96,7 +96,7 @@ fn symmetrise(m: &mut [f64], n: usize) {
 /// The chain rule from an occurrence matrix (row-major `occ × occ`) to the parameters
 /// (row-major `num_params × num_params`): entry `(a, b)` sums
 /// `coeff_j · coeff_k · per_occ[j][k]` over the occurrences `j` of `a` and `k` of `b`.
-fn to_parameters(per_occ: &[f64], occ: &[Occurrence], num_params: usize) -> Vec<f64> {
+pub(super) fn to_parameters(per_occ: &[f64], occ: &[Occurrence], num_params: usize) -> Vec<f64> {
     let m = occ.len();
     let mut out = vec![0.0; num_params * num_params];
     for (j, oj) in occ.iter().enumerate() {

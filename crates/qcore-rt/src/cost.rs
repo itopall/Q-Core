@@ -48,31 +48,13 @@ pub fn fidelity_shots(
     if shots < 2 {
         return Err(EstimateError::TooFewShots { shots, groups: 1 });
     }
-    let forward = bound_unitary(circuit, x)?;
-    let inverse = inverse(&bound_unitary(circuit, y)?)?;
-    let n = circuit.num_qubits();
-    let mut measured = Circuit::new(n, n);
-    let measures = (0..n).map(|q| Op::Measure { qubit: q, clbit: q });
-    for op in forward
-        .ops()
-        .iter()
-        .cloned()
-        .chain(inverse.ops().iter().cloned())
-        .chain(measures)
-    {
-        // Every op acts on qubits of a circuit with `n` qubits, and clbit `q < n`.
-        measured
-            .push(op)
-            .expect("unitary ops of an n-qubit circuit and in-range measurements");
-    }
-    let mut zeros = 0usize;
-    let mut rng = SeededRng::new(seed);
-    backend.run_shots(&measured, shots, &mut rng, &mut |clbits| {
-        if clbits.iter().all(|&b| !b) {
-            zeros += 1;
-        }
-    })?;
-    let p = zeros as f64 / shots as f64;
+    let p = zeros_fraction(
+        backend,
+        &bound_unitary(circuit, x)?,
+        &bound_unitary(circuit, y)?,
+        shots,
+        seed,
+    )?;
     Ok(Estimate {
         value: p,
         std_error: (p * (1.0 - p) / shots as f64).sqrt(),
@@ -82,8 +64,47 @@ pub fn fidelity_shots(
     })
 }
 
+/// The fraction of `shots` shots of `U(backward)† U(forward)` on `backend` that measure
+/// every qubit 0; both circuits are bound and unitary ([`bound_unitary`]).
+pub(crate) fn zeros_fraction(
+    backend: &dyn Backend,
+    forward: &Circuit,
+    backward: &Circuit,
+    shots: usize,
+    seed: u64,
+) -> Result<f64, SimError> {
+    let inverse = inverse(backward)?;
+    let ops = forward.ops().iter().chain(inverse.ops()).cloned();
+    let mut zeros = 0usize;
+    let mut rng = SeededRng::new(seed);
+    backend.run_shots(
+        &measured(forward.num_qubits(), ops),
+        shots,
+        &mut rng,
+        &mut |clbits| {
+            if clbits.iter().all(|&b| !b) {
+                zeros += 1;
+            }
+        },
+    )?;
+    Ok(zeros as f64 / shots as f64)
+}
+
+/// `ops`, unitary ops on `n` qubits, followed by a measurement of every qubit.
+pub(crate) fn measured(n: usize, ops: impl Iterator<Item = Op>) -> Circuit {
+    let mut circuit = Circuit::new(n, n);
+    let measures = (0..n).map(|q| Op::Measure { qubit: q, clbit: q });
+    for op in ops.chain(measures) {
+        // Every op acts on qubits of a circuit with `n` qubits, and clbit `q < n`.
+        circuit
+            .push(op)
+            .expect("unitary ops of an n-qubit circuit and in-range measurements");
+    }
+    circuit
+}
+
 /// `circuit` bound at `values`, checked to hold only ops [`inverse`] can invert.
-fn bound_unitary(circuit: &Circuit, values: &[f64]) -> Result<Circuit, SimError> {
+pub(crate) fn bound_unitary(circuit: &Circuit, values: &[f64]) -> Result<Circuit, SimError> {
     let bound = circuit.bind(values).map_err(SimError::InvalidParameters)?;
     for op in bound.ops() {
         inverse_op(op)?;
