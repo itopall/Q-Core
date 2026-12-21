@@ -7,6 +7,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-21
+
+Milestone M27 ships: shot-aware optimization in Rust and in Python. Every optimizer now
+tells the cost what each evaluation needs through `Request`, costs report the shots they
+ran and their standard errors, and three shot-frugal methods arrive — iCANS, Rosalin
+(`Icans` over weighted term sampling) and QN-SPSA — along with `exact_cost`,
+`shot_cost`, `fidelity` and `fidelity_shots`; the guide's expectation and Rust pages
+show them. Through `minimize`, every existing optimizer gives the same result bit for
+bit, and counts per seed of existing circuits are unchanged. Like 0.18.0, it ships as
+prebuilt wheels and the sdist attached to the GitHub release; nothing is published to
+crates.io or PyPI. The Godot extension (`bindings/godot`) is not part of the wheels:
+build it from the tag (see [docs/guide/godot.md](docs/guide/godot.md)).
+
 Milestone M27, shot-aware optimization, designed in
 [docs/shot-aware-optimization.md](docs/shot-aware-optimization.md)
 ([#429](https://github.com/itopall/Q-Core/issues/429),
@@ -99,6 +112,17 @@ circuits are unchanged.
 - M27: iCANS at its default `min_shots = 2` can, from a noisy variance estimate, ask for
   one iteration larger than the remaining budget and stop early; the examples use
   `min_shots = 10`.
+
+**Breaking changes** (allowed before 1.0): `Optimizer`'s required method is now
+`minimize_requested`, with `minimize` provided (an external `Optimizer` implementation
+renames its `minimize` and takes `&Request`). `Evaluation` gains `shots`,
+`value_std_error` and `gradient_std_errors`, and `Step` and `OptimizeResult` gain
+`shots`, so struct literals of them need the new fields. `OptimizeError` gains
+`StdErrorRequired` and `FidelityRequired`, `StopReason` gains `ShotBudget`, `Allocation`
+gains `Sampled`, and `EstimateError` gains `UnsupportedRequest`, so exhaustive `match`es
+on them need new arms (the Python module reports `"shot_budget"` as a stop reason).
+`SimError` and `IrError` gain no variants, and no other crate's public enums or structs
+change.
 
 ## [0.18.0] — 2026-12-20
 
@@ -1771,7 +1795,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/itopall/Q-Core/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/itopall/Q-Core/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/itopall/Q-Core/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/itopall/Q-Core/compare/v0.15.0...v0.16.0
