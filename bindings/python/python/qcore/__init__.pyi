@@ -1194,8 +1194,7 @@ def shot_cost(
 
     Every call draws two seeds from one stream started at `seed`, the value's then the
     gradient's, so call `n` gets the same seeds whatever earlier calls asked for. A
-    metric or Hessian request, or `gradient_shots` of the wrong length, is a
-    `ValueError`."""
+    Hessian request, or `gradient_shots` of the wrong length, is a `ValueError`."""
 
 def fidelity(
     circuit: Circuit,

@@ -285,7 +285,7 @@ fn shot_cost_reports_its_shots_and_errors() {
     assert_eq!(e.gradient_std_errors, None);
 
     assert!(matches!(
-        cost(&X, &Request::value().metric(true)),
+        cost(&X, &Request::value().hessian(true)),
         Err(EstimateError::UnsupportedRequest)
     ));
     assert!(matches!(

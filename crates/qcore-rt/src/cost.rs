@@ -3,7 +3,8 @@
 //! that take a [`Request`] and compute only what it asks for.
 
 use crate::estimate::{estimate_with_options, Estimate, EstimateError, EstimateOptions};
-use crate::gradient::{check_shot_count, gradient, hessian, metric_tensor, shift_gradient};
+use crate::gradient::{check_shot_count, gradient, hessian, shift_gradient};
+use crate::metric::{metric_tensor_approx, metric_tensor_shots};
 use crate::optimize::{Evaluation, Request};
 use qcore_ir::{Angle, Circuit, Gate, Observable, Op};
 use qcore_sim::{Backend, SeededRng, SimError, StateVector};
@@ -163,7 +164,8 @@ fn inverse_op(op: &Op) -> Result<Op, SimError> {
 
 /// A cost for [`crate::optimize::Optimizer::minimize_requested`] that computes `⟨O⟩`
 /// exactly and only the requested parts: the gradient by adjoint differentiation
-/// ([`gradient`]), the metric tensor ([`metric_tensor`]), the Hessian ([`hessian`]).
+/// ([`gradient`]), the metric tensor ([`metric_tensor_approx`], with the request's
+/// `metric_approx`), the Hessian ([`hessian`]).
 /// The value always comes from [`crate::expectation`] of the bound circuit, whatever the
 /// request, so a run's values do not depend on what each call asked for. Shots and
 /// standard errors are not reported (the cost is exact).
@@ -178,7 +180,7 @@ pub fn exact_cost<'a>(
             evaluation.gradient = Some(gradient(circuit, observable, x)?.gradient);
         }
         if request.metric {
-            evaluation.metric = Some(metric_tensor(circuit, x)?);
+            evaluation.metric = Some(metric_tensor_approx(circuit, x, request.metric_approx)?);
         }
         if request.hessian {
             evaluation.hessian = Some(hessian(circuit, observable, x)?.hessian);
@@ -202,7 +204,14 @@ pub fn exact_cost<'a>(
 /// gets the same seeds whatever earlier calls asked for and the same seed gives the
 /// same run.
 ///
-/// A metric or Hessian request fails with [`EstimateError::UnsupportedRequest`];
+/// A metric request is answered by [`metric_tensor_shots`] with the request's
+/// `metric_approx` and `metric_shots` (or `default_shots`) per circuit, and its shots
+/// are added to the reported total (`docs/shot-based-metrics.md` D4). Its seeds come from
+/// a second generator the cost owns, `SeededRng::new(seed ^ 0x6D65_7472_6963)`, one
+/// `next_u64` per call whether or not the metric is requested, so the value and gradient
+/// draws are those of a cost that never sees a metric request.
+///
+/// A Hessian request fails with [`EstimateError::UnsupportedRequest`];
 /// `gradient_shots` of a length other than `num_params` with
 /// [`SimError::InvalidParameters`]; otherwise it fails as the estimates do. Shot counts
 /// above `usize::MAX` saturate.
@@ -215,6 +224,7 @@ pub fn shot_cost<'a>(
     seed: u64,
 ) -> impl FnMut(&[f64], &Request) -> Result<Evaluation, EstimateError> + 'a {
     let mut rng = SeededRng::new(seed);
+    let mut metric_rng = SeededRng::new(seed ^ METRIC_SEED_KEY);
     move |x: &[f64], request: &Request| {
         shot_evaluation(
             backend,
@@ -222,7 +232,7 @@ pub fn shot_cost<'a>(
             observable,
             default_shots,
             options,
-            &mut rng,
+            (&mut rng, &mut metric_rng),
             x,
             request,
         )
@@ -241,6 +251,7 @@ pub struct ShotCost<B> {
     default_shots: usize,
     options: EstimateOptions,
     rng: SeededRng,
+    metric_rng: SeededRng,
 }
 
 impl<B: Backend> ShotCost<B> {
@@ -260,6 +271,7 @@ impl<B: Backend> ShotCost<B> {
             default_shots,
             options,
             rng: SeededRng::new(seed),
+            metric_rng: SeededRng::new(seed ^ METRIC_SEED_KEY),
         }
     }
 
@@ -271,7 +283,7 @@ impl<B: Backend> ShotCost<B> {
             &self.observable,
             self.default_shots,
             self.options,
-            &mut self.rng,
+            (&mut self.rng, &mut self.metric_rng),
             x,
             request,
         )
@@ -283,7 +295,11 @@ impl<B: Backend> ShotCost<B> {
     }
 }
 
-/// One call of a [`shot_cost`]: two seeds from `rng`, then the requested estimates.
+/// The key the metric's seed generator is offset by (`docs/shot-based-metrics.md` D4).
+const METRIC_SEED_KEY: u64 = 0x6D65_7472_6963;
+
+/// One call of a [`shot_cost`]: two seeds from `rng` and one from `metric_rng`, then the
+/// requested estimates.
 #[allow(clippy::too_many_arguments)]
 fn shot_evaluation(
     backend: &dyn Backend,
@@ -291,13 +307,14 @@ fn shot_evaluation(
     observable: &Observable,
     default_shots: usize,
     options: EstimateOptions,
-    rng: &mut SeededRng,
+    (rng, metric_rng): (&mut SeededRng, &mut SeededRng),
     x: &[f64],
     request: &Request,
 ) -> Result<Evaluation, EstimateError> {
     let value_seed = rng.next_u64();
     let gradient_seed = rng.next_u64();
-    if request.metric || request.hessian {
+    let metric_seed = metric_rng.next_u64();
+    if request.hessian {
         return Err(EstimateError::UnsupportedRequest);
     }
     let to_usize = |s: u64| usize::try_from(s).unwrap_or(usize::MAX);
@@ -332,6 +349,19 @@ fn shot_evaluation(
         spent += shift_shots;
         evaluation.gradient = Some(shift.gradient);
         gradient_std_errors = Some(shift.std_errors);
+    }
+    if request.metric {
+        let shots = request.metric_shots.map_or(default_shots, to_usize);
+        let estimate = metric_tensor_shots(
+            backend,
+            circuit,
+            x,
+            request.metric_approx,
+            shots,
+            metric_seed,
+        )?;
+        spent = spent.saturating_add(estimate.shots);
+        evaluation.metric = Some(estimate.metric);
     }
     Ok(evaluation
         .with_shots(spent)
