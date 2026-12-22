@@ -81,7 +81,7 @@ class CostHelperTests(unittest.TestCase):
             e.value,
         )
         with self.assertRaises(ValueError):
-            cost(START, qcore.Request(metric=True))
+            cost(START, qcore.Request(hessian=True))
         with self.assertRaises(ValueError):
             cost(START, qcore.Request(gradient=True, gradient_shots=[5]))
         with self.assertRaises(ValueError):
