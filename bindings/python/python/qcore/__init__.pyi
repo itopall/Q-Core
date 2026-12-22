@@ -316,7 +316,9 @@ class Request:
     """What one call of a cost asks for, as `minimize(..., pass_request=True)` passes it
     to `fun(x, request)`: `gradient`, `metric` and `hessian` (bools; the value is always
     wanted), `value_shots` (shots for the value estimate) and `gradient_shots` (shots per
-    gradient component), `None` for the cost's own default.
+    gradient component), `None` for the cost's own default. With `metric=True`,
+    `metric_approx` (`"full"`, `"block"` or `"diag"`) is the part of the metric wanted and
+    `metric_shots` the shots per metric circuit.
 
     A cost may return more than it was asked for; the optimizers then use what came
     back. `Request()` asks for the value alone; the constructor takes the same names as
@@ -329,6 +331,8 @@ class Request:
         hessian: bool = False,
         value_shots: Optional[int] = None,
         gradient_shots: Optional[Sequence[int]] = None,
+        metric_approx: Literal["full", "block", "diag"] = "full",
+        metric_shots: Optional[int] = None,
     ) -> Request: ...
     @property
     def gradient(self) -> bool:
@@ -345,6 +349,12 @@ class Request:
     @property
     def gradient_shots(self) -> Optional[list[int]]:
         """Shots per gradient component, or `None` for the cost's default."""
+    @property
+    def metric_approx(self) -> Literal["full", "block", "diag"]:
+        """The part of the metric wanted: `"full"`, `"block"` or `"diag"`."""
+    @property
+    def metric_shots(self) -> Optional[int]:
+        """Shots per metric circuit, or `None` for the cost's default."""
 
 @final
 class Evaluation:
@@ -1009,13 +1019,28 @@ def parameter_shift_hessian(
     and options give the same Hessian. Cost: `2 × occurrences²` estimates. The other
     arguments are as in `parameter_shift`."""
 
-def metric_tensor(circuit: Circuit, values: list[float]) -> NDArray[np.float64]:
+def metric_tensor(
+    circuit: Circuit,
+    values: list[float],
+    approx: Literal["full", "block", "diag"] = "full",
+    shots: Optional[int] = None,
+    seed: int = 0,
+) -> NDArray[np.float64]:
     """The Fubini–Study metric tensor `g` of the circuit's final state at `values`, a
     `(P, P)` `float64` array (the quantum Fisher information is `4 g`).
 
     `g[a, b] = Re(⟨∂_a ψ|∂_b ψ⟩ − ⟨∂_a ψ|ψ⟩⟨ψ|∂_b ψ⟩)`, exact on the state vector, symmetric
     and positive semidefinite; cost about one forward pass per parameter occurrence. The
-    circuit must have no measurement, reset or control flow."""
+    circuit must have no measurement, reset or control flow.
+
+    `approx` picks the part: `"full"` (every entry), `"block"` (the pairs of gates within
+    one layer of generators read in one product basis) or `"diag"` (each gate with itself
+    only). A part drops pairs of gates, not of parameters, then applies the chain rule: it
+    is positive semidefinite, and equals the full metric's entries when no parameter is
+    used twice. Without `shots` it is exact. With `shots` per circuit it is estimated on
+    the state-vector simulator with `seed`: the full metric by the parameter-shift rule on
+    the fidelity (it can be indefinite), the parts from sample covariances. `shots` below
+    2 is a `ValueError`."""
 
 def natural_gradient(
     circuit: Circuit,
@@ -1117,7 +1142,15 @@ def minimize(
     `(value, gradient, metric)`, so `lambda x: qcore.metric_evaluation(circuit, terms, x)`
     is a valid `fun`, and it takes `learning_rate` (default 0.1), `regularization`
     (1e-3), `backtracking` (`False`), `max_line_search_steps` (30) and `max_iterations`
-    (1000). `"newton"` (damped Newton) adds a multiple of the identity to the Hessian until
+    (1000). With `pass_request=True` it also takes `metric` (`"full"`, `"block"` or
+    `"diag"`: the part of the metric each request asks for), `value_shots`,
+    `gradient_shots` (shots per component) and `metric_shots` (each `None`: the cost
+    chooses) and `shot_budget` (stop with `reason="shot_budget"` before an iteration whose
+    predicted shots, the previous iteration's spend, would pass it; the cost must report
+    shots, else `ValueError`); a shot option without `pass_request=True` is a
+    `ValueError`. `absolute_metric=True` solves `(|g| + regularization · I) d = gradient`
+    with `|g|` from `g`'s eigendecomposition, so an indefinite sampled metric still gives
+    a step. `"newton"` (damped Newton) adds a multiple of the identity to the Hessian until
     its Cholesky factorisation succeeds and backtracks from a full step on the Armijo
     condition; its `fun` returns `(value, gradient, hessian)`, so
     `lambda x: qcore.hessian(circuit, terms, x)` is a valid `fun`, and it takes

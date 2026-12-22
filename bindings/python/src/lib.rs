@@ -23,6 +23,7 @@ use qcore_rt::optimize::{
     Newton, NewtonCg, OptimizeError, Optimizer, QnSpsa, Qng, Request, Spsa, SpsaCalibration,
     StopReason, TrustNcg,
 };
+use qcore_rt::MetricApprox;
 use qcore_sim::{
     Backend, DensityMatrix, DensityMatrixBackend, KrausChannel, MpsBackend, MpsOptions, NoiseModel,
     PauliChannel, QuantumError, ReadoutError, SimOptions, StabilizerBackend, StateVector,
@@ -2106,14 +2107,65 @@ fn parameter_shift_hessian<'py>(
 /// `g[a, b] = Re(⟨∂_a ψ|∂_b ψ⟩ − ⟨∂_a ψ|ψ⟩⟨ψ|∂_b ψ⟩)`, exact on the state vector, symmetric
 /// and positive semidefinite; cost about one forward pass per parameter occurrence. The
 /// circuit must have no measurement, reset or control flow.
+///
+/// `approx` picks the part: `"full"` (every entry), `"block"` (the pairs of gates within
+/// one layer of generators read in one product basis) or `"diag"` (each gate with itself
+/// only). A part drops pairs of gates, not of parameters, then applies the chain rule: it
+/// is positive semidefinite, and equals the full metric's entries when no parameter is
+/// used twice. Without `shots` it is exact. With `shots` per circuit it is estimated on
+/// the state-vector simulator with `seed`: the full metric by the parameter-shift rule on
+/// the fidelity (it can be indefinite), the parts from sample covariances. `shots` below
+/// 2 is a `ValueError`.
 #[pyfunction]
+#[pyo3(signature = (circuit, values, approx = "full", shots = None, seed = 0))]
 fn metric_tensor<'py>(
     py: Python<'py>,
     circuit: &PyCircuit,
     values: Vec<f64>,
+    approx: &str,
+    shots: Option<usize>,
+    seed: u64,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let g = qcore_rt::metric_tensor(&circuit.inner, &values).map_err(value_error)?;
+    let approx = metric_approx(approx)?;
+    let g = match shots {
+        None => {
+            qcore_rt::metric_tensor_approx(&circuit.inner, &values, approx).map_err(value_error)?
+        }
+        Some(shots) => {
+            qcore_rt::metric_tensor_shots(
+                &StateVectorBackend::default(),
+                &circuit.inner,
+                &values,
+                approx,
+                shots,
+                seed,
+            )
+            .map_err(value_error)?
+            .metric
+        }
+    };
     real_square(py, g, circuit.inner.num_params())
+}
+
+/// `"full"`, `"block"` or `"diag"` as a [`MetricApprox`].
+fn metric_approx(name: &str) -> PyResult<MetricApprox> {
+    match name {
+        "full" => Ok(MetricApprox::Full),
+        "block" => Ok(MetricApprox::BlockDiagonal),
+        "diag" => Ok(MetricApprox::Diagonal),
+        other => Err(PyValueError::new_err(format!(
+            "unknown metric approximation {other:?}: use \"full\", \"block\" or \"diag\""
+        ))),
+    }
+}
+
+/// The name [`metric_approx`] reads back.
+fn metric_approx_name(approx: MetricApprox) -> &'static str {
+    match approx {
+        MetricApprox::BlockDiagonal => "block",
+        MetricApprox::Diagonal => "diag",
+        _ => "full",
+    }
 }
 
 /// The natural-gradient direction of `⟨O⟩`, returning `(value, gradient, direction)`.
@@ -2177,7 +2229,9 @@ fn square_matrix(m: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
 /// What one call of a cost asks for, as `minimize(..., pass_request=True)` passes it
 /// to `fun(x, request)`: `gradient`, `metric` and `hessian` (bools; the value is always
 /// wanted), `value_shots` (shots for the value estimate) and `gradient_shots` (shots per
-/// gradient component), `None` for the cost's own default.
+/// gradient component), `None` for the cost's own default. With `metric=True`,
+/// `metric_approx` (`"full"`, `"block"` or `"diag"`) is the part of the metric wanted and
+/// `metric_shots` the shots per metric circuit.
 ///
 /// A cost may return more than it was asked for; the optimizers then use what came
 /// back. `Request()` asks for the value alone; the constructor takes the same names as
@@ -2191,22 +2245,38 @@ struct PyRequest {
 #[pymethods]
 impl PyRequest {
     #[new]
-    #[pyo3(signature = (gradient = false, metric = false, hessian = false, value_shots = None, gradient_shots = None))]
+    #[pyo3(signature = (gradient = false, metric = false, hessian = false, value_shots = None, gradient_shots = None, metric_approx = "full", metric_shots = None))]
     fn new(
         gradient: bool,
         metric: bool,
         hessian: bool,
         value_shots: Option<u64>,
         gradient_shots: Option<Vec<u64>>,
-    ) -> Self {
-        Self {
+        metric_approx: &str,
+        metric_shots: Option<u64>,
+    ) -> PyResult<Self> {
+        Ok(Self {
             inner: Request::value()
                 .gradient(gradient)
                 .metric(metric)
                 .hessian(hessian)
                 .with_value_shots(value_shots)
-                .with_gradient_shots(gradient_shots),
-        }
+                .with_gradient_shots(gradient_shots)
+                .with_metric_approx(self::metric_approx(metric_approx)?)
+                .with_metric_shots(metric_shots),
+        })
+    }
+
+    /// The part of the metric wanted: `"full"`, `"block"` or `"diag"`.
+    #[getter]
+    fn metric_approx(&self) -> &'static str {
+        metric_approx_name(self.inner.metric_approx)
+    }
+
+    /// Shots per metric circuit, or `None` for the cost's default.
+    #[getter]
+    fn metric_shots(&self) -> Option<u64> {
+        self.inner.metric_shots
     }
 
     /// Whether the gradient is wanted.
@@ -2246,7 +2316,7 @@ impl PyRequest {
     fn __repr__(&self) -> String {
         let r = &self.inner;
         format!(
-            "Request(gradient={}, metric={}, hessian={}, value_shots={}, gradient_shots={})",
+            "Request(gradient={}, metric={}, hessian={}, value_shots={}, gradient_shots={}, metric_approx={:?}, metric_shots={})",
             py_bool(r.gradient),
             py_bool(r.metric),
             py_bool(r.hessian),
@@ -2254,6 +2324,8 @@ impl PyRequest {
             r.gradient_shots
                 .as_ref()
                 .map_or("None".to_string(), |v| format!("{v:?}")),
+            metric_approx_name(r.metric_approx),
+            r.metric_shots.map_or("None".to_string(), |v| v.to_string()),
         )
     }
 }
@@ -2585,6 +2657,15 @@ fn option_seed(key: &str, v: &Bound<'_, PyAny>) -> PyResult<u64> {
     })
 }
 
+/// A shot count, or `None` to leave it to the cost.
+fn option_shots(key: &str, v: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
+    if v.is_none() {
+        Ok(None)
+    } else {
+        option_seed(key, v).map(Some)
+    }
+}
+
 fn option_bool(key: &str, v: &Bound<'_, PyAny>) -> PyResult<bool> {
     v.extract::<bool>()
         .map_err(|_| PyValueError::new_err(format!("option `{key}` must be a bool")))
@@ -2801,11 +2882,24 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
                     "max_iterations" => o.max_iterations = option_count(k, v)?,
                     "gradient_tolerance" => o.gradient_tolerance = option_number(k, v)?,
                     "value_tolerance" => o.value_tolerance = option_number(k, v)?,
+                    "metric" => {
+                        let name = v.extract::<String>().map_err(|_| {
+                            PyValueError::new_err(
+                                "option `metric` must be \"full\", \"block\" or \"diag\"",
+                            )
+                        })?;
+                        o.metric = metric_approx(&name)?;
+                    }
+                    "absolute_metric" => o.absolute_metric = option_bool(k, v)?,
+                    "value_shots" => o.value_shots = option_shots(k, v)?,
+                    "gradient_shots" => o.gradient_shots = option_shots(k, v)?,
+                    "metric_shots" => o.metric_shots = option_shots(k, v)?,
+                    "shot_budget" => o.shot_budget = option_shots(k, v)?,
                     "bounds" => return Err(no_bounds(method)),
                     _ => {
                         return Err(unknown(
                             k,
-                            "learning_rate, regularization, backtracking, max_line_search_steps, max_iterations, gradient_tolerance, value_tolerance",
+                            "learning_rate, regularization, backtracking, max_line_search_steps, max_iterations, gradient_tolerance, value_tolerance, metric, absolute_metric, value_shots, gradient_shots, metric_shots, shot_budget",
                         ))
                     }
                 }
@@ -3000,7 +3094,15 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// `(value, gradient, metric)`, so `lambda x: qcore.metric_evaluation(circuit, terms, x)`
 /// is a valid `fun`, and it takes `learning_rate` (default 0.1), `regularization`
 /// (1e-3), `backtracking` (`False`), `max_line_search_steps` (30) and `max_iterations`
-/// (1000). `"newton"` (damped Newton) adds a multiple of the identity to the Hessian until
+/// (1000). With `pass_request=True` it also takes `metric` (`"full"`, `"block"` or
+/// `"diag"`: the part of the metric each request asks for), `value_shots`,
+/// `gradient_shots` (shots per component) and `metric_shots` (each `None`: the cost
+/// chooses) and `shot_budget` (stop with `reason="shot_budget"` before an iteration whose
+/// predicted shots, the previous iteration's spend, would pass it; the cost must report
+/// shots, else `ValueError`); a shot option without `pass_request=True` is a
+/// `ValueError`. `absolute_metric=True` solves `(|g| + regularization · I) d = gradient`
+/// with `|g|` from `g`'s eigendecomposition, so an indefinite sampled metric still gives
+/// a step. `"newton"` (damped Newton) adds a multiple of the identity to the Hessian until
 /// its Cholesky factorisation succeeds and backtracks from a full step on the Armijo
 /// condition; its `fun` returns `(value, gradient, hessian)`, so
 /// `lambda x: qcore.hessian(circuit, terms, x)` is a valid `fun`, and it takes
@@ -3063,6 +3165,18 @@ fn minimize(
         return Err(PyValueError::new_err(
             "method \"icans\" needs pass_request=True: fun(x, request) must return a qcore.Evaluation with gradient_std_errors",
         ));
+    }
+    if let AnyOptimizer::Qng(o) = &optimizer {
+        let shot_option = o.value_shots.is_some()
+            || o.gradient_shots.is_some()
+            || o.metric_shots.is_some()
+            || o.shot_budget.is_some()
+            || o.metric != MetricApprox::Full;
+        if shot_option && !pass_request {
+            return Err(PyValueError::new_err(
+                "method \"qng\" options metric, value_shots, gradient_shots, metric_shots and shot_budget need pass_request=True: fun(x, request) reads them from the request",
+            ));
+        }
     }
     let second_order = match &optimizer {
         AnyOptimizer::Qng(_) => Some("metric"),
