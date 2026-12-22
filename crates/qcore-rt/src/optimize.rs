@@ -8,6 +8,7 @@
 //! only randomness is its own [`SeededRng`].
 
 use crate::linalg;
+use crate::metric::MetricApprox;
 use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
@@ -147,6 +148,12 @@ pub struct Request {
     pub value_shots: Option<u64>,
     /// Shots per gradient component (`P` entries); `None`: the cost chooses.
     pub gradient_shots: Option<Vec<u64>>,
+    /// Which part of the metric is asked for; read only when `metric` is true
+    /// (`docs/shot-based-metrics.md` D4). A cost may return more.
+    pub metric_approx: MetricApprox,
+    /// Shots per metric circuit; `None`: the cost chooses. Read only when `metric` is
+    /// true.
+    pub metric_shots: Option<u64>,
 }
 
 impl Request {
@@ -182,6 +189,22 @@ impl Request {
     pub fn with_value_shots(self, shots: Option<u64>) -> Self {
         Self {
             value_shots: shots,
+            ..self
+        }
+    }
+
+    /// This request with the part of the metric asked for.
+    pub fn with_metric_approx(self, metric_approx: MetricApprox) -> Self {
+        Self {
+            metric_approx,
+            ..self
+        }
+    }
+
+    /// This request with shots per metric circuit.
+    pub fn with_metric_shots(self, shots: Option<u64>) -> Self {
+        Self {
+            metric_shots: shots,
             ..self
         }
     }
@@ -289,6 +312,9 @@ pub enum OptimizeError<E> {
     StdErrorRequired,
     /// QN-SPSA was run without a fidelity (`docs/shot-aware-optimization.md` D5).
     FidelityRequired,
+    /// A `shot_budget` was set but the cost reported no shots
+    /// (`docs/shot-based-metrics.md` D5).
+    ShotsRequired,
 }
 
 impl<E: fmt::Display> fmt::Display for OptimizeError<E> {
@@ -311,6 +337,7 @@ impl<E: fmt::Display> fmt::Display for OptimizeError<E> {
                 write!(f, "this optimizer needs the gradient's standard errors")
             }
             Self::FidelityRequired => write!(f, "this optimizer needs a fidelity"),
+            Self::ShotsRequired => write!(f, "a shot budget needs a cost that reports its shots"),
         }
     }
 }
@@ -506,13 +533,6 @@ enum SecondOrder {
 }
 
 impl SecondOrder {
-    /// The request for an iterate: value, gradient and this part.
-    fn request(self) -> Request {
-        Request::with_gradient()
-            .metric(self == SecondOrder::Metric)
-            .hessian(self == SecondOrder::Hessian)
-    }
-
     fn is_missing(self, evaluation: &Evaluation) -> bool {
         match self {
             SecondOrder::Metric => evaluation.metric.is_none(),
@@ -568,7 +588,24 @@ impl<E> Evaluator<'_, E> {
         x: &[f64],
         need: SecondOrder,
     ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
-        let evaluation = self.evaluate(x, &need.request())?;
+        self.call_second_order_with(x, need, &Request::default())
+    }
+
+    /// [`Self::call_second_order`] with `base` carrying the request's shots and metric
+    /// approximation; the parts asked for are set on a copy of it.
+    fn call_second_order_with(
+        &mut self,
+        x: &[f64],
+        need: SecondOrder,
+        base: &Request,
+    ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
+        let request = Request {
+            gradient: true,
+            metric: need == SecondOrder::Metric,
+            hessian: need == SecondOrder::Hessian,
+            ..base.clone()
+        };
+        let evaluation = self.evaluate(x, &request)?;
         self.second_order_parts(evaluation, need)
     }
 
@@ -579,16 +616,30 @@ impl<E> Evaluator<'_, E> {
     fn complete_second_order(
         &mut self,
         x: &[f64],
+        evaluation: Evaluation,
+        need: SecondOrder,
+    ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
+        self.complete_second_order_with(x, evaluation, need, &Request::default())
+    }
+
+    /// [`Self::complete_second_order`] with `base` carrying the request's shots and
+    /// metric approximation.
+    fn complete_second_order_with(
+        &mut self,
+        x: &[f64],
         mut evaluation: Evaluation,
         need: SecondOrder,
+        base: &Request,
     ) -> Result<(f64, Vec<f64>, Vec<f64>), Failure<E>> {
         let need_gradient = evaluation.gradient.is_none();
         let need_matrix = need.is_missing(&evaluation);
         if need_gradient || need_matrix {
-            let request = Request::value()
-                .gradient(need_gradient)
-                .metric(need_matrix && need == SecondOrder::Metric)
-                .hessian(need_matrix && need == SecondOrder::Hessian);
+            let request = Request {
+                gradient: need_gradient,
+                metric: need_matrix && need == SecondOrder::Metric,
+                hessian: need_matrix && need == SecondOrder::Hessian,
+                ..base.clone()
+            };
             let more = self.evaluate(x, &request)?;
             if need_gradient {
                 evaluation.gradient = more.gradient;
@@ -1955,6 +2006,17 @@ impl NelderMead {
 /// evaluated but its metric is not read. `g + εI` that is not positive definite is
 /// [`OptimizeError::NotPositiveDefinite`]. QNG takes no bounds: a projected
 /// preconditioned step need not descend.
+///
+/// With shot-based costs (`docs/shot-based-metrics.md` D5) `metric` picks the part of the
+/// metric asked for, `absolute_metric` solves `(|g| + εI) d = ∇f` so an indefinite
+/// sampled metric still gives a step, the `*_shots` fields go into every request, and
+/// `shot_budget` stops the run on the shots the cost reports. The budget is a
+/// prediction: before an iteration the run stops with [`StopReason::ShotBudget`] when the
+/// total so far plus the previous iteration's spend (the first evaluation's, for the
+/// first iteration) would exceed it. With fixed shots and no backtracking the total never
+/// passes the budget apart from the first evaluation; with backtracking the spend varies
+/// and the total can. A budget with a cost that reports no shots is
+/// [`OptimizeError::ShotsRequired`].
 #[derive(Clone, Debug)]
 pub struct Qng {
     /// The step `η` (the first trial with backtracking).
@@ -1968,6 +2030,19 @@ pub struct Qng {
     pub max_iterations: usize,
     pub gradient_tolerance: f64,
     pub value_tolerance: f64,
+    /// The part of the metric each request asks for.
+    pub metric: MetricApprox,
+    /// Solve `(|g| + εI) d = ∇f`, with `|g|` from `g`'s eigendecomposition, instead of
+    /// `(g + εI) d = ∇f`.
+    pub absolute_metric: bool,
+    /// `value_shots` of every request.
+    pub value_shots: Option<u64>,
+    /// Shots per gradient component of every request.
+    pub gradient_shots: Option<u64>,
+    /// `metric_shots` of every request.
+    pub metric_shots: Option<u64>,
+    /// Stop before an iteration whose predicted shots would pass this total.
+    pub shot_budget: Option<u64>,
 }
 
 impl Default for Qng {
@@ -1980,7 +2055,60 @@ impl Default for Qng {
             max_iterations: 1000,
             gradient_tolerance: 1e-8,
             value_tolerance: 0.0,
+            metric: MetricApprox::Full,
+            absolute_metric: false,
+            value_shots: None,
+            gradient_shots: None,
+            metric_shots: None,
+            shot_budget: None,
         }
+    }
+}
+
+impl Qng {
+    /// The request of an iterate and of the trial's follow-up calls.
+    fn base_request(&self, n: usize) -> Request {
+        Request::default()
+            .with_value_shots(self.value_shots)
+            .with_gradient_shots(self.gradient_shots.map(|s| vec![s; n]))
+            .with_metric_approx(self.metric)
+            .with_metric_shots(self.metric_shots)
+    }
+
+    /// The step direction `d` of `(g + εI) d = ∇f`, or of `(|g| + εI) d = ∇f`.
+    fn direction<E>(
+        &self,
+        metric: &mut [f64],
+        gradient: &[f64],
+        n: usize,
+    ) -> Result<Vec<f64>, Failure<E>> {
+        if !self.absolute_metric {
+            for i in 0..n {
+                metric[i * n + i] += self.regularization;
+            }
+            let l = linalg::cholesky(metric, n)
+                .map_err(|pivot| OptimizeError::NotPositiveDefinite { pivot })?;
+            return Ok(linalg::cholesky_solve(&l, gradient, n));
+        }
+        let (lambda, v) = linalg::symmetric_eigen(metric, n);
+        let denominators: Vec<f64> = lambda
+            .iter()
+            .map(|l| l.abs() + self.regularization)
+            .collect();
+        let largest = denominators.iter().fold(0.0f64, |m, &d| m.max(d));
+        if let Some(pivot) = denominators.iter().position(|&d| d <= 1e-12 * largest) {
+            return Err(OptimizeError::NotPositiveDefinite { pivot });
+        }
+        // d = V diag(1 / (|λ| + ε)) Vᵀ ∇f.
+        let mut direction = vec![0.0; n];
+        for (j, denominator) in denominators.iter().enumerate() {
+            let coefficient: f64 =
+                (0..n).map(|i| v[i * n + j] * gradient[i]).sum::<f64>() / denominator;
+            for (i, d) in direction.iter_mut().enumerate() {
+                *d += v[i * n + j] * coefficient;
+            }
+        }
+        Ok(direction)
     }
 }
 
@@ -1997,10 +2125,13 @@ impl Optimizer for Qng {
         check_start(start)?;
 
         let n = start.len();
+        let base = self.base_request(n);
         let mut ev = Evaluator::new(cost, n);
         let mut x = start.to_vec();
         let (mut value, mut gradient, mut metric) =
-            ev.call_second_order(&x, SecondOrder::Metric)?;
+            ev.call_second_order_with(&x, SecondOrder::Metric, &base)?;
+        // The shots the previous iteration spent: the first evaluation's, to start.
+        let mut spent = ev.shots.unwrap_or(0);
         let mut history = Vec::new();
         let mut previous = f64::NAN;
         let mut k = 0;
@@ -2024,14 +2155,24 @@ impl Optimizer for Qng {
             if let Some(reason) = stop {
                 return Ok(finish(x, value, k, ev.count, reason, history, ev.shots));
             }
+            if let Some(budget) = self.shot_budget {
+                let total = ev.shots.ok_or(OptimizeError::ShotsRequired)?;
+                if total.saturating_add(spent) > budget {
+                    return Ok(finish(
+                        x,
+                        value,
+                        k,
+                        ev.count,
+                        StopReason::ShotBudget,
+                        history,
+                        ev.shots,
+                    ));
+                }
+            }
+            let before = ev.shots;
 
             // `(g + εI) d = ∇f`, in the order of `natural_gradient` (D3).
-            for i in 0..n {
-                metric[i * n + i] += self.regularization;
-            }
-            let l = linalg::cholesky(&metric, n)
-                .map_err(|pivot| OptimizeError::NotPositiveDefinite { pivot })?;
-            let direction = linalg::cholesky_solve(&l, &gradient, n);
+            let direction = self.direction(&mut metric, &gradient, n)?;
 
             let (next_x, next) = if self.backtracking {
                 let slope = dot(&gradient, &direction);
@@ -2043,10 +2184,15 @@ impl Optimizer for Qng {
                         .zip(&direction)
                         .map(|(xi, di)| xi - alpha * di)
                         .collect();
-                    let evaluation = ev.evaluate(&candidate, &Request::value())?;
+                    let trial = Request::value().with_value_shots(self.value_shots);
+                    let evaluation = ev.evaluate(&candidate, &trial)?;
                     if evaluation.value <= value - ARMIJO * alpha * slope {
-                        let parts =
-                            ev.complete_second_order(&candidate, evaluation, SecondOrder::Metric)?;
+                        let parts = ev.complete_second_order_with(
+                            &candidate,
+                            evaluation,
+                            SecondOrder::Metric,
+                            &base,
+                        )?;
                         accepted = Some((candidate, parts));
                         break;
                     }
@@ -2068,12 +2214,15 @@ impl Optimizer for Qng {
                 for (xi, di) in x.iter_mut().zip(&direction) {
                     *xi -= self.learning_rate * di;
                 }
-                let parts = ev.call_second_order(&x, SecondOrder::Metric)?;
+                let parts = ev.call_second_order_with(&x, SecondOrder::Metric, &base)?;
                 (x, parts)
             };
             previous = value;
             x = next_x;
             (value, gradient, metric) = next;
+            if let (Some(after), Some(before)) = (ev.shots, before) {
+                spent = after.saturating_sub(before);
+            }
             k += 1;
         }
     }

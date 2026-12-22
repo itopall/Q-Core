@@ -7,6 +7,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+- `Request` gains `metric_approx` and `metric_shots`; `exact_cost`, `shot_cost` and
+  `ShotCost` answer metric requests (`shot_cost` from shots, with a second seed
+  generator, so existing runs repeat); `Qng` gains `metric`, `absolute_metric`,
+  `value_shots`, `gradient_shots`, `metric_shots` and `shot_budget`
+  ([#451](https://github.com/itopall/Q-Core/issues/451)). Breaking: a `Qng` struct
+  literal without `..Default::default()`, and an exhaustive match on `OptimizeError`
+  (new `ShotsRequired`), need updating. A `shot_cost` metric request no longer fails
+  with `UnsupportedRequest`; a Hessian request still does.
+
 ## [0.19.0] — 2026-12-21
 
 Milestone M27 ships: shot-aware optimization in Rust and in Python. Every optimizer now
