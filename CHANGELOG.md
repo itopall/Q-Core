@@ -15,6 +15,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   literal without `..Default::default()`, and an exhaustive match on `OptimizeError`
   (new `ShotsRequired`), need updating. A `shot_cost` metric request no longer fails
   with `UnsupportedRequest`; a Hessian request still does.
+- Python: `metric_tensor(circuit, values, approx="full" | "block" | "diag", shots=None,
+  seed=0)`, `Request(metric_approx=..., metric_shots=...)` and the `qng` options
+  `metric`, `absolute_metric`, `value_shots`, `gradient_shots`, `metric_shots` and
+  `shot_budget` through `minimize`; the shot options need `pass_request=True`. The
+  `qng_shots` example runs QNG over a shot cost in Rust and in Python, and the guide's
+  expectation and Rust pages show it
+  ([#453](https://github.com/itopall/Q-Core/issues/453)).
 
 ## [0.19.0] — 2026-12-21
 
