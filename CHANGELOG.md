@@ -22,6 +22,15 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `qng_shots` example runs QNG over a shot cost in Rust and in Python, and the guide's
   expectation and Rust pages show it
   ([#453](https://github.com/itopall/Q-Core/issues/453)).
+- Milestone M28 is complete: quantum natural gradient runs from shots, with the full
+  metric by the fidelity shift rule or its block-diagonal and diagonal approximations,
+  metric shots in the shot accounting and `absolute_metric` for sampled metrics that
+  turn indefinite. Known limits: `Qng`'s `shot_budget` is a prediction from reported
+  shots (exact only without backtracking); metrics on MPS or through measurements and
+  control flow, automatic choice of the gradient method, COBYLA, general constraints and
+  CMA-ES stay out. See the delivery record in
+  [docs/shot-based-metrics.md](docs/shot-based-metrics.md)
+  ([#455](https://github.com/itopall/Q-Core/issues/455)).
 
 ## [0.19.0] — 2026-12-21
 
