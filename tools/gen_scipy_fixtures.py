@@ -1,7 +1,8 @@
-"""Generate SciPy reference data for Q-Core's optimizer tests (M22 and M25).
+"""Generate SciPy reference data for Q-Core's optimizer tests (M22, M25 and M29).
 
-Designs: `docs/optimizer-extensions.md` (#317), section D6, and
-`docs/newton-cg-lbfgsb.md` (#386), section D6. Writes:
+Designs: `docs/optimizer-extensions.md` (#317), section D6,
+`docs/newton-cg-lbfgsb.md` (#386), section D6, and `docs/cobyla-constraints.md`
+(#461), section D5. Writes:
 
 - fixtures/scipy/nelder_mead.json — runs of scipy.optimize.minimize(method="Nelder-Mead")
   with every evaluated point and value in call order (recorded by wrapping the cost),
@@ -15,7 +16,10 @@ Designs: `docs/optimizer-extensions.md` (#317), section D6, and
   result; Newton-CG also lists which line search (dcsrch or the wolfe2 fallback) took
   each step;
 - fixtures/scipy/dcsrch.json — direct calls of SciPy's DCSRCH (MINPACK-2's dcsrch) on
-  one-dimensional functions, with every trial.
+  one-dimensional functions, with every trial;
+- fixtures/scipy/cobyla.json — runs of minimize(method="COBYLA") with every evaluated
+  point, cost and constraint value in call order, the options, the result, and
+  `stable`, the number of leading evaluations that rounding noise leaves in place.
 
 The cost functions are scalar Python expressions with explicit products (no `**`, no
 NumPy reductions), written in the order Q-Core's Rust tests evaluate them, so both
@@ -33,11 +37,21 @@ and keeps a case only if the re-trace stays within 1e-12 of SciPy's iterates; fo
 every method, and for the line-search trials of the compiled L-BFGS-B, a branch test
 whose two sides lie within 1e-9 of each other is an error, not a fixture.
 
+The compiled Fortran of COBYLA hides its branch tests, so no margin can be checked.
+Instead each case is run again 100 times with fixed seeds and every cost and constraint
+value moved by at most one unit in the last place. The values of a box stay as they
+are: SciPy computes them itself, and each is one subtraction, which the port repeats bit
+for bit. A case whose
+runs all keep every point within 1e-10 (and end alike) is a whole run; any other is a
+prefix, which stores its first `stable` evaluations only. SciPy 1.16 replaced the
+Fortran with other code, so cobyla.json is for SciPy 1.15.3 only.
+
 Run: .venv-fixtures/bin/python -I tools/gen_scipy_fixtures.py
 """
 
 import json
 import math
+import random
 import sys
 import types
 import warnings
@@ -57,6 +71,7 @@ OUT_TRUST_NCG = ROOT / "fixtures/scipy/trust_ncg.json"
 OUT_NEWTON_CG = ROOT / "fixtures/scipy/newton_cg.json"
 OUT_LBFGSB = ROOT / "fixtures/scipy/lbfgsb.json"
 OUT_DCSRCH = ROOT / "fixtures/scipy/dcsrch.json"
+OUT_COBYLA = ROOT / "fixtures/scipy/cobyla.json"
 
 GENERATOR = {
     "script": "tools/gen_scipy_fixtures.py",
@@ -1014,10 +1029,217 @@ def write_m25():
                 "derphi0, maxiter=100); calls in order; stp None when the search fails")
 
 
+# ---------------------------------------------------------------------------
+# M29: COBYLA (`docs/cobyla-constraints.md`, D5)
+#
+# Costs and constraints return plain values; the Rust tests write the same expressions
+# in the same order. A constraint holds when its value is ≥ 0.
+
+COBYLA_SCIPY = "1.15.3"
+RERUNS = 100
+STABLE_TOLERANCE = 1e-10
+FINAL_TOLERANCE = 1e-8
+
+
+def coupled_quadratic4(x):
+    """Σ_i (i + 1)·(x_i − (i + 1)/2)² + 0.5·x0·x3, summed in order of i."""
+    value = 0.0
+    for i in range(4):
+        d = x[i] - 0.5 * (i + 1)
+        value = value + (i + 1.0) * (d * d)
+    return value + 0.5 * x[0] * x[3]
+
+
+def distance2(x):
+    """(x0 − 2)² + (x1 − 1)²."""
+    a = x[0] - 2.0
+    b = x[1] - 1.0
+    return a * a + b * b
+
+
+def product2(x):
+    """x0·x1."""
+    return x[0] * x[1]
+
+
+COBYLA_FUNCTIONS = {
+    "quadratic2": lambda x: quadratic2(x)[0],
+    "coupled_quadratic4": coupled_quadratic4,
+    "rosenbrock2": lambda x: rosenbrock2(x)[0],
+    "distance2": distance2,
+    "product2": product2,
+}
+
+
+def half_plane(x):
+    """1 − x0 − x1."""
+    return 1.0 - x[0] - x[1]
+
+
+def unit_disc(x):
+    """1 − (x0² + x1²)."""
+    return 1.0 - (x[0] * x[0] + x[1] * x[1])
+
+
+def disc_1_5(x):
+    """1.5 − (x0² + x1²)."""
+    return 1.5 - (x[0] * x[0] + x[1] * x[1])
+
+
+def upper_half(x):
+    """x1."""
+    return x[1]
+
+
+def minus_half_plane(x):
+    """−(1 − x0 − x1): with half_plane, the equality x0 + x1 = 1."""
+    return -half_plane(x)
+
+
+CONSTRAINTS = {
+    f.__name__: f for f in (half_plane, unit_disc, disc_1_5, upper_half, minus_half_plane)
+}
+
+# name, function, start, rhobeg, constraints, bounds as (lower, upper) pairs or None,
+# maxiter. The first nine are the table of D5.
+COBYLA_CASES = [
+    ("quadratic2", "quadratic2", [0.3, -0.7], 0.5, [], None, 5000),
+    ("coupled_quadratic4", "coupled_quadratic4", [0.3, -0.2, 0.9, 0.1], 0.5, [], None, 5000),
+    ("rosenbrock2", "rosenbrock2", [-1.2, 1.0], 0.5, [], None, 5000),
+    ("distance_half_plane", "distance2", [0.3, -0.2], 0.5, ["half_plane"], None, 5000),
+    ("distance_disc", "distance2", [0.3, -0.2], 0.5, ["unit_disc"], None, 5000),
+    ("distance_disc_infeasible_start", "distance2", [3.0, 2.6], 0.5, ["unit_disc"], None, 5000),
+    ("product_disc_upper_half", "product2", [-0.4, 0.3], 0.4, ["unit_disc", "upper_half"], None,
+     5000),
+    ("distance_box", "distance2", [0.1, -0.2], 0.5, [], [(-0.25, 0.5), (None, 0.75)], 5000),
+    ("rosenbrock2_disc", "rosenbrock2", [-0.7, 0.6], 0.5, ["disc_1_5"], None, 5000),
+    ("rosenbrock2_disc_maxiter", "rosenbrock2", [-0.7, 0.6], 0.5, ["disc_1_5"], None, 40),
+    ("distance_equality", "distance2", [0.3, -0.2], 0.5, ["half_plane", "minus_half_plane"],
+     None, 5000),
+]
+
+
+def one_ulp(value, rng):
+    """value, or one of its two neighbours."""
+    step = rng.choice((-1, 0, 1))
+    return value if step == 0 else math.nextafter(value, step * math.inf)
+
+
+def cobyla_run(function, x0, constraints, bounds, options, rng=None):
+    """One minimize call. Returns (result, evaluations). With rng, every value the cost
+    and the constraints return is moved by at most one ulp."""
+    scipy_bounds = None
+    if bounds is not None:
+        scipy_bounds = Bounds(np.array([-np.inf if lo is None else lo for lo, _ in bounds]),
+                              np.array([np.inf if hi is None else hi for _, hi in bounds]))
+    costs = []
+    values = [[] for _ in constraints]
+
+    def perturbed(value):
+        value = float(value)
+        return value if rng is None else one_ulp(value, rng)
+
+    def cost(x):
+        x = floats(x)
+        value = float(function(x))
+        costs.append((x, value))
+        return perturbed(value)
+
+    def wrap(g, seen):
+        def constraint(x):
+            x = floats(x)
+            value = float(g(x))
+            seen.append((x, value))
+            return perturbed(value)
+        return constraint
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = minimize(cost, np.array(x0), method="COBYLA", bounds=scipy_bounds,
+                          constraints=[{"type": "ineq", "fun": wrap(g, seen)}
+                                       for g, seen in zip(constraints, values)],
+                          options=dict(options))
+    # SciPy calls each constraint once at x0, for its length, before the run.
+    values = [seen[1:] for seen in values]
+    # SciPy caches the cost of a repeated point, which would leave a gap in the trace.
+    if any(len(seen) != result.nfev for seen in values) or len(costs) != result.nfev:
+        raise RuntimeError(f"{len(costs)} cost calls, nfev = {result.nfev}")
+    if any(x != costs[k][0] for seen in values for k, (x, _) in enumerate(seen)):
+        raise RuntimeError("a constraint was evaluated at another point than the cost")
+    evaluations = [{"x": x, "value": value, "constraints": [seen[k][1] for seen in values]}
+                   for k, (x, value) in enumerate(costs)]
+    return result, evaluations
+
+
+def distance_of(a, b):
+    return max(abs(u - v) for u, v in zip(a, b))
+
+
+def cobyla_case(name, function_name, start, rhobeg, constraint_names, bounds, maxiter):
+    function = COBYLA_FUNCTIONS[function_name]
+    constraints = [CONSTRAINTS[c] for c in constraint_names]
+    options = {"rhobeg": rhobeg, "tol": 1e-4, "maxiter": maxiter, "catol": 2e-4}
+    result, evaluations = cobyla_run(function, start, constraints, bounds, options)
+
+    stable = len(evaluations)
+    whole = True
+    final_change = 0.0
+    for seed in range(RERUNS):
+        other, trace = cobyla_run(function, start, constraints, bounds, options,
+                                  random.Random(seed))
+        same = 0
+        for a, b in zip(evaluations, trace):
+            if distance_of(a["x"], b["x"]) > STABLE_TOLERANCE:
+                break
+            same += 1
+        stable = min(stable, same)
+        final_change = max(final_change, distance_of(floats(result.x), floats(other.x)))
+        if (same < len(evaluations) or len(trace) != len(evaluations)
+                or other.status != result.status):
+            whole = False
+    if whole and final_change > FINAL_TOLERANCE:
+        sys.exit(f"{name}: every point is stable, but the final x moves by {final_change:.1e}")
+    further = stable - (len(start) + 1)
+    if not whole and further < 3:
+        sys.exit(f"{name}: the prefix has {further} points after the initial simplex")
+    print(f"  {name}: nfev {result.nfev}, status {result.status}, maxcv {result.maxcv:.1e}, "
+          f"stable {stable}, {'whole run' if whole else 'prefix'}, "
+          f"final x moves by {final_change:.1e}")
+    return {
+        "name": name,
+        "function": function_name,
+        "start": start,
+        "constraints": constraint_names,
+        "bounds": bounds,
+        "options": options,
+        "whole": whole,
+        "stable": stable,
+        "evaluations": evaluations[:stable],
+        "x": floats(result.x),
+        "fun": float(result.fun),
+        "maxcv": float(result.maxcv),
+        "status": int(result.status),
+        "nfev": int(result.nfev),
+    }
+
+
+def write_cobyla():
+    print("COBYLA:")
+    if scipy.__version__ != COBYLA_SCIPY:
+        sys.exit(f"cobyla.json needs SciPy {COBYLA_SCIPY}, found {scipy.__version__}")
+    write_cases("COBYLA", OUT_COBYLA, [cobyla_case(*c) for c in COBYLA_CASES],
+                "minimize(method='COBYLA'); evaluations are in call order, constraints "
+                "listed by name (g(x) >= 0), the bounds' values not included; whole = all "
+                "nfev evaluations are stored and stable, else only the first stable ones; "
+                "status 1 = success, 2 = maxiter, 3 = rounding errors, 4 = violation "
+                "above catol, 5 = NaN")
+
+
 def main():
     write_nelder_mead()
     write_wolfe()
     write_m25()
+    write_cobyla()
 
 
 if __name__ == "__main__":
