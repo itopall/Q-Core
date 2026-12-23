@@ -253,3 +253,37 @@ taken.
    *Decided: (a).*
 5. **`Qng`'s shot budget.** (a) predicted from reported shots (D5). (b) no budget on
    `Qng`, dropping that line of the proposal. *Decided: (a).*
+
+## Delivery record
+
+M28 landed in three implementation PRs after the proposal (#445, PR #446) and this
+record (#447, PR #448):
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 2 | #449 / #450 | `MetricApprox`, `metric_tensor_approx`, `metric_tensor_shots` and `MetricEstimate` in `qcore-rt`; the metric layers and `metric_tensor_layers` in the state-vector backend |
+| 3 | #451 / #452 | `Request::{metric_approx, metric_shots}`, the metric seed stream in `shot_cost` and `ShotCost`, `exact_cost` over `metric_tensor_approx`, the `Qng` options and shot budget, `OptimizeError::ShotsRequired` |
+| 4 | #453 / #454 | Python (`metric_tensor` with `approx`, `shots`, `seed`; `Request.metric_approx` and `metric_shots`; the `qng` options), the `qng_shots` example in Rust and Python, the guide's expectation and Rust pages |
+
+**Departures and additions.**
+
+- `shot_cost` answers a metric request, so the v0.19.0 refusal (`UnsupportedRequest`)
+  now applies to a Hessian request only; the Python test and docstring that named the
+  metric were changed with it.
+- Python (D7): a `qng` option that needs the request is also `metric != "full"`, not only
+  the four shot options, because `minimize` would otherwise drop it silently without
+  `pass_request=True`. The `Request` constructor now returns a `ValueError` for an unknown
+  `metric_approx`.
+- Python `metric_tensor` takes `"full"`, `"block"` and `"diag"`; any other string is a
+  `ValueError`.
+
+**Results.** On the VQE problem (`Qng` over `shot_cost`, 1000 shots per circuit,
+`absolute_metric`, 60 iterations, 11 seeds) the median gap to −√2 is below `1e-2` for
+`Full` and for `BlockDiagonal`. Median reported shots: `Full` 2 806 000, `BlockDiagonal`
+1 220 000; the record makes no claim about which is lower in general. The `qng_shots`
+example (seed 7) prints a block metric within 0.0158 of the exact one and gaps of 0.0007
+(`Full`) and 0.0019 (`BlockDiagonal`).
+
+**Mutation check.** Drawing the metric seed from the value generator fails
+`shot_cost_answers_a_metric_request_with_its_shots` and
+`the_value_draws_are_those_of_v0_19_0`.
