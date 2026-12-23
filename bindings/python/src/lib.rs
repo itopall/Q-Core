@@ -3276,6 +3276,9 @@ fn minimize(
             StopReason::MaxEvaluations => "max_evaluations",
             StopReason::StepTolerance => "step_tolerance",
             StopReason::ShotBudget => "shot_budget",
+            StopReason::RadiusTolerance => "radius_tolerance",
+            StopReason::Infeasible => "infeasible",
+            StopReason::RoundingErrors => "rounding_errors",
         },
         history_shots: result.history.iter().map(|s| s.shots).collect(),
         history: result

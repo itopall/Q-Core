@@ -166,7 +166,7 @@ fn new_errors_have_messages() {
                 expected: 4,
                 got: 3,
             },
-            "gradient, metric or Hessian has 3 entries, expected 4",
+            "gradient, metric, Hessian or constraint has 3 entries, expected 4",
         ),
         (
             OptimizeError::NotPositiveDefinite { pivot: 2 },

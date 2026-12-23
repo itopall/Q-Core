@@ -421,7 +421,7 @@ class MinimizeTests(unittest.TestCase):
             qcore.minimize(quadratic([1.0]), [1.0], method="adam", learning_rate=0.0)
         with self.assertRaisesRegex(ValueError, "empty"):
             qcore.minimize(quadratic([1.0]), [])
-        with self.assertRaisesRegex(ValueError, "gradient, metric or Hessian has 1 entries, expected 2"):
+        with self.assertRaisesRegex(ValueError, "gradient, metric, Hessian or constraint has 1 entries, expected 2"):
             qcore.minimize(lambda x: (0.0, [0.0]), [1.0, 2.0])
         with self.assertRaisesRegex(ValueError, "not finite"):
             qcore.minimize(lambda x: (float("nan"), [0.0]), [1.0])

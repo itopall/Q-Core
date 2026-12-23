@@ -7,6 +7,20 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- `optimize::Cobyla` (M29, `docs/cobyla-constraints.md` D1–D4): Powell's derivative-free
+  trust-region method on linear approximations, ported from the Fortran of SciPy 1.15.3
+  `minimize(method="COBYLA")` and equal to it bit for bit on the fixture's runs, with
+  inequality and equality constraints through `Constraints` (`at_least_zero`,
+  `equal_zero`) and `bounds`. The cost can be evaluated outside the bounds; a converged
+  result never violates a constraint by more than `feasibility_tolerance`.
+  `OptimizeResult` gains `max_violation`, and `StopReason` gains `RadiusTolerance`,
+  `Infeasible` and `RoundingErrors`. Breaking: a struct literal of `OptimizeResult` and an
+  exhaustive match on `StopReason` need updating. Every existing optimizer gives the same
+  result bit for bit. Python follows separately
+  ([#478](https://github.com/itopall/Q-Core/issues/478)).
+
 ## [0.20.0] — 2026-12-23
 
 Milestone M28 ships: quantum natural gradient from shots, in Rust and in Python. The
