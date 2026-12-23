@@ -25,7 +25,7 @@ quantum advantage.
 | `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot, and the `Director` with a replay log |
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
-| `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session`; `unsafe` only in `raw` and the exported functions |
+| `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session` and `Director`; `unsafe` only in `raw` and the exported functions |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`

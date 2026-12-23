@@ -67,7 +67,8 @@ These rules hold for every function; the header states them once, at the top.
   terminating NUL, so the buffer must hold `needed + 1`. A null buffer with capacity 0 is
   the way to ask for the size, and returns `QCORE_BUFFER_TOO_SMALL`. The other array
   outputs have a size the arguments fix (one intent per member, one bit per factor, four
-  intent probabilities), and the caller passes it.
+  intent probabilities), and the caller passes it; there a null buffer is
+  `QCORE_NULL_POINTER` even with capacity 0, since there is no size to ask for.
 - **Order of checks.** Null, alignment and counts, poisoned handle, UTF-8, output
   capacity, and only then the library call. **A refused call leaves the handle as it
   was.**
@@ -181,6 +182,8 @@ int32_t qcore_director_replay(const char *text, size_t len, uint64_t *lines,
 - **Counts** are checked against the Rust limits (2 qubits, 4 members, 16 factors, 16
   weights) before a slice is made. The number of links has no limit in Rust, so it is
   checked only against the largest slice Rust allows.
+- **Keys.** `stream_seed` and `decoherence` accept any UTF-8 text, because their Rust
+  counterparts check no key; the other functions refuse an invalid key.
 - **`QCORE_MAX_QUBITS`** (owner decision 7). `Session::new` takes up to 30 qubits, a 16 GiB
   state. When the allocation fails the process aborts, and no guard can stop it
   *(probed, under a 4 GB address-space limit)*. At 20 qubits the state is 16 MiB and
@@ -208,7 +211,10 @@ int32_t qcore_director_replay(const char *text, size_t len, uint64_t *lines,
 
 - The three replay codes separate what a game treats differently: a broken file, another
   version, and a result that does not reproduce. `error_line` is the 1-based line, or 0
-  when the error has none.
+  when the error has none or the log is not UTF-8. A refused log leaves `lines` and
+  `decisions` unwritten; a replay that succeeds writes 0 to `error_line`.
+- `DirectorError::Ir` and `DirectorError::Sim` are always `QCORE_ENGINE_ERROR`: the caller
+  of a director function passes no circuit.
 - `DirectorError` is mapped with an exhaustive `match`. `SimError` has many variants this
   surface cannot reach, so the ones without a code of their own become
   `QCORE_ENGINE_ERROR`.
@@ -258,8 +264,8 @@ no manifest names it. It is MPL-2.0, which does not reach the header it writes.
   `pub const` items become the `#define`s of D3.
 - The exported functions are written out, not produced by a macro: `cbindgen` reads the
   source without expanding macros.
-- The check is `cbindgen` with `--verify`, which fails when the
-  committed file differs. It joins the binding's verification commands in `AGENTS.md`.
+- The check is `cbindgen` with `--verify`, which fails when the committed file differs. It
+  also rewrites that file, so only the first run after a change reports it. It joins the binding's verification commands in `AGENTS.md`.
 
 C does not compare signatures at link time, so a header written by hand can be wrong
 with no error anywhere: the C test program catches a wrong signature only where the wrong
@@ -299,13 +305,14 @@ count. No existing crate changes, so counts per seed are unchanged.
   status is `QCORE_PANIC`, the next exported call on it returns `QCORE_POISONED`, another
   handle still works, and `free` succeeds. No exported function exists for this.
 - **AddressSanitizer.** The C program built with `-fsanitize=address` exits cleanly, and a
-  copy that skips one `free` fails *(both probed)*. The Rust library is not instrumented,
+  copy that skips one `free` fails *(both probed)*, once for each kind of handle. The
+  program clears its stack before it exits: a stale copy of a handle there hides a leak. The Rust library is not instrumented,
   so this finds leaks and errors in the caller's memory, not a bad read inside Rust.
 - **Mutation checks.** Each must fail a test: real and imaginary parts swapped; the
   capacity check moved after the library call, in `probabilities` and in `decide_pack`;
   `needed` for text counting the NUL; two event codes swapped; the poisoned flag not
-  set; `link_from` and `link_to` swapped; `free` that does not free. A changed parameter
-  type must fail the header check.
+  set; `link_from` and `link_to` swapped; the replay `error_line` off by one; `free` that
+  does not free. A changed parameter type must fail the header check.
 
 The existing workspace checks run unchanged. There is no CI job for the binding, so these
 run locally and the PR reports them.

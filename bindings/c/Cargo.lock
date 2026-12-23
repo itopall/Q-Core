@@ -61,6 +61,16 @@ dependencies = [
 name = "qcore-c"
 version = "0.20.0"
 dependencies = [
+ "qcore-director",
+ "qcore-ir",
+ "qcore-rt",
+ "qcore-sim",
+]
+
+[[package]]
+name = "qcore-director"
+version = "0.20.0"
+dependencies = [
  "qcore-ir",
  "qcore-rt",
  "qcore-sim",

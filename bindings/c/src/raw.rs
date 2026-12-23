@@ -3,9 +3,11 @@
 //!
 //! Output memory is never turned into a Rust reference: it may be uninitialised.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, CStr};
 
-use crate::status::{Failure, QCORE_BUFFER_TOO_SMALL, QCORE_INVALID_ARGUMENT, QCORE_NULL_POINTER};
+use crate::status::{
+    Failure, QCORE_BUFFER_TOO_SMALL, QCORE_INVALID_ARGUMENT, QCORE_INVALID_UTF8, QCORE_NULL_POINTER,
+};
 
 fn check<T>(pointer: *const T, name: &str) -> Result<(), Failure> {
     if pointer.is_null() {
@@ -77,8 +79,106 @@ pub(crate) unsafe fn input<'a, T>(
         ));
     }
     // SAFETY: not NULL and aligned (checked), valid for `len` reads by this function's
-    // contract; `len <= max`, and callers pass a small constant, so the size fits `isize`.
+    // contract; `len <= max`, and callers pass at most the slice limit of `T`, so the size
+    // fits `isize`.
     Ok(unsafe { std::slice::from_raw_parts(pointer, len) })
+}
+
+/// An input array of 0 to `max` elements. `pointer` is not looked at when `len` is 0, so
+/// it may be NULL.
+///
+/// # Safety
+///
+/// As for [`input`] when `len` is not 0.
+pub(crate) unsafe fn optional_input<'a, T>(
+    pointer: *const T,
+    len: usize,
+    max: usize,
+    name: &str,
+) -> Result<&'a [T], Failure> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    // SAFETY: this function's contract is `input`'s.
+    unsafe { input(pointer, len, max, name) }
+}
+
+/// Text from the caller, not yet checked for UTF-8.
+pub(crate) struct Text<'a> {
+    bytes: &'a [u8],
+    name: String,
+}
+
+impl<'a> Text<'a> {
+    /// NUL-terminated text.
+    ///
+    /// # Safety
+    ///
+    /// A `pointer` that is not NULL must point to text that ends with a NUL and is
+    /// unchanged for as long as the result lives.
+    pub(crate) unsafe fn new(
+        pointer: *const c_char,
+        name: impl Into<String>,
+    ) -> Result<Self, Failure> {
+        let name = name.into();
+        check(pointer, &name)?;
+        // SAFETY: not NULL (checked); NUL-terminated and unchanged by this function's
+        // contract.
+        let bytes = unsafe { CStr::from_ptr(pointer) }.to_bytes();
+        Ok(Text { bytes, name })
+    }
+
+    /// Text of `len` bytes, which may be 0 and may include NULs.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must be valid for `len` reads and unchanged for as long as the result
+    /// lives.
+    pub(crate) unsafe fn with_len(
+        pointer: *const c_char,
+        len: usize,
+        name: &str,
+    ) -> Result<Self, Failure> {
+        check(pointer, name)?;
+        // SAFETY: this function's contract is `optional_input`'s; `c_char` and `u8` have
+        // the same size and alignment.
+        let bytes =
+            unsafe { optional_input(pointer.cast::<u8>(), len, isize::MAX as usize, name) }?;
+        Ok(Text {
+            bytes,
+            name: name.to_owned(),
+        })
+    }
+
+    /// An array of 1 to `max` NUL-terminated texts.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must be valid for `len` reads, each of them as for [`Text::new`].
+    pub(crate) unsafe fn array(
+        pointer: *const *const c_char,
+        len: usize,
+        max: usize,
+        name: &str,
+    ) -> Result<Vec<Self>, Failure> {
+        // SAFETY: `pointer` is valid for `len` reads by this function's contract.
+        let pointers = unsafe { input(pointer, len, max, name) }?;
+        pointers
+            .iter()
+            .enumerate()
+            // SAFETY: each element is as `Text::new` asks, by this function's contract.
+            .map(|(i, &text)| unsafe { Text::new(text, format!("{name}[{i}]")) })
+            .collect()
+    }
+
+    pub(crate) fn utf8(&self) -> Result<&'a str, Failure> {
+        std::str::from_utf8(self.bytes).map_err(|e| {
+            Failure::new(
+                QCORE_INVALID_UTF8,
+                format!("{} is not valid UTF-8: {e}", self.name),
+            )
+        })
+    }
 }
 
 /// One output value.
@@ -101,11 +201,12 @@ impl<T: Copy> Out<T> {
     }
 }
 
-/// An output array with a capacity, and where to write the size it needs.
+/// An output array with a capacity, and where to write the size it needs unless the
+/// arguments of the call fix that size.
 pub(crate) struct ArrayOut<T> {
     pointer: *mut T,
     cap: usize,
-    needed: Out<usize>,
+    needed: Option<Out<usize>>,
 }
 
 impl<T: Copy> ArrayOut<T> {
@@ -127,14 +228,34 @@ impl<T: Copy> ArrayOut<T> {
         Ok(ArrayOut {
             pointer,
             cap,
-            needed,
+            needed: Some(needed),
         })
+    }
+
+    /// An array whose size the caller knows, so NULL is never a question for it.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must be valid for `cap` writes for as long as the result lives.
+    pub(crate) unsafe fn fixed(pointer: *mut T, cap: usize, name: &str) -> Result<Self, Failure> {
+        check(pointer, name)?;
+        Ok(ArrayOut {
+            pointer,
+            cap,
+            needed: None,
+        })
+    }
+
+    fn report(&self, needed: usize) {
+        if let Some(out) = &self.needed {
+            out.set(needed);
+        }
     }
 
     /// Reports that the result has `needed` elements and refuses a buffer that is too
     /// small. Call it before the work that produces the result.
     pub(crate) fn reserve(&self, needed: usize) -> Result<(), Failure> {
-        self.needed.set(needed);
+        self.report(needed);
         if self.cap < needed {
             return Err(too_small(needed, self.cap));
         }
@@ -144,8 +265,8 @@ impl<T: Copy> ArrayOut<T> {
     /// Writes `values` from the start of the array, never past its capacity.
     pub(crate) fn fill(&self, values: impl Iterator<Item = T>) {
         for (i, value) in values.take(self.cap).enumerate() {
-            // SAFETY: `i < cap`, so `new` checked the pointer, and it is valid for `cap`
-            // writes by `new`'s contract.
+            // SAFETY: `i < cap`, so the constructor checked the pointer, and it is valid for
+            // `cap` writes by the constructor's contract.
             unsafe { self.pointer.add(i).write(value) }
         }
     }
@@ -172,7 +293,7 @@ impl TextOut {
 
     /// Reports the length of `text` without the NUL, then writes both if they fit.
     pub(crate) fn put(&self, text: &str) -> Result<(), Failure> {
-        self.bytes.needed.set(text.len());
+        self.bytes.report(text.len());
         if self.bytes.cap <= text.len() {
             return Err(too_small(text.len() + 1, self.bytes.cap));
         }

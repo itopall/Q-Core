@@ -185,3 +185,342 @@ fn the_last_error_is_per_thread_and_survives_success_and_its_own_calls() {
     assert_eq!(last_error(), "session is NULL");
     assert_eq!(std::thread::spawn(last_error).join().unwrap(), "");
 }
+
+/// The status of every director function that takes keys, once for each place a key or a
+/// name goes. All other arguments are valid.
+fn keyed_calls(d: *mut QcoreDirector, key: *const c_char) -> Vec<(&'static str, i32)> {
+    let (mut seed, mut p, mut intents) = (0u64, [0f64; 4], [0i32; 4]);
+    let (mut item, mut bits, weights) = (0u32, [0u8; 4], [1.0; 4]);
+    let good = c"m".as_ptr();
+    let keys = [good, key];
+    let (from, to, strength) = (null(), null(), null());
+    let w = weights.as_ptr();
+    // SAFETY: the tests pass NULL or a live director, and NULL or NUL-terminated text;
+    // everything else is a live local with the size given.
+    unsafe {
+        let mut world = |key, names: &[*const c_char]| {
+            let out = bits.as_mut_ptr();
+            qcore_director_generate_world(
+                d,
+                key,
+                names.as_ptr(),
+                w,
+                2,
+                from,
+                to,
+                strength,
+                0,
+                out,
+                2,
+            )
+        };
+        let world_statuses = [world(key, &[good, c"n".as_ptr()]), world(good, &keys)];
+        let out = intents.as_mut_ptr();
+        vec![
+            ("stream_seed", qcore_director_stream_seed(d, key, &mut seed)),
+            (
+                "set_disposition",
+                qcore_director_set_disposition(d, key, w, 4),
+            ),
+            (
+                "set_decoherence",
+                qcore_director_set_decoherence(d, key, 0.5),
+            ),
+            ("decoherence", qcore_director_decoherence(d, key, &mut p[0])),
+            (
+                "push_event",
+                qcore_director_push_event(d, key, QCORE_EVENT_DAMAGED, 1.0),
+            ),
+            (
+                "intent_distribution",
+                qcore_director_intent_distribution(d, key, p.as_mut_ptr(), 4),
+            ),
+            ("decide", qcore_director_decide(d, key, out)),
+            (
+                "roll_loot",
+                qcore_director_roll_loot(d, key, w, 4, 0.0, &mut item),
+            ),
+            ("generate_world", world_statuses[0]),
+            ("names", world_statuses[1]),
+            (
+                "pack_key",
+                qcore_director_decide_pack(d, key, &good, 1, 0.5, out, 1),
+            ),
+            (
+                "member_keys",
+                qcore_director_decide_pack(d, good, keys.as_ptr(), 2, 0.5, out, 2),
+            ),
+        ]
+    }
+}
+
+fn new_director() -> *mut QcoreDirector {
+    let mut director = null_mut();
+    // SAFETY: `director` is a live local.
+    assert_eq!(unsafe { qcore_director_new(7, &mut director) }, QCORE_OK);
+    assert!(!director.is_null());
+    director
+}
+
+fn log(d: *mut QcoreDirector) -> String {
+    let mut buf = vec![0u8; 4096];
+    let mut needed = 0;
+    // SAFETY: `d` is live, and the buffer has the capacity given.
+    let status = unsafe { qcore_director_log(d, buf.as_mut_ptr().cast(), buf.len(), &mut needed) };
+    assert_eq!(status, QCORE_OK);
+    buf.truncate(needed);
+    String::from_utf8(buf).unwrap()
+}
+
+/// Runs `calls` on a director with a queued event and checks that they change nothing: the
+/// log stays, and so does the next decision with its event and its counter.
+fn assert_changes_nothing(calls: impl FnOnce(*mut QcoreDirector)) {
+    let (d, twin) = (new_director(), new_director());
+    let mut intents = [9i32; 2];
+    let key = c"m".as_ptr();
+    // SAFETY: both directors are live until freed; the outputs are live locals.
+    unsafe {
+        for d in [d, twin] {
+            assert_eq!(qcore_director_push_event(d, key, 1, 2.0), QCORE_OK);
+        }
+        calls(d);
+        assert_eq!(log(d), log(twin));
+        for (d, intent) in [d, twin].into_iter().zip(&mut intents) {
+            let pack = qcore_director_decide_pack(d, key, &key, 1, 0.5, intent, 1);
+            assert_eq!(pack, QCORE_OK);
+        }
+        assert_eq!(intents[0], intents[1]);
+        assert_eq!(log(d), log(twin));
+        qcore_director_free(d);
+        qcore_director_free(twin);
+    }
+}
+
+#[test]
+fn a_null_director_is_refused_by_every_function() {
+    let d = null_mut();
+    for (name, status) in keyed_calls(d, c"k".as_ptr()) {
+        assert_eq!(status, QCORE_NULL_POINTER, "{name}");
+    }
+    assert_eq!(last_error(), "director is NULL");
+    let (mut seed, mut needed) = (0u64, 0usize);
+    // SAFETY: the functions accept a NULL director; the outputs are live locals.
+    unsafe {
+        assert_eq!(qcore_director_run_seed(d, &mut seed), QCORE_NULL_POINTER);
+        assert_eq!(
+            qcore_director_log(d, null_mut(), 0, &mut needed),
+            QCORE_NULL_POINTER
+        );
+        qcore_director_free(d);
+    }
+}
+
+#[test]
+fn null_and_invalid_keys_are_refused_everywhere() {
+    assert_changes_nothing(|d| {
+        for (name, status) in keyed_calls(d, null()) {
+            assert_eq!(status, QCORE_NULL_POINTER, "{name}");
+        }
+        assert_eq!(last_error(), "member_keys[1] is NULL");
+        for (name, status) in keyed_calls(d, c"a\xff".as_ptr()) {
+            assert_eq!(status, QCORE_INVALID_UTF8, "{name}");
+        }
+        assert!(last_error().starts_with("member_keys[1] is not valid UTF-8"));
+        for key in [c"", c"a b", c"a,b"] {
+            for (name, status) in keyed_calls(d, key.as_ptr()) {
+                // These two only look a key up: any text will do, as in Rust.
+                let any_text = ["stream_seed", "decoherence"].contains(&name);
+                let expected = if any_text {
+                    QCORE_OK
+                } else {
+                    QCORE_INVALID_ARGUMENT
+                };
+                assert_eq!(status, expected, "{name} {key:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn null_director_arguments_are_refused() {
+    let k = c"m".as_ptr();
+    let (w, mut intents, mut bits) = ([1.0; 4], [0i32; 4], [0u8; 4]);
+    let (mut item, mut needed) = (0u32, 0usize);
+    let index = [0u32, 1];
+    let names = [k, c"n".as_ptr()];
+    // SAFETY: NULL pointers are what the functions check for; all others are to live
+    // locals with the size given, and the closure gets a live director.
+    assert_changes_nothing(|d| unsafe {
+        let null_f64 = null::<f64>();
+        let statuses = [
+            qcore_director_new(1, null_mut()),
+            qcore_director_run_seed(d, null_mut()),
+            qcore_director_stream_seed(d, k, null_mut()),
+            qcore_director_set_disposition(d, k, null(), 4),
+            qcore_director_decoherence(d, k, null_mut()),
+            qcore_director_intent_distribution(d, k, null_mut(), 4),
+            // The size is fixed, so this is no question for it.
+            qcore_director_intent_distribution(d, k, null_mut(), 0),
+            qcore_director_decide(d, k, null_mut()),
+            qcore_director_decide_pack(d, k, null(), 1, 0.5, intents.as_mut_ptr(), 1),
+            qcore_director_decide_pack(d, k, &k, 1, 0.5, null_mut(), 1),
+            qcore_director_roll_loot(d, k, null(), 4, 0.0, &mut item),
+            qcore_director_roll_loot(d, k, w.as_ptr(), 4, 0.0, null_mut()),
+            qcore_director_log(d, null_mut(), 8, &mut needed),
+            qcore_director_log(d, null_mut(), 0, null_mut()),
+        ];
+        assert_eq!(statuses, [QCORE_NULL_POINTER; 14]);
+
+        let (n, i, w) = (names.as_ptr(), index.as_ptr(), w.as_ptr());
+        let out = bits.as_mut_ptr();
+        for (names, priors, from, to, strength, out) in [
+            (null(), w, i, i, w, out),
+            (n, null_f64, i, i, w, out),
+            (n, w, null(), i, w, out),
+            (n, w, i, null(), w, out),
+            (n, w, i, i, null_f64, out),
+            (n, w, i, i, w, null_mut()),
+        ] {
+            let status = qcore_director_generate_world(
+                d, k, names, priors, 2, from, to, strength, 1, out, 2,
+            );
+            assert_eq!(status, QCORE_NULL_POINTER, "{}", last_error());
+        }
+    });
+}
+
+#[test]
+fn director_counts_codes_and_ranges_are_checked() {
+    let k = c"m".as_ptr();
+    let names: Vec<_> = (0..17)
+        .map(|i| std::ffi::CString::new(format!("n{i}")).unwrap())
+        .collect();
+    let names: Vec<_> = names.iter().map(|name| name.as_ptr()).collect();
+    let (names, w) = (names.as_ptr(), [1.0; 17]);
+    let (mut intents, mut item, mut bits) = ([0i32; 5], 0u32, [0u8; 17]);
+    let (intents, bits, w) = (intents.as_mut_ptr(), bits.as_mut_ptr(), w.as_ptr());
+    // SAFETY: every pointer is to a live local with at least the size given, except for
+    // counts above the limits, which the functions refuse before any access.
+    assert_changes_nothing(|d| unsafe {
+        let refused = |status| assert_eq!(status, QCORE_INVALID_ARGUMENT);
+        for count in [0, 3, 5, usize::MAX] {
+            refused(qcore_director_set_disposition(d, k, w, count));
+        }
+        for count in [0, 5, usize::MAX] {
+            refused(qcore_director_decide_pack(
+                d, k, names, count, 0.5, intents, 5,
+            ));
+        }
+        for count in [0, 1, 3, 15, 17, usize::MAX] {
+            refused(qcore_director_roll_loot(d, k, w, count, 0.0, &mut item));
+        }
+        let world = |factors, from: u32, to: u32, strength: f64, links| {
+            let (from, to, strength) = (&from, &to, &strength);
+            qcore_director_generate_world(
+                d, k, names, w, factors, from, to, strength, links, bits, 17,
+            )
+        };
+        for count in [0, 17, usize::MAX] {
+            refused(world(count, 0, 1, 0.5, 0));
+        }
+        refused(world(2, 0, 1, 0.5, usize::MAX));
+        refused(world(2, 0, 1, 0.5, isize::MAX as usize / 8));
+        refused(world(2, 0, 2, 0.5, 1));
+        refused(world(2, u32::MAX, 1, 0.5, 1));
+        refused(world(2, 1, 1, 0.5, 1));
+        refused(world(2, 0, 1, 1.5, 1));
+        for code in [-1, 5, i32::MIN, i32::MAX] {
+            refused(qcore_director_push_event(d, k, code, 1.0));
+            assert_eq!(last_error(), format!("unknown event code {code}"));
+        }
+        for bad in [-1.5, 4.5, f64::NAN, f64::INFINITY] {
+            refused(qcore_director_push_event(d, k, QCORE_EVENT_DAMAGED, bad));
+            refused(qcore_director_set_decoherence(d, k, bad));
+            refused(qcore_director_decide_pack(d, k, names, 2, bad, intents, 5));
+            refused(qcore_director_roll_loot(d, k, w, 4, bad, &mut item));
+            refused(qcore_director_set_disposition(
+                d,
+                k,
+                [bad.min(-1.0); 4].as_ptr(),
+                4,
+            ));
+        }
+    });
+}
+
+#[test]
+fn director_buffers_one_element_short_are_refused_and_not_written() {
+    let k = c"m".as_ptr();
+    let names = [k, c"n".as_ptr(), c"o".as_ptr()];
+    let (mut p, mut intents, mut bits) = ([9f64; 4], [9i32; 3], [9u8; 3]);
+    // SAFETY: every pointer is to a live local with at least the size given.
+    assert_changes_nothing(|d| unsafe {
+        let (names, w) = (names.as_ptr(), [0.5; 3]);
+        let mut text = vec![b'x'; 4096];
+        let (buf, mut needed) = (text.as_mut_ptr().cast::<c_char>(), 0);
+        let statuses = [
+            qcore_director_intent_distribution(d, k, p.as_mut_ptr(), 3),
+            qcore_director_decide_pack(d, k, names, 3, 0.5, intents.as_mut_ptr(), 2),
+            qcore_director_generate_world(
+                d,
+                k,
+                names,
+                w.as_ptr(),
+                3,
+                null(),
+                null(),
+                null(),
+                0,
+                bits.as_mut_ptr(),
+                2,
+            ),
+            qcore_director_log(d, null_mut(), 0, &mut needed),
+            // Room for the text but not for its NUL.
+            qcore_director_log(d, buf, log(d).len(), &mut needed),
+        ];
+        assert_eq!(statuses, [QCORE_BUFFER_TOO_SMALL; 5]);
+        assert_eq!(needed, log(d).len());
+        assert!(text.iter().all(|&byte| byte == b'x'));
+    });
+    assert_eq!((p, intents, bits), ([9.0; 4], [9; 3], [9; 3]));
+}
+
+#[test]
+fn misaligned_director_pointers_are_refused() {
+    let k = c"m".as_ptr();
+    let mut space = [0u64; 8];
+    let odd = space.as_mut_ptr().cast::<u8>().wrapping_add(1);
+    let mut intent = 0;
+    // SAFETY: the odd pointers stay inside `space` and are refused before any access.
+    assert_changes_nothing(|d| unsafe {
+        let statuses = [
+            qcore_director_set_disposition(d, k, odd.cast(), 4),
+            qcore_director_intent_distribution(d, k, odd.cast(), 4),
+            qcore_director_decide(d, k, odd.cast()),
+            qcore_director_decide_pack(d, k, odd.cast(), 1, 0.5, &mut intent, 1),
+        ];
+        assert_eq!(statuses, [QCORE_INVALID_ARGUMENT; 4]);
+        assert_eq!(last_error(), "member_keys is not aligned");
+    });
+}
+
+#[test]
+fn replay_refuses_null_pointers_and_impossible_lengths() {
+    let text = c"x".as_ptr();
+    let (mut a, mut b, mut c) = (1u64, 2u64, 3u64);
+    // SAFETY: NULL pointers and lengths no memory has are refused before any access; the
+    // rest are live locals.
+    unsafe {
+        let statuses = [
+            qcore_director_replay(null(), 0, &mut a, &mut b, &mut c),
+            qcore_director_replay(null(), 1, &mut a, &mut b, &mut c),
+            qcore_director_replay(text, 1, null_mut(), &mut b, &mut c),
+            qcore_director_replay(text, 1, &mut a, null_mut(), &mut c),
+            qcore_director_replay(text, 1, &mut a, &mut b, null_mut()),
+        ];
+        assert_eq!(statuses, [QCORE_NULL_POINTER; 5]);
+        let status = qcore_director_replay(text, usize::MAX, &mut a, &mut b, &mut c);
+        assert_eq!(status, QCORE_INVALID_ARGUMENT);
+    }
+    assert_eq!((a, b, c), (1, 2, 3));
+}
