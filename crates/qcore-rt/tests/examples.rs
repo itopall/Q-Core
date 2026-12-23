@@ -49,6 +49,14 @@ fn vqe_example_reaches_the_ground_energy() {
         assert!((energy - exact).abs() < 1e-6, "{energy}");
         assert!(iterations < 100, "{iterations}");
     }
+    let constrained = vqe::minimize_constrained().unwrap();
+    assert!(
+        (constrained.value + 1.375).abs() < 1e-6,
+        "{}",
+        constrained.value
+    );
+    assert!(constrained.converged);
+    assert!(constrained.max_violation.unwrap() <= 2e-4);
     let run = vqe::minimize_shots(4000).unwrap();
     assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
     assert!(run.exact < -1.3, "{}", run.exact);

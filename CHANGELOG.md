@@ -18,8 +18,16 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `OptimizeResult` gains `max_violation`, and `StopReason` gains `RadiusTolerance`,
   `Infeasible` and `RoundingErrors`. Breaking: a struct literal of `OptimizeResult` and an
   exhaustive match on `StopReason` need updating. Every existing optimizer gives the same
-  result bit for bit. Python follows separately
+  result bit for bit
   ([#478](https://github.com/itopall/Q-Core/issues/478)).
+- Python: `minimize(..., method="cobyla")` (M29, `docs/cobyla-constraints.md` D6, D8) with
+  `initial_radius`, `final_radius`, `max_evaluations`, `feasibility_tolerance`, `bounds`
+  and `constraints`, a list of SciPy's `{"type": "ineq" | "eq", "fun": f}` dictionaries. An
+  exception in a constraint function propagates unchanged, and every other method refuses
+  `constraints`. `OptimizeResult` gains `max_violation`, and `reason` can be
+  `"radius_tolerance"`, `"infeasible"` or `"rounding_errors"`. The `vqe` examples (Rust and
+  Python) and the guide's Optimizers section show a VQE run with bounded entanglement
+  ([#480](https://github.com/itopall/Q-Core/issues/480)).
 
 ## [0.20.0] — 2026-12-23
 

@@ -44,6 +44,12 @@ _Estimate = dict[str, Union[float, int, list[int]]]
 """A shot-based estimate: `value`, `std_error` (floats), `groups`, `shots` (ints),
 `group_shots` (list of ints)."""
 
+_Constraint = dict[
+    str, Union[str, Callable[[list[float]], Union[float, Sequence[float], NDArray[np.float64]]]]
+]
+"""A constraint of `minimize(..., method="cobyla")`, as SciPy writes it: `"type"` is
+`"ineq"` (`fun(x) >= 0`) or `"eq"` (`fun(x) = 0`), and `"fun"` the function."""
+
 _OptimizerOption = Union[
     float,
     bool,
@@ -51,12 +57,13 @@ _OptimizerOption = Union[
     Sequence[tuple[Optional[float], Optional[float]]],
     Sequence[Sequence[float]],
     Callable[[list[float], list[float]], float],
+    Sequence[_Constraint],
     None,
 ]
 """A `minimize` option: a number, `adaptive` or `backtracking` (bool), `line_search`
 (str), `bounds` (`(lower, upper)` pairs, `None` for an open side), `initial_simplex`
-(vertices), `fidelity` (a callable `fidelity(x, y)`) or `max_cg_iterations=None` and
-`shot_budget=None` (the defaults)."""
+(vertices), `fidelity` (a callable `fidelity(x, y)`), `constraints` (dictionaries) or
+`max_cg_iterations=None` and `shot_budget=None` (the defaults)."""
 
 @final
 class Param:
@@ -266,7 +273,8 @@ expr = Expr
 @final
 class OptimizeResult:
     """The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
-    `evaluations`, `converged`, `reason`, `history`, `shots` and `history_shots`."""
+    `evaluations`, `converged`, `reason`, `history`, `shots`, `history_shots` and
+    `max_violation`."""
 
     @property
     def x(self) -> NDArray[np.float64]:
@@ -282,7 +290,8 @@ class OptimizeResult:
         """Calls of the cost function."""
     @property
     def converged(self) -> bool:
-        """`True` when the run stopped on a tolerance (never for SPSA)."""
+        """`True` when the run stopped on a tolerance (never for SPSA). A converged COBYLA
+        result violates no constraint by more than `feasibility_tolerance`."""
     @property
     def reason(
         self,
@@ -294,15 +303,21 @@ class OptimizeResult:
         "max_evaluations",
         "step_tolerance",
         "shot_budget",
+        "radius_tolerance",
+        "infeasible",
+        "rounding_errors",
     ]:
         """`"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
-        Nelder–Mead and L-BFGS-B `"max_evaluations"`, for Nelder–Mead
-        `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, or for iCANS
-        `"shot_budget"`."""
+        Nelder–Mead, L-BFGS-B and COBYLA `"max_evaluations"`, for Nelder–Mead
+        `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, for iCANS and QNG
+        `"shot_budget"`, or for COBYLA `"radius_tolerance"` (the trust region reached
+        `final_radius`), `"infeasible"` (it did, but no evaluated point is within
+        `feasibility_tolerance`) or `"rounding_errors"`."""
     @property
     def history(self) -> list[tuple[int, float, Optional[float]]]:
         """One `(iteration, value, gradient_norm)` per iteration, the start included;
-        `gradient_norm` is the max-norm of the gradient, `None` for SPSA and Nelder–Mead."""
+        `gradient_norm` is the max-norm of the gradient, `None` for SPSA, Nelder–Mead and
+        COBYLA."""
     @property
     def shots(self) -> Optional[int]:
         """The shots every call of `fun` reported in its `Evaluation`, summed; `None` when
@@ -310,6 +325,10 @@ class OptimizeResult:
     @property
     def history_shots(self) -> list[Optional[int]]:
         """The running shot total at each `history` entry, as `shots` counts it."""
+    @property
+    def max_violation(self) -> Optional[float]:
+        """The greatest violation of a constraint or bound at `x` (0 when all hold) for
+        `method="cobyla"`, `None` for every other method."""
 
 @final
 class Request:
@@ -1104,6 +1123,7 @@ def minimize(
         "lbfgs_b",
         "icans",
         "qnspsa",
+        "cobyla",
     ] = "lbfgs",
     jac: Optional[bool] = None,
     pass_request: bool = False,
@@ -1114,9 +1134,10 @@ def minimize(
     `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
     `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
     `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
-    `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"` or
-    `"lbfgs_b"`; `jac` defaults to `True` for every
-    method but `"spsa"` and `"nelder_mead"`, which never read a gradient. The options are the keyword names
+    `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"`,
+    `"lbfgs_b"`, `"icans"`, `"qnspsa"` or `"cobyla"`; `jac` defaults to `True` for every
+    method but `"spsa"`, `"nelder_mead"`, `"qnspsa"` and `"cobyla"`, which never read a
+    gradient. The options are the keyword names
     of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
     `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
     `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
@@ -1196,7 +1217,25 @@ def minimize(
     `"qnspsa"` (quantum-natural SPSA) preconditions SPSA's step by a running estimate of
     the metric from four fidelities per iteration; it takes SPSA's options without
     calibration, `regularization` (1e-2) and a required `fidelity=callable(x, y)`, for
-    example `lambda x, y: qcore.fidelity(circuit, x, y)`; its `fun` returns a float."""
+    example `lambda x, y: qcore.fidelity(circuit, x, y)`; its `fun` returns a float.
+
+    `"cobyla"` (SciPy 1.15.3's `COBYLA`) minimizes under constraints without a gradient, by
+    linear models of the cost and the constraints in a shrinking trust region; its `fun`
+    returns a float. `constraints` is a list of SciPy's dictionaries
+    `{"type": "ineq", "fun": g}` (every value of `g(x)` at least 0) and
+    `{"type": "eq", "fun": h}` (every value of `h(x)` zero, as the two inequalities
+    `h(x) >= 0` and `-h(x) >= 0`), whose functions take a list of floats and return a float
+    or a sequence of floats; an exception in one propagates unchanged. It also takes
+    `initial_radius` (1, a reasonable first change of every parameter), `final_radius`
+    (1e-4, roughly the accuracy in `x`), `max_evaluations` (1000, at least `P + 1`),
+    `feasibility_tolerance` (2e-4, the largest violation of a converged result) and
+    `bounds`. **Bounds and constraints hold at the end, not during the run: unlike the
+    other methods with `bounds`, `"cobyla"` evaluates `fun` outside the box**, though `x0`
+    must lie in it. `OptimizeResult.max_violation` is the violation at the returned `x`. A
+    run that reaches `final_radius` ends with `reason="radius_tolerance"`, or
+    `"infeasible"` when no evaluated point is within the tolerance; `converged=False` with
+    `"radius_tolerance"` means that `x` is an earlier point within the tolerance, which can
+    be far from the minimum. A smaller `final_radius` is the remedy for both."""
 
 def exact_cost(circuit: Circuit, terms: _PauliTerms) -> ExactCost:
     """A cost for `minimize(..., pass_request=True)` that computes `⟨O⟩` exactly and only
