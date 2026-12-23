@@ -68,7 +68,7 @@ These rules hold for every function; the header states them once, at the top.
   the way to ask for the size, and returns `QCORE_BUFFER_TOO_SMALL`. The other array
   outputs have a size the arguments fix (one intent per member, one bit per factor, four
   intent probabilities), and the caller passes it.
-- **Order of checks.** Null and alignment, poisoned handle, counts, UTF-8, output
+- **Order of checks.** Null, alignment and counts, poisoned handle, UTF-8, output
   capacity, and only then the library call. **A refused call leaves the handle as it
   was.**
 - **Threads.** A handle may move between threads but is used by one at a time;
@@ -258,7 +258,7 @@ no manifest names it. It is MPL-2.0, which does not reach the header it writes.
   `pub const` items become the `#define`s of D3.
 - The exported functions are written out, not produced by a macro: `cbindgen` reads the
   source without expanding macros.
-- The check is `cbindgen … --output include/qcore.h --verify`, which fails when the
+- The check is `cbindgen` with `--verify`, which fails when the
   committed file differs. It joins the binding's verification commands in `AGENTS.md`.
 
 C does not compare signatures at link time, so a header written by hand can be wrong

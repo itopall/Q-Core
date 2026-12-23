@@ -499,6 +499,11 @@ First consumer: **algorithms**, because their results are mathematically checkab
     - Conventions follow Qiskit: `depolarizing(p)` gives each non-identity Pauli
       p / 4^n, and in Pauli labels the rightmost character acts on the gate's first
       qubit. `fixtures/aer/m5_noise.json` checks them against Aer's density matrix.
+12. **The C ABI is a second place where `unsafe` is allowed** (`bindings/c`, M31, #465,
+    `docs/c-abi.md` D6), apart from the AVX2 calls of decision 6. It stays in the
+    exported functions and in `raw`, which turns the caller's pointers into checked
+    wrappers; every block states why it is sound (denied by lint otherwise), and
+    `crates/` gains none.
 
 ## Milestones
 
