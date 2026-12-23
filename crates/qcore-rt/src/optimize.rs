@@ -1,7 +1,8 @@
 //! Optimizers for variational algorithms (`docs/optimizers.md`,
 //! `docs/optimizer-extensions.md`, `docs/natural-gradient-newton.md`): gradient descent
-//! with momentum, Adam, L-BFGS, SPSA, Nelder–Mead, quantum natural gradient and damped
-//! Newton behind one [`Optimizer`] interface over a cost function.
+//! with momentum, Adam, L-BFGS, SPSA, Nelder–Mead, COBYLA with inequality constraints
+//! (`docs/cobyla-constraints.md`), quantum natural gradient and damped Newton behind one
+//! [`Optimizer`] interface over a cost function.
 //!
 //! Every optimizer is single-threaded sequential `f64` arithmetic in a fixed order, so
 //! the same cost function, start and options give the same result bit for bit. SPSA's
@@ -12,6 +13,7 @@ use crate::metric::MetricApprox;
 use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
+mod cobyla;
 mod dcsrch;
 mod icans;
 mod lbfgsb;
@@ -19,6 +21,7 @@ mod newton_cg;
 mod qn_spsa;
 mod trust_ncg;
 
+pub use cobyla::{Cobyla, Constraints};
 pub use icans::Icans;
 pub use lbfgsb::LbfgsB;
 pub use newton_cg::NewtonCg;
@@ -238,7 +241,7 @@ pub enum StopReason {
     /// Nelder–Mead: the simplex is within `xatol` of its best vertex in every component
     /// and its values within `fatol` of the best value.
     SimplexTolerance,
-    /// Nelder–Mead: the next evaluation would pass `max_evaluations`.
+    /// Nelder–Mead and COBYLA: the next evaluation would pass `max_evaluations`.
     MaxEvaluations,
     /// Newton-CG: the step just taken has `‖Δx‖₁ ≤ P · step_tolerance` (SciPy's `xtol`
     /// test, `docs/newton-cg-lbfgsb.md` D1).
@@ -246,6 +249,14 @@ pub enum StopReason {
     /// The next iteration's requested shots would pass the optimizer's `shot_budget`
     /// (`docs/shot-aware-optimization.md` D6).
     ShotBudget,
+    /// COBYLA: the trust region reached `final_radius` and a point within the
+    /// feasibility tolerance is returned (`docs/cobyla-constraints.md` D4).
+    RadiusTolerance,
+    /// COBYLA: the trust region reached `final_radius`, but no evaluated point is within
+    /// the feasibility tolerance.
+    Infeasible,
+    /// COBYLA: rounding errors damaged the simplex, or a step is NaN.
+    RoundingErrors,
 }
 
 /// One entry of [`OptimizeResult::history`].
@@ -275,7 +286,8 @@ pub struct OptimizeResult {
     /// Calls of the cost function, including the follow-up calls that fetch the parts
     /// an accepted trial point lacks (`docs/shot-aware-optimization.md` D2).
     pub evaluations: usize,
-    /// `true` when the run stopped on a tolerance (never for SPSA).
+    /// `true` when the run stopped on a tolerance (never for SPSA; for COBYLA see
+    /// [`Cobyla`]).
     pub converged: bool,
     pub reason: StopReason,
     /// One entry per iteration, the start included.
@@ -283,6 +295,9 @@ pub struct OptimizeResult {
     /// Shots the cost reported over the run, follow-up calls included, or `None` when
     /// one evaluation reported none (`docs/shot-aware-optimization.md` D3).
     pub shots: Option<u64>,
+    /// COBYLA: the greatest constraint violation at `x`, `max(0, −g_1(x), …)`, bounds
+    /// included. `None` for every other optimizer.
+    pub max_violation: Option<f64>,
 }
 
 /// Why a run failed.
@@ -297,13 +312,14 @@ pub enum OptimizeError<E> {
     /// The Newton optimizer got an evaluation without a Hessian.
     HessianRequired,
     /// A gradient whose length is not the number of parameters `P`, or a metric or
-    /// Hessian whose length is not `P²`.
+    /// Hessian whose length is not `P²`, or a constraint that returns another number of
+    /// values than at the start.
     DimensionMismatch { expected: usize, got: usize },
     /// A matrix the optimizer factorises (`g + εI` for the natural gradient) is not
     /// positive definite: the Cholesky pivot `pivot` is not above `1e-12` times the
     /// largest diagonal entry.
     NotPositiveDefinite { pivot: usize },
-    /// A parameter, value or gradient that is not finite.
+    /// A parameter, value, gradient or constraint value that is not finite.
     NonFinite,
     /// An option out of range, or an empty start.
     InvalidOptions(String),
@@ -326,12 +342,15 @@ impl<E: fmt::Display> fmt::Display for OptimizeError<E> {
             Self::HessianRequired => write!(f, "this optimizer needs a Hessian"),
             Self::DimensionMismatch { expected, got } => write!(
                 f,
-                "gradient, metric or Hessian has {got} entries, expected {expected}"
+                "gradient, metric, Hessian or constraint has {got} entries, expected {expected}"
             ),
             Self::NotPositiveDefinite { pivot } => {
                 write!(f, "matrix is not positive definite at pivot {pivot}")
             }
-            Self::NonFinite => write!(f, "a parameter, value or gradient is not finite"),
+            Self::NonFinite => write!(
+                f,
+                "a parameter, value, gradient or constraint is not finite"
+            ),
             Self::InvalidOptions(m) => write!(f, "invalid options: {m}"),
             Self::StdErrorRequired => {
                 write!(f, "this optimizer needs the gradient's standard errors")
@@ -767,6 +786,7 @@ fn finish(
         ),
         reason,
         history,
+        max_violation: None,
     }
 }
 

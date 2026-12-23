@@ -330,3 +330,50 @@ taken.
    constraint beyond the design's tolerance, any other result reports its violation". The
    first half depends on point 1 (a). (b) Return an error instead of a violating point,
    which loses the least-violating point and the history. *Decided: (a).*
+
+## Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #459 / #460, #461 / #467 | The proposal, then this record with the owner's decisions. |
+| 2 | #471 / #473 | `fixtures/scipy/cobyla.json` and its generator (D5): 11 cases, 4 of them whole runs. |
+| 3 | #478 / #479 | `Cobyla`, `Constraints`, `OptimizeResult::max_violation` and the three stop reasons (D1–D4). |
+
+**`trstlp.f` as read (step 3).** D2's outline holds: stage one finds the shortest step that
+minimises the greatest modelled violation within `ρ`, stage two uses the freedom left to
+reduce the modelled cost without increasing a greatest violation. What the outline does
+not say, and the port keeps:
+
+- When a new constraint's gradient depends on the active ones, one has to leave. The
+  Fortran computes which (`IOUT`) and never reads it: the loop that would move it last runs
+  only for `ICON < NACT`, which cannot hold there, so the last active constraint leaves.
+- Five literals are single precision (`1.0E-6` twice, `2.2E-16`, `0.1` and `0.2` in the
+  residual test). The port uses their single-precision values.
+
+**The port is bitwise equal to SciPy 1.15.3 on the fixture.** On all 11 cases every stored
+point, the final `x` and the evaluation count are SciPy's exactly, over up to 3657
+evaluations (Rosenbrock). This settles the open point of D5 for these cases; the
+tolerances of owner decision 1 stay.
+
+**Departures and additions.**
+
+- The fixture test compares the final point, the evaluation count, the status and the
+  violation on every case, not only on whole runs, at D5's tolerances.
+- Where the Fortran would read outside `Z` (a zero gradient with no active constraint),
+  the port ends the stage, which is what the Fortran's arithmetic on that zero gives.
+- An inverse with a NaN entry also ends the run with `RoundingErrors`. The Fortran's
+  comparison lets NaN pass, to be caught at the step.
+- A constraint that changes length reports `DimensionMismatch` with its own lengths, for
+  `equal_zero` those of `h`. The messages of `DimensionMismatch` and `NonFinite` now name
+  constraints too.
+- `max_violation` is never `−0`, which SciPy's `maxcv` can be.
+- The Python binding already maps the three new stop reasons to D6's strings, because its
+  `match` is exhaustive. No Python method returns them before step 4.
+- The constrained VQE run of D8 is a Rust test here; the examples come with step 4.
+
+**Mutation checks.** Every mutation of the list above fails a test, as do others on the
+drop rule, the penalty, the active set, the checks of options and constraints, the
+accounting and the pinned runs. Two of them (`μ` raised to `1 ×`, the geometry step
+skipped) also make some runs loop for ever. **Not covered by a run:** no input was found
+that ends a run through the inverse check alone (SciPy status 3), so only a unit test
+covers the check; removing its call survives the tests.
