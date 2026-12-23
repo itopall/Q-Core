@@ -629,8 +629,8 @@ Known follow-ups:
 - After M21 (`docs/classical-extensions.md`, "Out of scope" and "Delivery record"): the
   `for` loop variable in expressions, qubit indices and `pow`, and `float` variables in
   gate angles (Qiskit cannot express either). Qiskit 2.6.2 exports a negative-step `range` with a wrong end
-  (`range(4, 0, -2)` as `[4:-2:-1]`); report it upstream and re-check on each Qiskit
-  bump.
+  (`range(4, 0, -2)` as `[4:-2:-1]`). Qiskit 2.6.3 fixes it, so nothing is left to
+  report; the pinned version picks the fix up at the next Qiskit bump.
 
 - After M20 (`docs/dungeon.md`, D8): the copying pack coupling (#307, PR #308) replaced the rotating one; M26 retuned the pack strength (0.7) and the Brute (5 HP, 2 damage) under it (`docs/game-noise.md`). The dungeon was played by the owner on Linux only. No CI job runs its headless check.
 - After M19 (`docs/director.md`): the event angle table and `LOOT_ANGLE` were kept after M20's play (magnitudes in the game sufficed); add a CI job for the Godot binding and headless check (needs owner approval and unblocked Actions billing); the M18 puzzle window is still unplayed by a human (M26's play-test skipped it); the macOS and Windows paths of `qcore.gdextension` remain untested; an optional compact binary replay log stays deferred.
