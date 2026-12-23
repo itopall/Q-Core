@@ -69,7 +69,8 @@ and the Newton-CG, trust-region, L-BFGS-B and `dcsrch` tests (M25,
 `docs/newton-cg-lbfgsb.md`) compare Q-Core with `fixtures/scipy/*.json`, written from SciPy and NumPy at the
 versions pinned in `tools/requirements-fixtures.txt`. `cobyla.json` (M29,
 `docs/cobyla-constraints.md`) is for the COBYLA port; it needs SciPy 1.15.3, since 1.16
-replaced the reference code. To regenerate them:
+replaced the reference code. `cma_es.json` (M30, `docs/cma-es.md`) comes from a CMA-ES
+reference in the generator, checked against pycma 4.6.0. To regenerate them:
 
 ```bash
 .venv-fixtures/bin/python -I tools/gen_scipy_fixtures.py

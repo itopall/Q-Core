@@ -3,3 +3,4 @@ qiskit-aer==0.17.2
 maturin==1.16.0
 scipy==1.15.3
 numpy==2.2.6
+cma==4.6.0

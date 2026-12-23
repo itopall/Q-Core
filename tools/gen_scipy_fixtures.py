@@ -1,8 +1,9 @@
-"""Generate SciPy reference data for Q-Core's optimizer tests (M22, M25 and M29).
+"""Generate SciPy reference data for Q-Core's optimizer tests (M22, M25, M29
+and M30).
 
 Designs: `docs/optimizer-extensions.md` (#317), section D6,
-`docs/newton-cg-lbfgsb.md` (#386), section D6, and `docs/cobyla-constraints.md`
-(#461), section D5. Writes:
+`docs/newton-cg-lbfgsb.md` (#386), section D6, `docs/cobyla-constraints.md`
+(#461), section D5, and `docs/cma-es.md` (#492), section D6. Writes:
 
 - fixtures/scipy/nelder_mead.json — runs of scipy.optimize.minimize(method="Nelder-Mead")
   with every evaluated point and value in call order (recorded by wrapping the cost),
@@ -19,7 +20,9 @@ Designs: `docs/optimizer-extensions.md` (#317), section D6,
   one-dimensional functions, with every trial;
 - fixtures/scipy/cobyla.json — runs of minimize(method="COBYLA") with every evaluated
   point, cost and constraint value in call order, the options, the result, and
-  `stable`, the number of leading evaluations that rounding noise leaves in place.
+  `stable`, the number of leading evaluations that rounding noise leaves in place;
+- fixtures/scipy/cma_es.json — runs of the CMA-ES reference written below (SciPy has
+  none), with the draws, points, costs and state of every generation.
 
 The cost functions are scalar Python expressions with explicit products (no `**`, no
 NumPy reductions), written in the order Q-Core's Rust tests evaluate them, so both
@@ -46,9 +49,17 @@ runs all keep every point within 1e-10 (and end alike) is a whole run; any other
 prefix, which stores its first `stable` evaluations only. SciPy 1.16 replaced the
 Fortran with other code, so cobyla.json is for SciPy 1.15.3 only.
 
+The CMA-ES reference is checked in two ways, and a case that fails one is an error. With
+purecma's formulas in the three places where purecma differs from the tutorial, its state
+must follow the `tell` of pycma's purecma.py within 1e-10. And a run must stay within
+1e-12, with equal evaluations and stop reason, when LAPACK replaces the Jacobi
+eigensolver and in 40 reruns with every cost moved by at most one ulp.
+
 Run: .venv-fixtures/bin/python -I tools/gen_scipy_fixtures.py
 """
 
+import contextlib
+import io
 import json
 import math
 import random
@@ -64,6 +75,12 @@ from scipy.optimize import Bounds, minimize
 from scipy.optimize._dcsrch import DCSRCH
 from scipy.optimize._linesearch import scalar_search_wolfe1, scalar_search_wolfe2
 
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")  # cma warns that matplotlib is missing
+    import cma
+    from cma.more_algorithms import purecma
+    from cma.recombination_weights import RecombinationWeights
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT_NM = ROOT / "fixtures/scipy/nelder_mead.json"
 OUT_WOLFE = ROOT / "fixtures/scipy/wolfe.json"
@@ -72,6 +89,7 @@ OUT_NEWTON_CG = ROOT / "fixtures/scipy/newton_cg.json"
 OUT_LBFGSB = ROOT / "fixtures/scipy/lbfgsb.json"
 OUT_DCSRCH = ROOT / "fixtures/scipy/dcsrch.json"
 OUT_COBYLA = ROOT / "fixtures/scipy/cobyla.json"
+OUT_CMA_ES = ROOT / "fixtures/scipy/cma_es.json"
 
 GENERATOR = {
     "script": "tools/gen_scipy_fixtures.py",
@@ -1235,11 +1253,457 @@ def write_cobyla():
                 "above catol, 5 = NaN")
 
 
+# ---------------------------------------------------------------------------
+# M30: CMA-ES (`docs/cma-es.md`, D2 to D4 and D6)
+#
+# Written from N. Hansen, "The CMA Evolution Strategy: A Tutorial", arXiv:1604.00772v2;
+# equation numbers are the tutorial's. The arithmetic is on Python floats in a fixed
+# order, so the file does not depend on the BLAS that NumPy loads; NumPy only gives the
+# second eigensolver of the stability probe.
+#
+# Costs return plain values; the Rust tests write the same expressions in the same order.
+# Each has the value 0 at its minimum: near a minimum of another value the costs would
+# differ by a few units in the last place only, and rounding would decide the ranking.
+# The ellipsoids have condition 1e4: at 1e6 purecma's eigensolver, accurate relative to
+# the largest eigenvalue only, moves p_sigma by 1.6e-10.
+
+CMA_VERSION = "4.6.0"
+CMA_ES_RERUNS = 40
+# The Rust test compares whole runs within 1e-10; the probes must leave a margin to that.
+CMA_ES_STABLE = 1e-12
+PURECMA_TOLERANCE = 1e-10
+MASK64 = (1 << 64) - 1
+
+
+def sphere(x):
+    """Σ x_i², summed in order of i."""
+    value = 0.0
+    for v in x:
+        value = value + v * v
+    return value
+
+
+def ellipsoid2(x):
+    """x0² + 1e4·x1²."""
+    return x[0] * x[0] + 1e4 * (x[1] * x[1])
+
+
+def ellipsoid5(x):
+    """Σ c_i x_i² with c = (1, 10, 1e2, 1e3, 1e4), summed in order of i."""
+    c = (1.0, 10.0, 1e2, 1e3, 1e4)
+    value = 0.0
+    for i in range(5):
+        value = value + c[i] * (x[i] * x[i])
+    return value
+
+
+def rosenbrock5(x):
+    """Σ_{i<4} 100·(x_{i+1} − x_i²)² + (1 − x_i)², summed in order of i."""
+    value = 0.0
+    for i in range(4):
+        a = x[i + 1] - x[i] * x[i]
+        b = 1.0 - x[i]
+        value = value + (100.0 * (a * a) + b * b)
+    return value
+
+
+def corner(x):
+    """Σ (1 − x_i)·(3 − x_i) = Σ (x_i − 2)² − 1, summed in order of i: 0 at the corner
+    (1, …, 1) of the box [−1, 1]ᴾ, where it has its minimum over the box."""
+    value = 0.0
+    for v in x:
+        value = value + (1.0 - v) * (3.0 - v)
+    return value
+
+
+CMA_ES_FUNCTIONS = {
+    "sphere": sphere,
+    "ellipsoid2": ellipsoid2,
+    "ellipsoid5": ellipsoid5,
+    "rosenbrock2": lambda x: rosenbrock2(x)[0],
+    "rosenbrock5": rosenbrock5,
+    "corner": corner,
+}
+
+
+class SeededRng:
+    """`qcore_sim::SeededRng`: xoshiro256** seeded through SplitMix64."""
+
+    def __init__(self, seed):
+        self.s = []
+        state = seed
+        for _ in range(4):
+            state = (state + 0x9E3779B97F4A7C15) & MASK64
+            z = state
+            z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK64
+            z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK64
+            self.s.append(z ^ (z >> 31))
+
+    def next_u64(self):
+        def rotate_left(v, k):
+            return ((v << k) | (v >> (64 - k))) & MASK64
+
+        s = self.s
+        result = (rotate_left((s[1] * 5) & MASK64, 7) * 9) & MASK64
+        t = (s[1] << 17) & MASK64
+        s[2] ^= s[0]
+        s[3] ^= s[1]
+        s[1] ^= s[2]
+        s[0] ^= s[3]
+        s[2] ^= t
+        s[3] = rotate_left(s[3], 45)
+        return result
+
+    def next_f64(self):
+        return (self.next_u64() >> 11) * (1.0 / (1 << 53))
+
+
+class PolarNormal:
+    """Standard normal numbers in pairs by Marsaglia's polar method. The second number of
+    a pair is the next draw, also across generations."""
+
+    def __init__(self, seed):
+        self.rng = SeededRng(seed)
+        self.spare = None
+
+    def next(self):
+        if self.spare is not None:
+            value, self.spare = self.spare, None
+            return value
+        while True:
+            u = 2.0 * self.rng.next_f64() - 1.0
+            v = 2.0 * self.rng.next_f64() - 1.0
+            s = u * u + v * v
+            if 0.0 < s < 1.0:
+                break
+        factor = math.sqrt(-2.0 * math.log(s) / s)
+        self.spare = v * factor
+        return u * factor
+
+
+def jacobi_eigen(a):
+    """Eigenvalues and eigenvectors (columns) of a symmetric matrix by cyclic Jacobi. The
+    stopping test sums the off-diagonal entries themselves: the difference of the two
+    squared norms loses them to cancellation and stops too early."""
+    n = len(a)
+    m = [list(row) for row in a]
+    v = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    floor = EPS * EPS * sum(x * x for row in m for x in row)
+    for _ in range(100):
+        if 2.0 * sum(m[p][q] * m[p][q] for p in range(n) for q in range(p + 1, n)) <= floor:
+            return [m[i][i] for i in range(n)], v
+        for p in range(n):
+            for q in range(p + 1, n):
+                if m[p][q] == 0.0:
+                    continue
+                tau = (m[q][q] - m[p][p]) / (2.0 * m[p][q])
+                t = math.copysign(1.0, tau) / (abs(tau) + math.hypot(1.0, tau))
+                c = 1.0 / math.sqrt(1.0 + t * t)
+                s = t * c
+                for row in m:
+                    row[p], row[q] = c * row[p] - s * row[q], s * row[p] + c * row[q]
+                for k in range(n):
+                    m[p][k], m[q][k] = c * m[p][k] - s * m[q][k], s * m[p][k] + c * m[q][k]
+                m[p][q] = m[q][p] = 0.0
+                for row in v:
+                    row[p], row[q] = c * row[p] - s * row[q], s * row[p] + c * row[q]
+    raise RuntimeError("the Jacobi sweeps did not converge")
+
+
+def lapack_eigen(a):
+    values, vectors = np.linalg.eigh(np.array(a))
+    return values.tolist(), vectors.tolist()
+
+
+def cma_es_parameters(n, population, purecma):
+    """Table 1. With `purecma`, c_mu and the damping are those of purecma.py."""
+    lam = population
+    mu = lam // 2
+    raw = [math.log((lam + 1) / 2) - math.log(i + 1) for i in range(lam)]  # (49)
+    mu_eff = sum(raw[:mu]) ** 2 / sum(w * w for w in raw[:mu])
+    mu_eff_minus = sum(raw[mu:]) ** 2 / sum(w * w for w in raw[mu:])
+    c_1 = 2.0 / ((n + 1.3) ** 2 + mu_eff)  # (57)
+    extra = 0.0 if purecma else 0.25
+    c_mu = min(1.0 - c_1, 2.0 * (extra + mu_eff + 1.0 / mu_eff - 2.0)
+               / ((n + 2.0) ** 2 + mu_eff))  # (58)
+    c_c = (4.0 + mu_eff / n) / (n + 4.0 + 2.0 * mu_eff / n)  # (56)
+    c_sigma = (mu_eff + 2.0) / (n + mu_eff + 5.0)  # (55)
+    if purecma:
+        d_sigma = 2.0 * mu_eff / lam + 0.3 + c_sigma
+    else:
+        d_sigma = (1.0 + 2.0 * max(0.0, math.sqrt((mu_eff - 1.0) / (n + 1.0)) - 1.0)
+                   + c_sigma)  # (55)
+    negative_sum = min(1.0 + c_1 / c_mu,  # (50)
+                       1.0 + 2.0 * mu_eff_minus / (mu_eff + 2.0),  # (51)
+                       (1.0 - c_1 - c_mu) / (n * c_mu))  # (52)
+    positive = sum(w for w in raw if w > 0.0)
+    negative = -sum(w for w in raw if w < 0.0)
+    weights = [w / positive if w >= 0.0 else negative_sum * w / negative for w in raw]  # (53)
+    return {"weights": weights, "mu_eff": mu_eff, "c_sigma": c_sigma, "d_sigma": d_sigma,
+            "c_c": c_c, "c_1": c_1, "c_mu": c_mu}
+
+
+def default_population(n):
+    return 4 + math.floor(3.0 * math.log(n))  # (48)
+
+
+def default_max_evaluations(n, population):
+    return math.floor(100.0 * population + 150.0 * (n + 3.0) ** 2 * math.sqrt(population))
+
+
+def cma_es_run(function, start, options, eigen=jacobi_eigen, rng=None, purecma=False,
+               observe=None):
+    """One run of D2 to D4. `rng` moves every cost by at most one ulp; `purecma` takes
+    purecma.py's formulas in the three places D2 names; `observe` is called after each
+    generation with the displacements σ·y_k, the ranking costs and the new state."""
+    n = len(start)
+    lam = options["population"]
+    bounds = options["bounds"]
+    parameters = cma_es_parameters(n, lam, purecma)
+    weights = parameters["weights"]
+    mu_eff, c_sigma, d_sigma = (parameters[k] for k in ("mu_eff", "c_sigma", "d_sigma"))
+    c_c, c_1, c_mu = (parameters[k] for k in ("c_c", "c_1", "c_mu"))
+    expected_norm = math.sqrt(n) * (1.0 - 1.0 / (4.0 * n) + 1.0 / (21.0 * n * n))
+    window = 10 + math.ceil(30.0 * n / lam)
+    normal = PolarNormal(options["seed"])
+
+    def cost(x):
+        value = function(x)
+        return value if rng is None else one_ulp(value, rng)
+
+    def clip(x):
+        if bounds is None:
+            return x
+        return [min(max(v, lower), upper) for v, (lower, upper) in zip(x, bounds)]
+
+    mean = list(start)
+    sigma = options["initial_step"]
+    p_sigma = [0.0] * n
+    p_c = [0.0] * n
+    c = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    values, vectors = eigen(c)
+
+    start_value = cost(start)
+    best = (start_value, list(start))
+    evaluations = 1
+    best_costs = []
+    generations = []
+    stalls = 0
+    while True:
+        if evaluations + lam > options["max_evaluations"]:
+            reason = "MaxEvaluations"
+            break
+        # B D Bᵀ and B D⁻¹ Bᵀ, the symmetric roots of C and of its inverse.
+        root = [[sum(vectors[i][k] * math.sqrt(values[k]) * vectors[j][k] for k in range(n))
+                 for j in range(n)] for i in range(n)]
+        inverse_root = [[sum(vectors[i][k] / math.sqrt(values[k]) * vectors[j][k]
+                             for k in range(n)) for j in range(n)] for i in range(n)]
+        draws = [[normal.next() for _ in range(n)] for _ in range(lam)]  # (38)
+        steps = [matvec(root, z) for z in draws]  # (39), by the symmetric root
+        points = [[mean[i] + sigma * y[i] for i in range(n)] for y in steps]  # (40)
+        clipped = [clip(x) for x in points]
+        costs = [cost(x) for x in clipped]
+        evaluations += lam
+        for value, x in zip(costs, clipped):
+            if value < best[0]:
+                best = (value, x)
+        spread = max(costs) - min(costs)
+        trace = sum(c[i][i] for i in range(n))
+        ranked = costs
+        if bounds is not None:  # (63) with the weight of D3
+            ranked = [f + spread * sum((a - b) * (a - b) for a, b in zip(x, r))
+                      / (sigma * sigma * trace / n)
+                      for f, x, r in zip(costs, points, clipped)]
+        order = sorted(range(lam), key=ranked.__getitem__)  # stable
+        ordered = [steps[k] for k in order]
+        displacements = [[sigma * v for v in y] for y in steps]
+
+        shift = [sum(w * y[i] for w, y in zip(weights[:lam // 2], ordered))
+                 for i in range(n)]  # (41)
+        mean = [mean[i] + sigma * shift[i] for i in range(n)]  # (42)
+
+        whitened = matvec(inverse_root, shift)
+        gain = math.sqrt(c_sigma * (2.0 - c_sigma) * mu_eff)
+        p_sigma = [(1.0 - c_sigma) * p_sigma[i] + gain * whitened[i]
+                   for i in range(n)]  # (43)
+        square = sum(v * v for v in p_sigma)
+        # The generation just drawn counts in the exponent: 2 in the first one.
+        settled = 1.0 - (1.0 - c_sigma) ** (2 * (len(best_costs) + 1))
+        if purecma:
+            exponent = c_sigma / d_sigma * (square / n - 1.0) / 2.0
+            h_sigma = square / n / settled < 2.0 + 4.0 / (n + 1.0)
+        else:
+            exponent = c_sigma / d_sigma * (math.sqrt(square) / expected_norm - 1.0)  # (44)
+            h_sigma = (math.sqrt(square) / math.sqrt(settled)
+                       < (1.4 + 2.0 / (n + 1.0)) * expected_norm)
+        sigma = sigma * math.exp(min(1.0, exponent))
+        h = 1.0 if h_sigma else 0.0
+        stalls += not h_sigma
+
+        gain = h * math.sqrt(c_c * (2.0 - c_c) * mu_eff)
+        p_c = [(1.0 - c_c) * p_c[i] + gain * shift[i] for i in range(n)]  # (45)
+        scaled = []
+        for w, y in zip(weights, ordered):  # (46)
+            if w < 0.0:
+                u = matvec(inverse_root, y)
+                w = w * (n / sum(v * v for v in u))
+            scaled.append(w)
+        keep = 1.0 + c_1 * ((1.0 - h) * c_c * (2.0 - c_c)) - c_1 - c_mu * sum(weights)
+        updated = [[keep * c[i][j] + c_1 * p_c[i] * p_c[j]
+                    + c_mu * sum(w * y[i] * y[j] for w, y in zip(scaled, ordered))
+                    for j in range(n)] for i in range(n)]  # (47)
+        c = [[0.5 * (updated[i][j] + updated[j][i]) for j in range(n)] for i in range(n)]
+
+        best_costs.append(min(costs))
+        generations.append({"draws": draws, "points": points, "costs": costs, "mean": mean,
+                            "step": sigma, "p_sigma": p_sigma, "p_c": p_c, "c": c})
+        if observe is not None:
+            observe(displacements, ranked, generations[-1])
+
+        values, vectors = eigen(c)
+        recent = best_costs[-window:] + costs
+        if len(best_costs) >= window and max(recent) - min(recent) <= options["value_tolerance"]:
+            reason = "ValueTolerance"
+            break
+        if all(sigma * math.sqrt(c[i][i]) < options["step_tolerance"]
+               and sigma * abs(p_c[i]) < options["step_tolerance"] for i in range(n)):
+            reason = "StepTolerance"
+            break
+        if not min(values) > 0.0 or max(values) > 1e14 * min(values):
+            reason = "RoundingErrors"
+            break
+        if sigma * math.sqrt(max(values)) > 1e4 * options["initial_step"]:
+            reason = "Diverged"
+            break
+    return {"parameters": parameters, "start_value": start_value, "generations": generations,
+            "x": best[1], "fun": best[0], "evaluations": evaluations,
+            "iterations": len(generations), "reason": reason}, stalls
+
+
+def flatten(value):
+    return [v for item in value for v in flatten(item)] if isinstance(value, list) else [value]
+
+
+def cma_es_distance(run, other):
+    """The largest difference of a point or a state entry of two runs; infinite when they
+    end differently."""
+    if any(run[k] != other[k] for k in ("evaluations", "reason")):
+        return math.inf
+    pairs = [(run["x"], other["x"])]
+    for a, b in zip(run["generations"], other["generations"]):
+        pairs += [(a[k], b[k]) for k in ("points", "mean", "step", "p_sigma", "p_c", "c")]
+    return max(distance_of(flatten(a), flatten(b)) for a, b in pairs)
+
+
+# name, function, start, seed, options that differ from the defaults
+CMA_ES_CASES = [
+    ("sphere2", "sphere", [1.5, -0.8], 1, {}),
+    ("sphere5", "sphere", [1.5, -0.8, 0.3, 2.0, -1.1], 2, {}),
+    ("ellipsoid2", "ellipsoid2", [1.0, 1.0], 3, {}),
+    ("ellipsoid5", "ellipsoid5", [1.0, 1.0, 1.0, 1.0, 1.0], 4, {}),
+    ("rosenbrock2", "rosenbrock2", [-1.2, 1.0], 5, {}),
+    ("rosenbrock5", "rosenbrock5", [0.0, 0.0, 0.0, 0.0, 0.0], 6, {}),
+    ("one_parameter", "sphere", [1.5], 7, {}),
+    ("corner_of_box", "corner", [0.2, -0.3, 0.1], 8, {"bounds": [[-1.0, 1.0]] * 3}),
+    ("max_evaluations", "rosenbrock2", [-1.2, 1.0], 9, {"max_evaluations": 100}),
+]
+
+
+def cma_es_options(n, seed, changed):
+    population = changed.get("population", default_population(n))
+    return {"initial_step": 0.5, "population": population,
+            "max_evaluations": default_max_evaluations(n, population),
+            "value_tolerance": 1e-12, "step_tolerance": 1e-11, "seed": seed, "bounds": None,
+            **changed}
+
+
+def check_against_purecma(name, function, start, options):
+    """Runs the reference with purecma.py's formulas and gives purecma's `tell` the same
+    points and ranking costs: the states must stay within PURECMA_TOLERANCE.
+
+    - The class CMAES builds its parameters without RecombinationWeights, which leaves the
+      negative weights out; they are built here with it.
+    - `tell` gets the points relative to the mean. It computes y = (x − m)/σ, and with
+      x and m near 1 and σ near 1e-10 that difference has few correct digits left.
+    - The eigensystem is updated in every generation; purecma skips some updates."""
+    n = len(start)
+    with contextlib.redirect_stdout(io.StringIO()):  # a warning on c1/cmu for n = 1
+        parameters = purecma.CMAESParameters(n, options["population"], RecombinationWeights)
+    es = purecma.CMAES([0.0] * n, options["initial_step"], popsize=options["population"])
+    es.params = parameters
+    mean = list(start)
+    worst = 0.0
+
+    def compare(displacements, ranked, state):
+        nonlocal mean, worst
+        es.C.update_eigensystem(es.counteval, 0)
+        es.xmean = [0.0] * n
+        es.tell(displacements, ranked)
+        mean = [m + d for m, d in zip(mean, es.xmean)]
+        for theirs, ours in ((mean, state["mean"]), (es.sigma, state["step"]),
+                             (es.ps, state["p_sigma"]), (es.pc, state["p_c"]),
+                             ([list(row) for row in es.C], state["c"])):
+            worst = max(worst, distance_of(flatten(theirs), flatten(ours)))
+
+    run, stalls = cma_es_run(function, start, options, purecma=True, observe=compare)
+    if not worst <= PURECMA_TOLERANCE:
+        sys.exit(f"{name}: the state differs from purecma's by {worst:.1e}")
+    return worst, run["iterations"], stalls
+
+
+def cma_es_case(name, function_name, start, seed, changed):
+    function = CMA_ES_FUNCTIONS[function_name]
+    options = cma_es_options(len(start), seed, changed)
+    pure, pure_generations, pure_stalls = check_against_purecma(name, function, start, options)
+    run, stalls = cma_es_run(function, start, options)
+    solver = cma_es_distance(run, cma_es_run(function, start, options, eigen=lapack_eigen)[0])
+    ulp = max(cma_es_distance(run, cma_es_run(function, start, options,
+                                              rng=random.Random(k))[0])
+              for k in range(CMA_ES_RERUNS))
+    if not max(solver, ulp) <= CMA_ES_STABLE:
+        sys.exit(f"{name}: not stable: LAPACK moves the run by {solver:.1e}, one ulp in the "
+                 f"costs by {ulp:.1e}")
+    print(f"  {name}: {run['reason']}, {run['iterations']} generations, "
+          f"{run['evaluations']} evaluations, fun {run['fun']:.1e}, h_sigma = 0 in {stalls}; "
+          f"LAPACK {solver:.1e}, one ulp {ulp:.1e}; purecma {pure:.1e} over "
+          f"{pure_generations} generations, h_sigma = 0 in {pure_stalls}")
+    return {"name": name, "function": function_name, "start": start, "options": options, **run}
+
+
+def write_cma_es():
+    print("CMA-ES:")
+    if cma.__version__.split()[0] != CMA_VERSION:
+        sys.exit(f"cma_es.json needs cma {CMA_VERSION}, found {cma.__version__}")
+    payload = {
+        "generator": {**GENERATOR, "cma": CMA_VERSION},
+        "note": "runs of the CMA-ES reference in the generator; per generation the draws "
+                "z_k (one stream, spare numbers carried over), the points before clipping "
+                "to the bounds (the cost is evaluated at the clipped point), the costs "
+                "without the bounds' penalty, and the state after the update: mean, step, "
+                "p_sigma, p_c and c by rows; x and fun are the best evaluated point and "
+                "its cost, the start included",
+    }
+    cases = [cma_es_case(*c) for c in CMA_ES_CASES]
+    # One generation per line: with one number per line the file would be 100000 lines.
+    lines = []
+    for case in cases:
+        generations = ",\n".join("   " + json.dumps(g) for g in case.pop("generations"))
+        fields = [f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in case.items()]
+        fields.append(f'  "generations": [\n{generations}\n  ]')
+        lines.append(" {\n" + ",\n".join(fields) + "\n }")
+    head = json.dumps(payload, indent=1)[:-2]
+    text = head + ',\n "cases": [\n' + ",\n".join(lines) + "\n ]\n}\n"
+    json.loads(text)
+    OUT_CMA_ES.write_text(text)
+    print(f"wrote {len(cases)} CMA-ES cases to {OUT_CMA_ES}")
+
+
 def main():
     write_nelder_mead()
     write_wolfe()
     write_m25()
     write_cobyla()
+    write_cma_es()
 
 
 if __name__ == "__main__":
