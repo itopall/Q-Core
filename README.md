@@ -23,6 +23,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `bindings/c` | C ABI: shared library and `qcore.h` for the interactive `Session` and the quantum `Director` (outside the Cargo workspace) |
 | `examples/godot-puzzle` | Godot 4 project: the circuit puzzle campaign on the extension, with a headless check |
 | `examples/dungeon` | Godot 4 project: a turn-based roguelike run by `QCoreDirector` (M20, rebalanced in M26), with a headless check |
+| `examples/c-director` | C program: one dungeon floor run by the director through `qcore.h`, with replay |
 | `tools/` | Aer and SciPy fixture generators, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
 The current release is **v0.20.0** (milestones M0–M28); see

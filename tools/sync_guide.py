@@ -1,8 +1,8 @@
 """Keeps the code in the user guide identical to the example files it shows.
 
-Guide pages (`docs/guide/*.md` and `README.md`) never hold hand-typed Python or Rust.
-Each such code block follows a marker naming its source, and each shown output
-follows a marker naming the example that prints it:
+Guide pages (`docs/guide/*.md`, `README.md` and `bindings/c/README.md`) never hold
+hand-typed Python, Rust or C. Each such code block follows a marker naming its source,
+and each shown output follows a marker naming the example that prints it:
 
     <!-- example: bindings/python/examples/first_circuit.py -->
     ```python
@@ -14,8 +14,12 @@ follows a marker naming the example that prints it:
     ...what the example prints...
     ```
 
+The output of a C example is read from the `.expected.txt` file beside it, because
+running it needs the C library; `bindings/c/tests/c_program.rs` checks that the program
+prints that text.
+
 `bindings/python/tests/test_examples.py` fails when a block differs from its file or
-output, when a page holds an unmarked Python or Rust block, or when an example is
+output, when a page holds an unmarked Python, Rust or C block, or when an example is
 shown on no page. To rewrite the blocks after changing an example (after
 `maturin develop`, see README.md):
 
@@ -33,20 +37,23 @@ RUST_EXAMPLES = [
     ROOT / "crates" / name / "examples"
     for name in ("qcore-rt", "qcore-qasm", "qcore-director")
 ]
+C_EXAMPLES = [ROOT / "examples" / "c-director", ROOT / "bindings" / "c" / "examples"]
 MARKER = re.compile(r"^<!-- (example|output): (\S+) -->$")
 FENCE = re.compile(r"^```(\w*)$")
-CHECKED_LANGUAGES = ("python", "rust")
+CHECKED_LANGUAGES = ("python", "rust", "c")
 
 
 def pages():
     """The files whose code blocks are checked."""
-    return sorted((ROOT / "docs" / "guide").glob("*.md")) + [ROOT / "README.md"]
+    guide = sorted((ROOT / "docs" / "guide").glob("*.md"))
+    return guide + [ROOT / "README.md", ROOT / "bindings" / "c" / "README.md"]
 
 
 def examples():
     """Every example the guide must show."""
     rust = [path for folder in RUST_EXAMPLES for path in sorted(folder.glob("*.rs"))]
-    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust
+    c = [path for folder in C_EXAMPLES for path in sorted(folder.glob("*.c"))]
+    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust + c
 
 
 def display(path):
@@ -57,8 +64,18 @@ def display(path):
         return str(path)
 
 
+def expected_output(path):
+    """The file with the output of the C example `path`."""
+    return path.with_suffix(".expected.txt")
+
+
 def run_example(path):
-    """Runs a Python or Rust example as a user would and returns its standard output."""
+    """Runs a Python or Rust example as a user would and returns its standard output.
+
+    For a C example, returns its `.expected.txt` file instead.
+    """
+    if path.suffix == ".c":
+        return expected_output(path).read_text(encoding="utf-8")
     if path.suffix == ".py":
         cmd = [sys.executable, "-I", "-W", "error::DeprecationWarning", str(path)]
     elif path.suffix == ".rs":
@@ -142,8 +159,11 @@ def problems(outputs=None):
                 continue
             if block["kind"] == "example":
                 shown.add(path)
-            elif path.suffix not in (".py", ".rs"):
-                found.append(f"{where}: only Python and Rust examples have checked output")
+            elif path.suffix not in (".py", ".rs", ".c"):
+                found.append(f"{where}: only Python, Rust and C examples have checked output")
+                continue
+            elif path.suffix == ".c" and not expected_output(path).is_file():
+                found.append(f"{where}: {display(expected_output(path))} does not exist")
                 continue
             body = "\n".join(lines[block["start"] : block["end"]])
             if body != expected_body(block, outputs):

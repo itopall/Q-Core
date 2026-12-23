@@ -3,7 +3,8 @@
 `qcore-director` turns seeded [`Session`](sessions.md) runs into game-side
 decisions — enemy intents, correlated enemy packs, correlated world factors,
 luck-shifted loot rolls, and a versioned replay log — and `bindings/godot`
-exposes the same API to GDScript as `QCoreDirector`.
+exposes the same API to GDScript as `QCoreDirector`. C programs reach it through
+[`qcore.h`](c.md).
 
 ## What it is for — and what it is not
 
