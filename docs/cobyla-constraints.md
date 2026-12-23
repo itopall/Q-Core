@@ -339,6 +339,19 @@ taken.
 | 2 | #471 / #473 | `fixtures/scipy/cobyla.json` and its generator (D5): 11 cases, 4 of them whole runs. |
 | 3 | #478 / #479 | `Cobyla`, `Constraints`, `OptimizeResult::max_violation` and the three stop reasons (D1–D4). |
 | 4 | #480 / #481 | `method="cobyla"`, `constraints` and `max_violation` in Python (D6), the constrained VQE run in both examples (D8) and the guide. |
+| 5 | #482 | The close-out: the check of the exit criteria below and the M29 entries in `docs/DESIGN.md`. The release follows on its own. |
+
+**Exit criteria (M29 row in `docs/DESIGN.md`).** All are met:
+
+| Criterion | Evidence |
+|---|---|
+| Iterates within `1e-10` of SciPy's over the stable stretch, final points within `1e-8` on stable runs | `runs_follow_scipy` on the 11 fixture cases, in Rust and Python; the port is in fact bitwise equal there |
+| A converged result never violates a constraint beyond the tolerance, any other reports its violation | The feasibility tests: a violating end, no feasible point, contradictory constraints, runs cut by the limit |
+| The analytic constrained minimum of a quadratic within `1e-6` | `analytic_constrained_minima`, `an_equality_binds_from_both_sides` |
+| The constrained VQE run within `1e-6` of −1.375 | `vqe_with_bounded_entanglement` and both `vqe` examples |
+| Existing optimizers unchanged bit for bit | `existing_optimizers_give_the_same_results_bit_for_bit`, against fingerprints taken before the change |
+| Identical results per seed and thread count | `Cobyla` is sequential and draws nothing (D7); `repeated_runs_are_bitwise_equal` |
+| Counts per seed unchanged, no new dependency | `qcore-ir`, `qcore-sim`, the lock files and the fixture requirements are unchanged since the proposal |
 
 **`trstlp.f` as read (step 3).** D2's outline holds: stage one finds the shortest step that
 minimises the greatest modelled violation within `ρ`, stage two uses the freedom left to
