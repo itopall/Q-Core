@@ -281,6 +281,6 @@ proves is described in [Log and replay](director.md#log-and-replay).
 - No Unity package. The types were chosen so that C# can call the functions directly, but
   nobody has tried it.
 - The ABI may change between Q-Core versions; `QCORE_ABI_VERSION` tells when it did.
-- No CI job builds the library or runs the example.
+- CI builds the library and runs the example on Linux x86-64 only.
 
 Next: [Rust](rust.md).

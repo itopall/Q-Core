@@ -319,8 +319,8 @@ count. No existing crate changes, so counts per seed are unchanged.
   set; `link_from` and `link_to` swapped; the replay `error_line` off by one; `free` that
   does not free. A changed parameter type must fail the header check.
 
-The existing workspace checks run unchanged. There is no CI job for the binding, so these
-run locally and the PR reports them.
+The existing workspace checks run unchanged. M31 shipped without a CI job for the
+binding; the `c` job came later (#490).
 
 ## Delivery
 

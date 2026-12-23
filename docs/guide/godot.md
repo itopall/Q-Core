@@ -115,9 +115,15 @@ print(session.probabilities())
 binding, places each reference solution and asserts that it solves the level. On each
 noisy level it also places the pinned longer circuit and asserts that it loses, and
 checks that `measure` with one seed gives the same outcome twice. It runs the scene's
-handlers, the level list and the noise line without a window:
+handlers, the level list and the noise line without a window. The editor binary loads the
+debug library, and the project needs one import first; Godot 4.8 aborts when that import
+discovers a new extension, so list it beforehand. CI runs the same steps:
 
 ```bash
+cargo build --manifest-path bindings/godot/Cargo.toml
+mkdir -p examples/godot-puzzle/.godot
+echo "res://qcore.gdextension" > examples/godot-puzzle/.godot/extension_list.cfg
+godot --headless --path examples/godot-puzzle --import
 godot --headless --path examples/godot-puzzle --script res://tests/headless_check.gd
 ```
 

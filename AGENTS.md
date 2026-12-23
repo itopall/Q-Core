@@ -87,10 +87,20 @@ cargo fmt --manifest-path bindings/c/Cargo.toml --check
 (cd bindings/c && cbindgen --config cbindgen.toml --crate qcore-c --lockfile Cargo.lock --output include/qcore.h --verify)
 ```
 
+When `bindings/godot`, the crates it exposes or its two example projects change, also run
+(the headless checks need Godot 4.8; steps in each project's `README.md`):
+
+```bash
+cargo test --manifest-path bindings/godot/Cargo.toml
+cargo clippy --manifest-path bindings/godot/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path bindings/godot/Cargo.toml --check
+```
+
 ## CI and Actions minutes
 
-`.github/workflows/ci.yml` runs the same checks (job `rust` and job `python`) on
-non-draft pull requests that touch code, fixtures, tools or the workflow. The
+`.github/workflows/ci.yml` runs the same checks (jobs `rust`, `python`, `c` and
+`godot`) on non-draft pull requests that touch code, examples, fixtures, tools, the user
+guide or the workflow. The
 repository is public, so standard runners cost no Actions minutes, but every run
 takes about 12–23 minutes:
 
@@ -99,7 +109,8 @@ takes about 12–23 minutes:
   ready when local verification passes.
 - Rerun a failed job only after a fix, or once for a documented flaky failure.
 - Triggers, `paths`, `concurrency` and `timeout-minutes` change only with the
-  owner's approval. Actions stay pinned to commit SHAs.
+  owner's approval. Actions stay pinned to commit SHAs and
+  downloaded tools (`cbindgen`, Godot) to SHA-256 sums.
 
 Report both the local runs and the CI result in the PR.
 
