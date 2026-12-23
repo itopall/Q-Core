@@ -28,6 +28,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `"radius_tolerance"`, `"infeasible"` or `"rounding_errors"`. The `vqe` examples (Rust and
   Python) and the guide's Optimizers section show a VQE run with bounded entanglement
   ([#480](https://github.com/itopall/Q-Core/issues/480)).
+- Milestone M29 is complete: COBYLA with inequality and equality constraints, in Rust and
+  in Python. Known limits: it follows SciPy 1.15.3, not the rewritten COBYLA of SciPy 1.16
+  and later; it evaluates the cost outside the bounds; no other optimizer takes
+  constraints, and constraint functions are classical. CMA-ES and constrained gradient
+  methods stay out. See the delivery record in
+  [docs/cobyla-constraints.md](docs/cobyla-constraints.md)
+  ([#482](https://github.com/itopall/Q-Core/issues/482)).
 
 ## [0.20.0] — 2026-12-23
 
