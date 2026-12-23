@@ -1,0 +1,28 @@
+[package]
+name = "qcore-c"
+description = "C ABI for Q-Core's interactive session (shared library and qcore.h)."
+version = "0.20.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/itopall/Q-Core"
+
+# Standalone, like the other bindings: the root workspace gains no `unsafe` crate.
+[workspace]
+
+[lib]
+name = "qcore_c"
+# The rlib is for the Rust tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+qcore-ir = { path = "../../crates/qcore-ir" }
+qcore-rt = { path = "../../crates/qcore-rt" }
+qcore-sim = { path = "../../crates/qcore-sim" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+missing_safety_doc = "deny"
+undocumented_unsafe_blocks = "deny"

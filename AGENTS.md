@@ -25,6 +25,7 @@ quantum advantage.
 | `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot, and the `Director` with a replay log |
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
+| `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session`; `unsafe` only in `raw` and the exported functions |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`
@@ -73,6 +74,16 @@ also run (setup in `README.md`):
 PYO3_PYTHON=$PWD/.venv-fixtures/bin/python cargo clippy --manifest-path bindings/python/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path bindings/python/Cargo.toml --check
 .venv-fixtures/bin/python -I -m unittest discover -s bindings/python/tests -v   # after maturin develop
+```
+
+When `bindings/c` or anything it exposes changes, also run (setup in
+`bindings/c/README.md`):
+
+```bash
+cargo test --manifest-path bindings/c/Cargo.toml
+cargo clippy --manifest-path bindings/c/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path bindings/c/Cargo.toml --check
+(cd bindings/c && cbindgen --config cbindgen.toml --crate qcore-c --lockfile Cargo.lock --output include/qcore.h --verify)
 ```
 
 ## CI and Actions minutes

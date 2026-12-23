@@ -5,6 +5,7 @@
 __pycache__/
 /bindings/python/target
 /bindings/godot/target
+/bindings/c/target
 /bindings/python/python/qcore/*.so
 /examples/godot-puzzle/.godot/
 /examples/dungeon/.godot/
