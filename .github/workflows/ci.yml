@@ -1,5 +1,5 @@
 # Runs the checks from AGENTS.md on every non-draft pull request.
-# Quota rules (private repo): drafts skip, newer pushes cancel older runs, every job
+# Rules that keep runs few: drafts skip, newer pushes cancel older runs, every job
 # has a timeout, documentation-only changes do not run (except the user guide, whose
 # code blocks the Python tests check against the examples). Actions are pinned to SHAs.
 name: CI

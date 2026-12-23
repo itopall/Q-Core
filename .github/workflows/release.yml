@@ -4,10 +4,10 @@
 #   a smoke test per wheel, the full Python suite on 3.12, then the files and their
 #   SHA-256 sums are attached to the GitHub release of that tag (create it first).
 # - Manual run on a tag with `publish: true`: the same build and tests, then upload
-#   to PyPI through trusted publishing (no token secret). Private repositories on
-#   GitHub Free have no environment reviewers, so this manual run is the human gate.
+#   to PyPI through trusted publishing (no token secret). The `pypi` environment
+#   has no required reviewers set up, so this manual run is the human gate.
 #
-# Quota: runs only on release tags and manual dispatch, never on pull requests.
+# Runs only on release tags and manual dispatch, never on pull requests.
 # Actions are pinned to commit SHAs; every job has a timeout.
 name: Release
 

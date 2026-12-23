@@ -91,7 +91,8 @@ cargo fmt --manifest-path bindings/c/Cargo.toml --check
 
 `.github/workflows/ci.yml` runs the same checks (job `rust` and job `python`) on
 non-draft pull requests that touch code, fixtures, tools or the workflow. The
-repository is private, so every run spends Actions minutes (about 4–8 per run):
+repository is public, so standard runners cost no Actions minutes, but every run
+takes about 12–23 minutes:
 
 - Run the checks above locally first; CI confirms, it does not debug.
 - Keep PRs as drafts while working (drafts skip CI) and push once; mark the PR
