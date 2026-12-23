@@ -1,7 +1,8 @@
 # Runs the checks from AGENTS.md on every non-draft pull request.
 # Rules that keep runs few: drafts skip, newer pushes cancel older runs, every job
 # has a timeout, documentation-only changes do not run (except the user guide, whose
-# code blocks the Python tests check against the examples). Actions are pinned to SHAs.
+# code blocks the Python tests check against the examples). Actions are pinned to SHAs,
+# downloaded tools to SHA-256 sums.
 name: CI
 
 on:
@@ -10,6 +11,7 @@ on:
     paths:
       - "crates/**"
       - "bindings/**"
+      - "examples/**"
       - "fixtures/**"
       - "tools/**"
       - "docs/guide/**"
@@ -103,3 +105,105 @@ jobs:
           $GITHUB_WORKSPACE/.venv-fixtures/bin/maturin develop --release --locked
       - name: Test
         run: .venv-fixtures/bin/python -I -W error::DeprecationWarning -m unittest discover -s bindings/python/tests -v
+
+  c:
+    name: C ABI
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CBINDGEN_URL: https://github.com/mozilla/cbindgen/releases/download/0.29.4/cbindgen-ubuntu22.04
+      CBINDGEN_SHA256: 27ac237e2ad3ffaffc8ecce0c03e3caa1d1b09e691906c3cb0967367ff6d783d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            bindings/c/target
+          key: c-${{ runner.os }}-${{ hashFiles('bindings/c/Cargo.lock') }}
+          restore-keys: c-${{ runner.os }}-
+      - name: Format
+        run: cargo fmt --manifest-path bindings/c/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path bindings/c/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --manifest-path bindings/c/Cargo.toml --locked
+      - name: cbindgen (pinned)
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/cbindgen" "$CBINDGEN_URL"
+          echo "$CBINDGEN_SHA256  $RUNNER_TEMP/cbindgen" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/cbindgen"
+      - name: Header matches the source
+        working-directory: bindings/c
+        run: |
+          "$RUNNER_TEMP/cbindgen" --config cbindgen.toml --crate qcore-c --lockfile Cargo.lock --output "$RUNNER_TEMP/qcore.h"
+          diff -u include/qcore.h "$RUNNER_TEMP/qcore.h"
+
+  godot:
+    name: Godot extension
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GODOT_URL: https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
+      GODOT_SHA256: df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      # The target directory (about 1.8 GB) stays out of the cache.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: godot-${{ runner.os }}-${{ hashFiles('bindings/godot/Cargo.lock') }}
+          restore-keys: godot-${{ runner.os }}-
+      - name: Format
+        run: cargo fmt --manifest-path bindings/godot/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path bindings/godot/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --manifest-path bindings/godot/Cargo.toml --locked
+      # The Godot editor binary loads the debug library.
+      - name: Build extension
+        run: cargo build --manifest-path bindings/godot/Cargo.toml --locked
+      - name: Godot (pinned)
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/godot.zip" "$GODOT_URL"
+          echo "$GODOT_SHA256  $RUNNER_TEMP/godot.zip" | sha256sum --check --strict
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+      # Godot 4.8 aborts when the first import of a project discovers a new extension, so
+      # each project lists it beforehand. `shell: bash` sets pipefail.
+      - name: Headless check, puzzle
+        shell: bash
+        run: |
+          godot="$RUNNER_TEMP/godot/Godot_v4.8-stable_linux.x86_64"
+          mkdir -p examples/godot-puzzle/.godot
+          echo "res://qcore.gdextension" > examples/godot-puzzle/.godot/extension_list.cfg
+          timeout 120 "$godot" --headless --path examples/godot-puzzle --import
+          timeout 180 "$godot" --headless --path examples/godot-puzzle --script res://tests/headless_check.gd | tee "$RUNNER_TEMP/puzzle.log"
+          grep -q "^SUMMARY: PASSED" "$RUNNER_TEMP/puzzle.log"
+      - name: Headless check, dungeon
+        shell: bash
+        run: |
+          godot="$RUNNER_TEMP/godot/Godot_v4.8-stable_linux.x86_64"
+          mkdir -p examples/dungeon/.godot
+          echo "res://qcore.gdextension" > examples/dungeon/.godot/extension_list.cfg
+          timeout 120 "$godot" --headless --path examples/dungeon --import
+          timeout 180 "$godot" --headless --path examples/dungeon --script res://tests/headless_check.gd | tee "$RUNNER_TEMP/dungeon.log"
+          grep -q "^SUMMARY: PASSED" "$RUNNER_TEMP/dungeon.log"

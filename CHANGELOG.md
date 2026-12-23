@@ -7,6 +7,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- CI jobs for the C ABI (with a check that `qcore.h` matches the source) and for the Godot
+  extension (with the headless checks of the puzzle and the dungeon in Godot 4.8). Changes
+  under `examples/` now start CI
+  ([#490](https://github.com/itopall/Q-Core/issues/490)).
+
+### Fixed
+
+- The Godot projects' README steps: Godot 4.8 aborted on the first import of a clean
+  checkout, so the extension is listed beforehand
+  ([#490](https://github.com/itopall/Q-Core/issues/490)).
+
 ## [0.21.0] — 2026-12-23
 
 Milestones M29 and M31 ship. M29 adds COBYLA, the first optimizer here that takes

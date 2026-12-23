@@ -92,9 +92,14 @@ binary loads the `linux.debug` entry of `qcore.gdextension`, that is
 build loads `target/release/`:
 
 ```bash
+mkdir -p examples/godot-puzzle/.godot
+echo "res://qcore.gdextension" > examples/godot-puzzle/.godot/extension_list.cfg
 godot --headless --path examples/godot-puzzle --import
 godot --headless --path examples/godot-puzzle --script res://tests/headless_check.gd
 ```
+
+Godot 4.8 aborts when the first import of a clean checkout discovers a new extension, so
+the first two lines list it beforehand.
 
 Expected exit code: `0`, with one `PASS:` line per check. The script verifies:
 - All twelve levels load by index with the expected id, are unsolved when

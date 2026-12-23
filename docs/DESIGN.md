@@ -637,9 +637,9 @@ Known follow-ups:
   (`range(4, 0, -2)` as `[4:-2:-1]`). Qiskit 2.6.3 fixes it, so nothing is left to
   report; the pinned version picks the fix up at the next Qiskit bump.
 
-- After M20 (`docs/dungeon.md`, D8): the copying pack coupling (#307, PR #308) replaced the rotating one; M26 retuned the pack strength (0.7) and the Brute (5 HP, 2 damage) under it (`docs/game-noise.md`). The dungeon was played by the owner on Linux only. No CI job runs its headless check.
-- After M19 (`docs/director.md`): the event angle table and `LOOT_ANGLE` were kept after M20's play (magnitudes in the game sufficed); add a CI job for the Godot binding and headless check (needs owner approval and unblocked Actions billing); the M18 puzzle window is still unplayed by a human (M26's play-test skipped it); the macOS and Windows paths of `qcore.gdextension` remain untested; an optional compact binary replay log stays deferred.
-- After M18 (`docs/godot-puzzle.md`): a person has not yet played the puzzle window, so the layout, the bar chart and the mouse flow are unchecked (the headless check covers the rules, the extension and the scene's handlers only); only Linux was built and loaded, the macOS and Windows entries of `qcore.gdextension` are untested; no CI job builds the binding or runs the headless check (it needs the owner's approval to change the workflow, and the repository's Actions are billing-blocked); a Unity or C ABI binding and WebAssembly stay out. Noise mechanics and more levels landed in M26.
+- After M20 (`docs/dungeon.md`, D8): the copying pack coupling (#307, PR #308) replaced the rotating one; M26 retuned the pack strength (0.7) and the Brute (5 HP, 2 damage) under it (`docs/game-noise.md`). The dungeon was played by the owner on Linux only. The `godot` CI job runs its headless check (#490).
+- After M19 (`docs/director.md`): the event angle table and `LOOT_ANGLE` were kept after M20's play (magnitudes in the game sufficed); the CI job for the Godot binding and the headless checks landed in #490; the M18 puzzle window is still unplayed by a human (M26's play-test skipped it); the macOS and Windows paths of `qcore.gdextension` remain untested; an optional compact binary replay log stays deferred.
+- After M18 (`docs/godot-puzzle.md`): a person has not yet played the puzzle window, so the layout, the bar chart and the mouse flow are unchecked (the headless check covers the rules, the extension and the scene's handlers only); only Linux was built and loaded, the macOS and Windows entries of `qcore.gdextension` are untested; the `godot` CI job builds the binding and runs the headless check (#490); a Unity or C ABI binding and WebAssembly stay out. Noise mechanics and more levels landed in M26.
 - Beyond M15 and M16 (`docs/classical-variables.md` and `docs/session-state.md`, "Out
   of scope"; floats, unary minus, `Index` and the loop variable in angles landed in
   M21): angle and signed `int` variables, bit slicing, `input` / `output` variables
@@ -698,7 +698,7 @@ Known follow-ups:
   own in play; the owner did not notice the potion key, a candidate for a later UI pass.
   Only depolarizing noise per gate enters the puzzle (no idle or readout errors) and no
   rotation gates. A C ABI or Unity binding is the next game-track milestone;
-  WebAssembly, a CI job for the Godot binding, a compact binary replay log, a separate
+  WebAssembly, a compact binary replay log, a separate
   RNG and replay library and Wave Function Collapse generators stay out.
 - Density matrix: with fusion on, noisy gates fold into superoperator passes (#139,
   decision 6, `docs/benchmarks/density-matrix-fold.md`), after the batched 16×16

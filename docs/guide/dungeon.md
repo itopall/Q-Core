@@ -230,7 +230,6 @@ in the project's README.
 - No sound, no save games, no networking. The run file is the sync format a networked
   game would send.
 - Built and played on Linux only.
-- No CI job runs the headless check yet.
 - The storm's decoherence (0.4) is the design's starting value; play drew no complaint
   about it, but no play-test judged it on its own.
 - A careful bot that waits while enemies are near still dies on floor 1 almost every

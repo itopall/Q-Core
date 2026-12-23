@@ -152,9 +152,14 @@ After building the debug extension, import the project and run the check
 (adjust the Godot binary path to your installation):
 
 ```bash
+mkdir -p examples/dungeon/.godot
+echo "res://qcore.gdextension" > examples/dungeon/.godot/extension_list.cfg
 godot --headless --path examples/dungeon --import
 godot --headless --path examples/dungeon --script res://tests/headless_check.gd
 ```
+
+Godot 4.8 aborts when the first import of a clean checkout discovers a new extension, so
+the first two lines list it beforehand.
 
 Expected: exit code `0`, with one `PASS:` line per check. The script verifies:
 
