@@ -7,6 +7,28 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-23
+
+Milestone M28 ships: quantum natural gradient from shots, in Rust and in Python. The
+metric tensor now comes in three parts, the full metric by the parameter-shift rule on
+the fidelity, and its block-diagonal and diagonal approximations, each exact
+(`metric_tensor_approx`) or estimated from shots (`metric_tensor_shots`); `Request`
+carries the part and its shots, `shot_cost` answers a metric request and counts its
+shots, and `Qng` gains `absolute_metric` for sampled metrics that turn indefinite and a
+`shot_budget`. The `qng_shots` example and the guide's expectation and Rust pages show
+it. Default options give every existing optimizer the same result bit for bit, and
+counts per seed of existing circuits are unchanged. Like 0.19.0, it ships as prebuilt
+wheels and the sdist attached to the GitHub release; nothing is published to crates.io
+or PyPI. The Godot extension (`bindings/godot`) is not part of the wheels: build it from
+the tag (see [docs/guide/godot.md](docs/guide/godot.md)).
+
+**Breaking changes** (allowed before 1.0): `Qng` gains `metric`, `absolute_metric`,
+`value_shots`, `gradient_shots`, `metric_shots` and `shot_budget`, so a struct literal
+without `..Default::default()` needs them. `OptimizeError` gains `ShotsRequired`, so an
+exhaustive `match` on it needs a new arm. `shot_cost` no longer refuses a metric request
+(a Hessian request still fails with `UnsupportedRequest`). `Request` is
+`#[non_exhaustive]`, and `SimError`, `IrError` and `EstimateError` gain no variants.
+
 - `Request` gains `metric_approx` and `metric_shots`; `exact_cost`, `shot_cost` and
   `ShotCost` answer metric requests (`shot_cost` from shots, with a second seed
   generator, so existing runs repeat); `Qng` gains `metric`, `absolute_metric`,
@@ -1820,7 +1842,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/itopall/Q-Core/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/itopall/Q-Core/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/itopall/Q-Core/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/itopall/Q-Core/compare/v0.16.0...v0.17.0
