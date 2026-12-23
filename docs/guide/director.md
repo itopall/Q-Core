@@ -290,7 +290,7 @@ world: storm=true, richness=false
 loot: rare (luck 0.2)
 
 qcore-director-log 1
-version 0.20.0
+version 0.21.0
 seed 42
 disposition goblin 0.1 0.5 0.2 0.2
 event goblin PlayerNear 0.8

@@ -7,6 +7,25 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-23
+
+Milestones M29 and M31 ship. M29 adds COBYLA, the first optimizer here that takes
+constraints: `optimize::Cobyla` with `Constraints` in Rust and
+`minimize(..., method="cobyla", constraints=[...])` in Python, equal to SciPy 1.15.3 bit
+for bit on the fixture's runs. The `vqe` examples and the guide's Optimizers section show
+it. M31 adds a C ABI for games: a shared library and a header, `qcore.h`, over the
+interactive `Session` and the quantum `Director`, with a C example and a guide page.
+Every existing optimizer gives the same result bit for bit, and counts per seed of
+existing circuits are unchanged. Like 0.20.0, it ships as prebuilt wheels and the sdist
+attached to the GitHub release; nothing is published to crates.io or PyPI. The C library
+(`bindings/c`) and the Godot extension (`bindings/godot`) are not part of the wheels:
+build them from the tag (see [docs/guide/c.md](docs/guide/c.md) and
+[docs/guide/godot.md](docs/guide/godot.md)).
+
+**Breaking changes** (allowed before 1.0): `OptimizeResult` gains `max_violation`, so a
+struct literal needs it. `StopReason` gains `RadiusTolerance`, `Infeasible` and
+`RoundingErrors`, so an exhaustive `match` on it needs new arms.
+
 ### Added
 
 - `optimize::Cobyla` (M29, `docs/cobyla-constraints.md` D1–D4): Powell's derivative-free
@@ -35,6 +54,20 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   methods stay out. See the delivery record in
   [docs/cobyla-constraints.md](docs/cobyla-constraints.md)
   ([#482](https://github.com/itopall/Q-Core/issues/482)).
+- `bindings/c` (M31, `docs/c-abi.md`): the C ABI, a shared library `qcore_c` and the
+  committed header `include/qcore.h` with the functions of `Session`: apply a gate,
+  measure, peek at probabilities and amplitudes. Handles are opaque, every other output
+  goes to memory the caller owns, and each call returns a status code with a message per
+  thread; a refused call leaves the handle as it was, and a panic does not cross the
+  boundary. Results equal the Rust API bit for bit
+  ([#470](https://github.com/itopall/Q-Core/issues/470)).
+- The `Director` functions and its replay log in the C ABI
+  ([#474](https://github.com/itopall/Q-Core/issues/474)).
+- Milestone M31 is complete, with the C example `examples/c-director` and the guide page
+  [Games through C](docs/guide/c.md). Known limits: only Linux x86-64 is tested, there are
+  no prebuilt binaries and no CI job, and the ABI may change between Q-Core versions. See
+  [docs/c-abi.md](docs/c-abi.md)
+  ([#476](https://github.com/itopall/Q-Core/issues/476)).
 
 ## [0.20.0] — 2026-12-23
 
@@ -1871,7 +1904,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/itopall/Q-Core/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/itopall/Q-Core/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/itopall/Q-Core/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/itopall/Q-Core/compare/v0.17.0...v0.18.0
