@@ -95,12 +95,14 @@ component comes with a standard error. It costs two estimates per parametric gat
 
 `qcore.minimize(fun, x0, method="lbfgs")` minimizes a cost function and returns an
 `OptimizeResult` (`x`, `value`, `iterations`, `evaluations`, `converged`, `reason`,
-`history`). `fun(x)` takes a list of floats and returns a float, or with `jac=True`
-(the default for every method but SPSA and Nelder–Mead) a `(value, gradient)` pair, so
+`history`, `max_violation`). `fun(x)` takes a list of floats and returns a float, or with
+`jac=True` (the default for every method but SPSA, QN-SPSA, Nelder–Mead and COBYLA) a
+`(value, gradient)` pair, so
 `lambda x: qcore.gradient(circuit, terms, x)` is a valid `fun`. The methods are
 `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` (exact gradients),
 `"spsa"` (two values per step, no gradient, so it works on shot-based estimates),
-`"nelder_mead"` (the downhill simplex, values only), the second-order `"qng"` and
+`"nelder_mead"` (the downhill simplex, values only), `"cobyla"` (values only, under
+inequality and equality constraints), the second-order `"qng"` and
 `"newton"` ([below](#hessians-metric-tensor-and-natural-gradient)), and three methods that
 follow SciPy's iterates: `"newton_cg"` and `"trust_ncg"` (Newton steps by conjugate
 gradients, with a line search or in a trust region, on the Hessian) and `"lbfgs_b"`
@@ -109,15 +111,16 @@ and a run is deterministic (SPSA's only randomness is its `seed`). The learning 
 to the example below, not recommendations.
 
 A small VQE uses L-BFGS on the exact gradient; damped Newton, Newton-CG and
-trust-region Newton-CG on the exact Hessian; L-BFGS-B with every angle in `[-π, π]`; then
-SPSA on shot-based energies, once with a hand-tuned gain and once calibrated and
-resampled (see the options below):
+trust-region Newton-CG on the exact Hessian; L-BFGS-B with every angle in `[-π, π]`;
+COBYLA with the ansatz's entanglement bounded as well; then SPSA on shot-based energies,
+once with a hand-tuned gain and once calibrated and resampled (see the options below):
 
 <!-- example: bindings/python/examples/vqe.py -->
 ```python
 """A small VQE: L-BFGS on exact (adjoint) gradients; damped Newton, Newton-CG and
-trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; then SPSA on
-shot-based energies, plain and with gain calibration and resampling."""
+trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; COBYLA with an
+entanglement constraint and box bounds; then SPSA on shot-based energies, plain and
+with gain calibration and resampling."""
 
 import math
 
@@ -157,6 +160,19 @@ bounded = qcore.minimize(
     bounds=[(-math.pi, math.pi)] * 4,
 )
 print(f"L-BFGS-B energy in [-π, π] after {bounded.iterations} iterations: {bounded.value:.9f}")
+
+# COBYLA keeps the entanglement down: the concurrence |sin(x0) * cos(x1)| of the ansatz's
+# state is at most 1/2, which raises the minimum to -1.375. The constraint and the bounds
+# hold at the end; during the run COBYLA may evaluate the energy outside them.
+constrained = qcore.minimize(
+    lambda x: qcore.expectation(ansatz.bind(x), hamiltonian),
+    start,
+    method="cobyla",
+    initial_radius=0.5,
+    bounds=[(-math.pi, math.pi)] * 4,
+    constraints=[{"type": "ineq", "fun": lambda x: 0.25 - (math.sin(x[0]) * math.cos(x[1])) ** 2}],
+)
+print(f"COBYLA energy with concurrence at most 1/2: {constrained.value:.6f}")
 
 
 # SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).
@@ -203,6 +219,7 @@ Newton energy after 11 iterations: -1.414213562
 Newton-CG energy after 5 iterations: -1.414213562
 trust-region Newton-CG energy after 11 iterations: -1.414213562
 L-BFGS-B energy in [-π, π] after 14 iterations: -1.414213562
+COBYLA energy with concurrence at most 1/2: -1.375000
 SPSA energy estimate (4000 shots): -1.4090 ± 0.0157; exact at its parameters: -1.4072
 calibrated SPSA, 2 resamplings: -1.4160 ± 0.0158; exact at its parameters: -1.4128
 ```
@@ -216,7 +233,23 @@ before.
   projected onto the box and the gradient tolerance reads the projected gradient. A
   start outside the box is a `ValueError` (it is not clipped silently), and `"lbfgs"`,
   `"qng"`, `"newton"`, `"newton_cg"` and `"trust_ncg"` take no bounds. Near a wall SPSA clips its perturbations too, so its gradient estimate is
-  biased there.
+  biased there. `"cobyla"` takes `bounds` too, but **evaluates `fun` outside the box**
+  (next point).
+- **COBYLA and constraints.** `method="cobyla"` follows SciPy 1.15.3's
+  `minimize(method="COBYLA")` step for step (`docs/cobyla-constraints.md`; SciPy 1.16 and
+  later take other steps). `constraints` is a list of SciPy's dictionaries:
+  `{"type": "ineq", "fun": g}` asks for `g(x) >= 0` and `{"type": "eq", "fun": h}` for
+  `h(x) = 0`, where the function returns a float or a sequence of floats; no other method
+  takes it. Constraints and bounds hold at the end, not during the run: COBYLA evaluates
+  `fun` outside the bounds (its first steps alone can leave the box by `initial_radius`),
+  so a `fun` that is undefined out there needs another method. The options are `initial_radius` (1, a
+  reasonable first change of every parameter), `final_radius` (1e-4, roughly the accuracy
+  in `x`), `max_evaluations` (1000) and `feasibility_tolerance` (2e-4).
+  `result.max_violation` is the greatest violation at `x`, and a converged result never
+  violates a constraint by more than `feasibility_tolerance`. With
+  `reason="infeasible"` no evaluated point was within the tolerance; with
+  `reason="radius_tolerance"` and `converged=False`, `x` is an earlier point that was, and
+  it can be far from the minimum. Try a smaller `final_radius` for both.
 - **Nelder–Mead.** `method="nelder_mead"` follows SciPy's `minimize(method="Nelder-Mead")`
   step for step, with `adaptive` (Gao and Han's dimension-dependent coefficients, meant for
   many parameters), `xatol`, `fatol`, `max_iterations`, `max_evaluations` and

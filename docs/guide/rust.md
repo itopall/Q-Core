@@ -164,7 +164,10 @@ needs only values, and `Newton` (damped Newton with an Armijo line search) also 
 the Hessian, which `qcore_rt::hessian(..).map(Evaluation::from)` hands over, as do
 `NewtonCg` and `TrustNcg` (SciPy's `Newton-CG` and `trust-ncg`, which read it only in
 Hessian–vector products); `LbfgsB` is SciPy's `L-BFGS-B`, limited-memory BFGS with
-`bounds` (`docs/newton-cg-lbfgsb.md`). Every extension is an optional field, off by default: `bounds:
+`bounds` (`docs/newton-cg-lbfgsb.md`); `Cobyla` is SciPy 1.15.3's `COBYLA`, values only
+under `Constraints` (`at_least_zero`, `equal_zero`) and `bounds`, and unlike the others it
+evaluates the cost outside the bounds (`docs/cobyla-constraints.md`). Every extension is
+an optional field, off by default: `bounds:
 Some(Bounds::new(&[(Some(-1.0), Some(1.0)), (None, Some(2.0))])?)` keeps gradient
 descent, Adam, SPSA and Nelder–Mead in a box, `line_search: LineSearch::StrongWolfe`
 gives L-BFGS a strong-Wolfe search, and `Spsa`'s `resamplings` and
@@ -172,21 +175,23 @@ gives L-BFGS a strong-Wolfe search, and `Spsa`'s `resamplings` and
 from the cost at the start; the rules are those of
 [the Python API](expectation.md#optimizers). The example runs L-BFGS on exact
 gradients, Newton, Newton-CG and trust-region Newton-CG on the exact Hessian, L-BFGS-B
-with every angle in `[−π, π]`, and SPSA on shot-based estimates, plain and calibrated.
+with every angle in `[−π, π]`, COBYLA with the ansatz's entanglement bounded as well, and
+SPSA on shot-based estimates, plain and calibrated.
 
 <!-- example: crates/qcore-rt/examples/vqe.rs -->
 ```rust
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
 //! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
 //! damped Newton, Newton-CG and trust-region Newton-CG on the exact Hessian, L-BFGS-B
-//! with box bounds, then with SPSA on shot-based energy estimates, plain and with gain
-//! calibration and resampling.
+//! with box bounds, COBYLA with an entanglement constraint and box bounds, then with
+//! SPSA on shot-based energy estimates, plain and with gain calibration and resampling.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
 use qcore_rt::optimize::{
-    Bounds, Evaluation, Lbfgs, LbfgsB, Newton, NewtonCg, Optimizer, Spsa, SpsaCalibration, TrustNcg,
+    Bounds, Cobyla, Constraints, Evaluation, Lbfgs, LbfgsB, Newton, NewtonCg, OptimizeResult,
+    Optimizer, Spsa, SpsaCalibration, TrustNcg,
 };
 
 type Problem = (Circuit, Observable);
@@ -260,6 +265,31 @@ pub fn minimize_bounded() -> Result<(f64, usize), Box<dyn std::error::Error>> {
     };
     let result = lbfgsb.minimize(&mut cost, &START)?;
     Ok((result.value, result.iterations))
+}
+
+/// COBYLA with box bounds `[−π, π]` and an entanglement constraint: the ansatz's
+/// concurrence `|sin θ_0 · cos θ_1|` is kept at most `1/2` (`1/4 − C² ≥ 0`), which
+/// raises the minimum energy to `−1.375`. The constraint and the bounds hold at the end;
+/// during the run COBYLA may evaluate the cost outside them.
+pub fn minimize_constrained() -> Result<OptimizeResult, Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let pi = std::f64::consts::PI;
+    let cobyla = Cobyla {
+        initial_radius: 0.5,
+        constraints: Some(Constraints::new().at_least_zero(|x| {
+            let concurrence = x[0].sin() * x[1].cos();
+            vec![0.25 - concurrence * concurrence]
+        })),
+        bounds: Some(Bounds::new(&[(Some(-pi), Some(pi)); 4])?),
+        ..Cobyla::default()
+    };
+    let mut cost = |x: &[f64]| {
+        let value = qcore_rt::expectation(&ansatz.bind(x)?, &h)?;
+        Ok::<_, Box<dyn std::error::Error>>(Evaluation::value_only(value))
+    };
+    Ok(cobyla
+        .minimize(&mut cost, &START)
+        .map_err(|e| e.to_string())?)
 }
 
 /// What the shot-based run found.
@@ -344,6 +374,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (energy, iterations) = minimize_bounded()?;
     println!("L-BFGS-B energy in [-π, π] after {iterations} iterations: {energy:.9}");
     assert!((energy - exact).abs() < 1e-6);
+
+    let constrained = minimize_constrained()?;
+    println!(
+        "COBYLA energy with concurrence at most 1/2: {:.6}",
+        constrained.value
+    );
+    assert!((constrained.value + 1.375).abs() < 1e-6);
+    assert!(constrained.converged);
 
     let run = minimize_shots(4000)?;
     println!(

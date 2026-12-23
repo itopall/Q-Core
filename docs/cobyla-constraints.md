@@ -338,6 +338,7 @@ taken.
 | 1 | #459 / #460, #461 / #467 | The proposal, then this record with the owner's decisions. |
 | 2 | #471 / #473 | `fixtures/scipy/cobyla.json` and its generator (D5): 11 cases, 4 of them whole runs. |
 | 3 | #478 / #479 | `Cobyla`, `Constraints`, `OptimizeResult::max_violation` and the three stop reasons (D1–D4). |
+| 4 | #480 / #481 | `method="cobyla"`, `constraints` and `max_violation` in Python (D6), the constrained VQE run in both examples (D8) and the guide. |
 
 **`trstlp.f` as read (step 3).** D2's outline holds: stage one finds the shortest step that
 minimises the greatest modelled violation within `ρ`, stage two uses the freedom left to
@@ -370,6 +371,21 @@ tolerances of owner decision 1 stay.
 - The Python binding already maps the three new stop reasons to D6's strings, because its
   `match` is exhaustive. No Python method returns them before step 4.
 - The constrained VQE run of D8 is a Rust test here; the examples come with step 4.
+
+**Python and the examples (step 4).**
+
+- A constraint function that returns something other than a float or a sequence of floats
+  is a `ValueError`, reported as an exception in the function is.
+- SciPy's optional keys `"jac"` and `"args"` are refused like any other key (D6), and so is
+  a single dictionary outside a list, which SciPy accepts.
+- D8's run takes 119 evaluations from the examples' cost, in SciPy 1.15.3 too, not the 138
+  of the design's probe. The count depends on the last bit of the cost: over 500 runs with
+  every value changed by at most one unit in the last place it lay between 115 and 143,
+  while the energy stayed within `2.5e-8` of −1.375. So the examples print the energy
+  to six decimals and not the count.
+- **Mutation checks.** 25 mutations of the binding and the Rust example (each option
+  ignored, `ineq` and `eq` exchanged, the exception lost or the run going on after it, the
+  refusals, the reasons, `max_violation`, the example's constraint) each fail a test.
 
 **Mutation checks.** Every mutation of the list above fails a test, as do others on the
 drop rule, the penalty, the active set, the checks of options and constraints, the

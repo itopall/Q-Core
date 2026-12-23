@@ -19,9 +19,9 @@ use qcore_ir::{
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
 };
 use qcore_rt::optimize::{
-    Adam, Bounds, Evaluation, GradientDescent, Icans, Lbfgs, LbfgsB, LineSearch, NelderMead,
-    Newton, NewtonCg, OptimizeError, Optimizer, QnSpsa, Qng, Request, Spsa, SpsaCalibration,
-    StopReason, TrustNcg,
+    Adam, Bounds, Cobyla, Constraints, Evaluation, GradientDescent, Icans, Lbfgs, LbfgsB,
+    LineSearch, NelderMead, Newton, NewtonCg, OptimizeError, Optimizer, QnSpsa, Qng, Request, Spsa,
+    SpsaCalibration, StopReason, TrustNcg,
 };
 use qcore_rt::MetricApprox;
 use qcore_sim::{
@@ -31,6 +31,7 @@ use qcore_sim::{
 };
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::{Arc, Mutex, PoisonError};
 
 fn value_error(e: impl Display) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -2581,7 +2582,8 @@ fn fidelity(
 }
 
 /// The outcome of `minimize`: `x` (a NumPy array), `value`, `iterations`,
-/// `evaluations`, `converged`, `reason`, `history`, `shots` and `history_shots`.
+/// `evaluations`, `converged`, `reason`, `history`, `shots`, `history_shots` and
+/// `max_violation`.
 #[pyclass(name = "OptimizeResult", module = "qcore", frozen)]
 struct PyOptimizeResult {
     x: Vec<f64>,
@@ -2594,13 +2596,16 @@ struct PyOptimizeResult {
     /// Calls of the cost function.
     #[pyo3(get)]
     evaluations: usize,
-    /// `True` when the run stopped on a tolerance (never for SPSA).
+    /// `True` when the run stopped on a tolerance (never for SPSA). A converged COBYLA
+    /// result violates no constraint by more than `feasibility_tolerance`.
     #[pyo3(get)]
     converged: bool,
     /// `"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
-    /// Nelder–Mead and L-BFGS-B `"max_evaluations"`, for Nelder–Mead
-    /// `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, or for iCANS
-    /// `"shot_budget"`.
+    /// Nelder–Mead, L-BFGS-B and COBYLA `"max_evaluations"`, for Nelder–Mead
+    /// `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, for iCANS and QNG
+    /// `"shot_budget"`, or for COBYLA `"radius_tolerance"` (the trust region reached
+    /// `final_radius`), `"infeasible"` (it did, but no evaluated point is within
+    /// `feasibility_tolerance`) or `"rounding_errors"`.
     #[pyo3(get)]
     reason: &'static str,
     history: Vec<(usize, f64, Option<f64>)>,
@@ -2609,6 +2614,10 @@ struct PyOptimizeResult {
     #[pyo3(get)]
     shots: Option<u64>,
     history_shots: Vec<Option<u64>>,
+    /// The greatest violation of a constraint or bound at `x` (0 when all hold) for
+    /// `method="cobyla"`, `None` for every other method.
+    #[pyo3(get)]
+    max_violation: Option<f64>,
 }
 
 #[pymethods]
@@ -2620,7 +2629,8 @@ impl PyOptimizeResult {
     }
 
     /// One `(iteration, value, gradient_norm)` per iteration, the start included;
-    /// `gradient_norm` is the max-norm of the gradient, `None` for SPSA and Nelder–Mead.
+    /// `gradient_norm` is the max-norm of the gradient, `None` for SPSA, Nelder–Mead and
+    /// COBYLA.
     #[getter]
     fn history(&self) -> Vec<(usize, f64, Option<f64>)> {
         self.history.clone()
@@ -2681,6 +2691,74 @@ fn option_bounds(v: &Bound<'_, PyAny>) -> PyResult<Bounds> {
     Bounds::new(&pairs).map_err(|e| PyValueError::new_err(format!("option `bounds`: {e}")))
 }
 
+/// The first exception a constraint function raised. `Constraints` functions return plain
+/// values, so the exception waits here until the run has stopped.
+type ConstraintError = Arc<Mutex<Option<PyErr>>>;
+
+/// What the constraint function `fun` returns at `x`: a sequence of floats or a float.
+fn constraint_values(fun: &Bound<'_, PyAny>, x: &[f64]) -> PyResult<Vec<f64>> {
+    let out = fun.call1((PyList::new(fun.py(), x)?,))?;
+    // The sequence first: NumPy deprecates reading a one-element array as a float.
+    out.extract::<Vec<f64>>()
+        .or_else(|_| out.extract::<f64>().map(|v| vec![v]))
+        .map_err(|_| {
+            PyValueError::new_err("a constraint's fun must return a float or a sequence of floats")
+        })
+}
+
+/// `constraints=[{"type": "ineq" | "eq", "fun": f}, ...]`, SciPy's dictionaries, and where
+/// an exception raised in one of the functions is kept.
+fn option_constraints(v: &Bound<'_, PyAny>) -> PyResult<(Constraints, ConstraintError)> {
+    let expected = || {
+        PyValueError::new_err(
+            "option `constraints` must be a list of {\"type\": \"ineq\" or \"eq\", \"fun\": callable} dictionaries",
+        )
+    };
+    let error = ConstraintError::default();
+    let mut constraints = Constraints::new();
+    let items: Vec<Bound<'_, PyDict>> = v.extract().map_err(|_| expected())?;
+    for item in items {
+        let (mut kind, mut fun) = (None, None);
+        for (key, value) in item.iter() {
+            match key.extract::<String>().map_err(|_| expected())?.as_str() {
+                "type" => kind = Some(value.extract::<String>().map_err(|_| expected())?),
+                "fun" => fun = Some(value),
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "option `constraints`: unknown key \"{other}\"; \
+                         expected \"type\" and \"fun\""
+                    )))
+                }
+            }
+        }
+        let (Some(kind), Some(fun)) = (kind, fun) else {
+            return Err(expected());
+        };
+        if !fun.is_callable() {
+            return Err(expected());
+        }
+        let fun = fun.unbind();
+        let kept = error.clone();
+        let values = move |x: &[f64]| {
+            Python::attach(|py| constraint_values(fun.bind(py), x)).unwrap_or_else(|e| {
+                *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+                // Not finite, so the run stops here; `minimize` raises the exception.
+                vec![f64::NAN]
+            })
+        };
+        constraints = match kind.as_str() {
+            "ineq" => constraints.at_least_zero(values),
+            "eq" => constraints.equal_zero(values),
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "option `constraints`: unknown type \"{other}\"; expected \"ineq\" (fun(x) >= 0) or \"eq\" (fun(x) = 0)"
+                )))
+            }
+        };
+    }
+    Ok((constraints, error))
+}
+
 enum AnyOptimizer {
     GradientDescent(GradientDescent),
     Adam(Adam),
@@ -2695,12 +2773,14 @@ enum AnyOptimizer {
     Icans(Icans),
     /// QN-SPSA with the `fidelity` callable.
     QnSpsa(QnSpsa, Py<PyAny>),
+    /// COBYLA with the exception a constraint function may leave.
+    Cobyla(Cobyla, ConstraintError),
 }
 
 /// The refusal of `bounds` by a method that takes none.
 fn no_bounds(method: &str) -> PyErr {
     PyValueError::new_err(format!(
-        "method \"{method}\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\", \"nelder_mead\" or \"lbfgs_b\""
+        "method \"{method}\" does not take `bounds`; use \"gradient_descent\", \"adam\", \"spsa\", \"nelder_mead\", \"lbfgs_b\" or \"cobyla\""
     ))
 }
 
@@ -2715,6 +2795,11 @@ fn option_optional_count(key: &str, v: &Bound<'_, PyAny>) -> PyResult<Option<usi
 
 fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<AnyOptimizer> {
     let unknown = |key: &str, names: &str| {
+        if key == "constraints" {
+            return PyValueError::new_err(format!(
+                "method \"{method}\" does not take `constraints`; use \"cobyla\""
+            ));
+        }
         PyValueError::new_err(format!(
             "unknown option `{key}` for method \"{method}\"; expected one of {names}"
         ))
@@ -3055,8 +3140,33 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
             })?;
             Ok(AnyOptimizer::QnSpsa(o, fidelity))
         }
+        "cobyla" => {
+            let mut o = Cobyla::default();
+            let mut error = ConstraintError::default();
+            for (k, v) in &items {
+                match k.as_str() {
+                    "initial_radius" => o.initial_radius = option_number(k, v)?,
+                    "final_radius" => o.final_radius = option_number(k, v)?,
+                    "max_evaluations" => o.max_evaluations = option_count(k, v)?,
+                    "feasibility_tolerance" => o.feasibility_tolerance = option_number(k, v)?,
+                    "bounds" => o.bounds = Some(option_bounds(v)?),
+                    "constraints" => {
+                        let (constraints, kept) = option_constraints(v)?;
+                        o.constraints = Some(constraints);
+                        error = kept;
+                    }
+                    _ => {
+                        return Err(unknown(
+                            k,
+                            "initial_radius, final_radius, max_evaluations, feasibility_tolerance, bounds, constraints",
+                        ))
+                    }
+                }
+            }
+            Ok(AnyOptimizer::Cobyla(o, error))
+        }
         other => Err(PyValueError::new_err(format!(
-            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\", \"newton\", \"newton_cg\", \"trust_ncg\", \"lbfgs_b\", \"icans\" or \"qnspsa\""
+            "unknown method \"{other}\"; expected \"gradient_descent\", \"adam\", \"lbfgs\", \"spsa\", \"nelder_mead\", \"qng\", \"newton\", \"newton_cg\", \"trust_ncg\", \"lbfgs_b\", \"icans\", \"qnspsa\" or \"cobyla\""
         ))),
     }
 }
@@ -3066,9 +3176,10 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// `fun(x)` takes a list of floats and returns a float, or with `jac=True` a
 /// `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
 /// `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
-/// `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"` or
-/// `"lbfgs_b"`; `jac` defaults to `True` for every
-/// method but `"spsa"` and `"nelder_mead"`, which never read a gradient. The options are the keyword names
+/// `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"`,
+/// `"lbfgs_b"`, `"icans"`, `"qnspsa"` or `"cobyla"`; `jac` defaults to `True` for every
+/// method but `"spsa"`, `"nelder_mead"`, `"qnspsa"` and `"cobyla"`, which never read a
+/// gradient. The options are the keyword names
 /// of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
 /// `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
 /// `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
@@ -3149,6 +3260,24 @@ fn optimizer_for(method: &str, options: Option<&Bound<'_, PyDict>>) -> PyResult<
 /// the metric from four fidelities per iteration; it takes SPSA's options without
 /// calibration, `regularization` (1e-2) and a required `fidelity=callable(x, y)`, for
 /// example `lambda x, y: qcore.fidelity(circuit, x, y)`; its `fun` returns a float.
+///
+/// `"cobyla"` (SciPy 1.15.3's `COBYLA`) minimizes under constraints without a gradient, by
+/// linear models of the cost and the constraints in a shrinking trust region; its `fun`
+/// returns a float. `constraints` is a list of SciPy's dictionaries
+/// `{"type": "ineq", "fun": g}` (every value of `g(x)` at least 0) and
+/// `{"type": "eq", "fun": h}` (every value of `h(x)` zero, as the two inequalities
+/// `h(x) >= 0` and `-h(x) >= 0`), whose functions take a list of floats and return a float
+/// or a sequence of floats; an exception in one propagates unchanged. It also takes
+/// `initial_radius` (1, a reasonable first change of every parameter), `final_radius`
+/// (1e-4, roughly the accuracy in `x`), `max_evaluations` (1000, at least `P + 1`),
+/// `feasibility_tolerance` (2e-4, the largest violation of a converged result) and
+/// `bounds`. **Bounds and constraints hold at the end, not during the run: unlike the
+/// other methods with `bounds`, `"cobyla"` evaluates `fun` outside the box**, though `x0`
+/// must lie in it. `OptimizeResult.max_violation` is the violation at the returned `x`. A
+/// run that reaches `final_radius` ends with `reason="radius_tolerance"`, or
+/// `"infeasible"` when no evaluated point is within the tolerance; `converged=False` with
+/// `"radius_tolerance"` means that `x` is an earlier point within the tolerance, which can
+/// be far from the minimum. A smaller `final_radius` is the remedy for both.
 #[pyfunction]
 #[pyo3(signature = (fun, x0, method = "lbfgs", jac = None, pass_request = false, **options))]
 fn minimize(
@@ -3195,7 +3324,10 @@ fn minimize(
             "method \"{method}\" needs jac=True: fun must return (value, gradient)"
         )));
     }
-    let jac = jac.unwrap_or(!matches!(method, "spsa" | "nelder_mead" | "qnspsa"));
+    let jac = jac.unwrap_or(!matches!(
+        method,
+        "spsa" | "nelder_mead" | "qnspsa" | "cobyla"
+    ));
     let mut cost = |x: &[f64], request: &Request| -> PyResult<Evaluation> {
         let point = PyList::new(py, x)?;
         let out = if pass_request {
@@ -3257,6 +3389,13 @@ fn minimize(
             };
             o.minimize_with_fidelity_requested(&mut cost, &mut f, &x0)
         }
+        AnyOptimizer::Cobyla(o, error) => {
+            let result = o.minimize_requested(&mut cost, &x0);
+            if let Some(e) = error.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                return Err(e);
+            }
+            result
+        }
     }
     .map_err(|e| match e {
         OptimizeError::Cost(e) => e,
@@ -3287,6 +3426,7 @@ fn minimize(
             .map(|s| (s.iteration, s.value, s.gradient_norm))
             .collect(),
         shots: result.shots,
+        max_violation: result.max_violation,
     })
 }
 

@@ -1,6 +1,7 @@
 """A small VQE: L-BFGS on exact (adjoint) gradients; damped Newton, Newton-CG and
-trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; then SPSA on
-shot-based energies, plain and with gain calibration and resampling."""
+trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; COBYLA with an
+entanglement constraint and box bounds; then SPSA on shot-based energies, plain and
+with gain calibration and resampling."""
 
 import math
 
@@ -40,6 +41,19 @@ bounded = qcore.minimize(
     bounds=[(-math.pi, math.pi)] * 4,
 )
 print(f"L-BFGS-B energy in [-π, π] after {bounded.iterations} iterations: {bounded.value:.9f}")
+
+# COBYLA keeps the entanglement down: the concurrence |sin(x0) * cos(x1)| of the ansatz's
+# state is at most 1/2, which raises the minimum to -1.375. The constraint and the bounds
+# hold at the end; during the run COBYLA may evaluate the energy outside them.
+constrained = qcore.minimize(
+    lambda x: qcore.expectation(ansatz.bind(x), hamiltonian),
+    start,
+    method="cobyla",
+    initial_radius=0.5,
+    bounds=[(-math.pi, math.pi)] * 4,
+    constraints=[{"type": "ineq", "fun": lambda x: 0.25 - (math.sin(x[0]) * math.cos(x[1])) ** 2}],
+)
+print(f"COBYLA energy with concurrence at most 1/2: {constrained.value:.6f}")
 
 
 # SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).
