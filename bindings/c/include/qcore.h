@@ -11,6 +11,8 @@
  *   undefined behaviour. `free` accepts NULL.
  * - Pointers must be valid and aligned for the sizes given. Inputs are read during the
  *   call and never kept. Outputs go to memory the caller owns.
+ * - Keys and names are NUL-terminated UTF-8. A key is not empty and holds no whitespace,
+ *   ',' or '#'.
  * - A handle may move between threads but is used by one thread at a time.
  * - Qubit q is bit q of a basis-state index.
  * - The same Q-Core version, seed and calls give the same bits. Reading probabilities
@@ -30,6 +32,33 @@
 // Version of this ABI. It goes up when a function, a code or a rule changes; adding one
 // leaves it as it is.
 #define QCORE_ABI_VERSION 1
+
+// Patrol. The intent codes are also the order of weights and of the intent distribution.
+#define QCORE_INTENT_PATROL 0
+
+// Chase the player.
+#define QCORE_INTENT_CHASE 1
+
+// Flee from the player.
+#define QCORE_INTENT_FLEE 2
+
+// Wait in ambush.
+#define QCORE_INTENT_AMBUSH 3
+
+// The enemy heard a noise.
+#define QCORE_EVENT_NOISE_HEARD 0
+
+// The player came near.
+#define QCORE_EVENT_PLAYER_NEAR 1
+
+// The enemy took damage.
+#define QCORE_EVENT_DAMAGED 2
+
+// An ally went down.
+#define QCORE_EVENT_ALLY_DOWN 3
+
+// The player left; undoes `QCORE_EVENT_PLAYER_NEAR` of the same magnitude.
+#define QCORE_EVENT_PLAYER_GONE 4
 
 // Most qubits a session takes: a 16 MiB state. A larger one could fail to allocate,
 // which would end the process.
@@ -65,7 +94,8 @@
 // Text is not valid UTF-8.
 #define QCORE_INVALID_UTF8 2
 
-// A misaligned pointer, an unknown code, a wrong count or a value out of range.
+// A misaligned pointer, an unknown code, a wrong count, a value out of range or an
+// invalid key.
 #define QCORE_INVALID_ARGUMENT 3
 
 // The output does not fit in the buffer.
@@ -74,7 +104,7 @@
 // More qubits than `QCORE_MAX_QUBITS`.
 #define QCORE_TOO_MANY_QUBITS 5
 
-// The simulator refused the call for another reason.
+// The simulator refused the call for another reason, or a key has no decisions left.
 #define QCORE_ENGINE_ERROR 6
 
 // A replay log is not well formed.
@@ -91,6 +121,9 @@
 
 // An earlier call on this handle panicked.
 #define QCORE_POISONED 11
+
+// A game director: decisions, world and loot from one run seed, with a replay log.
+typedef struct QcoreDirector QcoreDirector;
 
 // A live quantum state with its own random generator.
 typedef struct QcoreSession QcoreSession;
@@ -126,6 +159,196 @@ int32_t qcore_version(char *buf, size_t cap, size_t *needed);
 // `buf` must be valid for `cap` bytes of writes, or NULL with `cap` 0; `needed` must be
 // valid for one write.
 int32_t qcore_last_error(char *buf, size_t cap, size_t *needed);
+
+// Creates a director for `run_seed` and writes its handle to `out`, or NULL on failure.
+// Free it with `qcore_director_free`.
+//
+// # Safety
+//
+// `out` must be valid for one write.
+int32_t qcore_director_new(uint64_t run_seed, QcoreDirector **out);
+
+// Frees a director. NULL is ignored.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle from `qcore_director_new`, and must not be
+// used again.
+void qcore_director_free(QcoreDirector *director);
+
+// Writes the run seed the director was created with to `out`.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `out` must be valid
+// for one write.
+int32_t qcore_director_run_seed(QcoreDirector *director, uint64_t *out);
+
+// Writes the seed of the stream `key` under this run seed, for the game's own random
+// choices. Any text is a valid stream key here. The log gets no line.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `out` must be valid for one write.
+int32_t qcore_director_stream_seed(QcoreDirector *director,
+                                   const char *key,
+                                   uint64_t *out);
+
+// Sets the base intent weights of `key`: 4 weights in the order of the `QCORE_INTENT_`
+// codes, finite, not negative and not all zero.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `weights` must be valid for `num_weights` reads.
+int32_t qcore_director_set_disposition(QcoreDirector *director,
+                                       const char *key,
+                                       const double *weights,
+                                       size_t num_weights);
+
+// Sets the decoherence strength of `key`, 0 to 1: the later decisions of `key`, alone or
+// in a pack, mix its intent distribution with a uniform one by this much.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated.
+int32_t qcore_director_set_decoherence(QcoreDirector *director,
+                                       const char *key,
+                                       double strength);
+
+// Writes the decoherence strength of `key`, 0 when none was set.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `out` must be valid for one write.
+int32_t qcore_director_decoherence(QcoreDirector *director, const char *key, double *out);
+
+// Queues an event, a `QCORE_EVENT_` code with a magnitude of 0 to 4, for the next
+// decision of `key`.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated.
+int32_t qcore_director_push_event(QcoreDirector *director,
+                                  const char *key,
+                                  int32_t kind,
+                                  double magnitude);
+
+// Writes the 4 exact probabilities `qcore_director_decide` would draw from for `key` now,
+// in the order of the `QCORE_INTENT_` codes. Uses up no event and no decision.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `out` must be valid for `cap` writes.
+int32_t qcore_director_intent_distribution(QcoreDirector *director,
+                                           const char *key,
+                                           double *out,
+                                           size_t cap);
+
+// Decides the next intent of `key`, writes its `QCORE_INTENT_` code to `out` and uses up
+// the events queued for `key`.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `out` must be valid for one write.
+int32_t qcore_director_decide(QcoreDirector *director, const char *key, int32_t *out);
+
+// Decides the intents of 1 to 4 pack members together, writes one `QCORE_INTENT_` code
+// per member to `out` and uses up the events queued for them. The first member leads:
+// each other member copies its intent with probability `strength`, 0 to 1.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `pack_key` must be
+// NULL or NUL-terminated; `member_keys` must be valid for `num_members` reads, each NULL
+// or NUL-terminated; `out` must be valid for `cap` writes.
+int32_t qcore_director_decide_pack(QcoreDirector *director,
+                                   const char *pack_key,
+                                   const char *const *member_keys,
+                                   size_t num_members,
+                                   double strength,
+                                   int32_t *out,
+                                   size_t cap);
+
+// Generates the world `key`: writes 0 or 1 to `out` for each of 1 to 16 factors.
+//
+// Factor `i` has the name `names[i]` and is 1 with probability `priors[i]` before the
+// links. A name is not empty, is used once and holds no whitespace, ',', ':', '=' or
+// '>'. Link `j` turns factor `link_to[j]` by `link_strength[j]`, -1 to 1, when factor
+// `link_from[j]` is 1. The three link arrays may be NULL when `num_links` is 0.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `names` and `priors` must be valid for `num_factors` reads, each
+// name NULL or NUL-terminated; the link arrays must be valid for `num_links` reads;
+// `out` must be valid for `cap` writes.
+int32_t qcore_director_generate_world(QcoreDirector *director,
+                                      const char *key,
+                                      const char *const *names,
+                                      const double *priors,
+                                      size_t num_factors,
+                                      const uint32_t *link_from,
+                                      const uint32_t *link_to,
+                                      const double *link_strength,
+                                      size_t num_links,
+                                      uint8_t *out,
+                                      size_t cap);
+
+// Rolls an item from a loot table and writes its index to `out`.
+//
+// The table has 2, 4, 8 or 16 weights, from the most common item to the rarest: finite,
+// not negative and not all zero. A positive `luck`, up to 1, favours the later items; a
+// negative one, down to -1, the earlier.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `key` must be NULL
+// or NUL-terminated; `weights` must be valid for `num_weights` reads; `out` must be valid
+// for one write.
+int32_t qcore_director_roll_loot(QcoreDirector *director,
+                                 const char *key,
+                                 const double *weights,
+                                 size_t num_weights,
+                                 double luck,
+                                 uint32_t *out);
+
+// Writes the replay log as NUL-terminated text.
+//
+// Sizes work as in `qcore_version`; the log grows with every call that adds a line. Keep
+// `needed` with the text and pass it to `qcore_director_replay`.
+//
+// # Safety
+//
+// `director` must be NULL or a live handle no other thread is using; `buf` must be valid
+// for `cap` bytes of writes, or NULL with `cap` 0; `needed` must be valid for one write.
+int32_t qcore_director_log(QcoreDirector *director,
+                           char *buf,
+                           size_t cap,
+                           size_t *needed);
+
+// Replays a log of `len` bytes, without a terminating NUL, and checks every result in it.
+//
+// On success writes the number of lines and of decisions, and 0 to `error_line`. When the
+// log is refused, returns `QCORE_REPLAY_FORMAT`, `QCORE_REPLAY_VERSION`,
+// `QCORE_REPLAY_MISMATCH` or `QCORE_INVALID_UTF8`, writes the line of the error, counted
+// from 1, to `error_line`, or 0 when it has none, and leaves the other two unchanged.
+//
+// # Safety
+//
+// `text` must be valid for `len` reads; `lines`, `decisions` and `error_line` must each be
+// valid for one write.
+int32_t qcore_director_replay(const char *text,
+                              size_t len,
+                              uint64_t *lines,
+                              uint64_t *decisions,
+                              uint64_t *error_line);
 
 // Creates a session on `num_qubits` qubits in the all-zeros state and writes its handle
 // to `out`, or NULL on failure. Free it with `qcore_session_free`.

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use qcore_director::{DirectorError, ReplayError};
 use qcore_ir::IrError;
 use qcore_sim::SimError;
 
@@ -12,13 +13,14 @@ pub const QCORE_OK: i32 = 0;
 pub const QCORE_NULL_POINTER: i32 = 1;
 /// Text is not valid UTF-8.
 pub const QCORE_INVALID_UTF8: i32 = 2;
-/// A misaligned pointer, an unknown code, a wrong count or a value out of range.
+/// A misaligned pointer, an unknown code, a wrong count, a value out of range or an
+/// invalid key.
 pub const QCORE_INVALID_ARGUMENT: i32 = 3;
 /// The output does not fit in the buffer.
 pub const QCORE_BUFFER_TOO_SMALL: i32 = 4;
 /// More qubits than `QCORE_MAX_QUBITS`.
 pub const QCORE_TOO_MANY_QUBITS: i32 = 5;
-/// The simulator refused the call for another reason.
+/// The simulator refused the call for another reason, or a key has no decisions left.
 pub const QCORE_ENGINE_ERROR: i32 = 6;
 /// A replay log is not well formed.
 pub const QCORE_REPLAY_FORMAT: i32 = 7;
@@ -70,6 +72,59 @@ impl From<IrError> for Failure {
     }
 }
 
+impl From<DirectorError> for Failure {
+    fn from(error: DirectorError) -> Self {
+        use DirectorError as E;
+        let status = match &error {
+            E::EmptyWeights
+            | E::TooManyWeights { .. }
+            | E::InvalidWeight { .. }
+            | E::ZeroTotalWeight
+            | E::UnknownEventKind { .. }
+            | E::UnknownIntent { .. }
+            | E::InvalidKey { .. }
+            | E::InvalidMagnitude { .. }
+            | E::InvalidStrength { .. }
+            | E::InvalidDecoherence { .. }
+            | E::EmptyPack
+            | E::TooManyPackMembers { .. }
+            | E::PackLengthMismatch { .. }
+            | E::DecoherenceLengthMismatch { .. }
+            | E::EmptyWorld
+            | E::TooManyFactors { .. }
+            | E::EmptyFactorName { .. }
+            | E::DuplicateFactorName { .. }
+            | E::InvalidPrior { .. }
+            | E::LinkIndexOutOfRange { .. }
+            | E::SelfLink { .. }
+            | E::InvalidLinkStrength { .. }
+            | E::UnknownFactor { .. }
+            | E::UnreachableConditionalProbability { .. }
+            | E::InvalidLootTableSize { .. }
+            | E::InvalidLuck { .. } => QCORE_INVALID_ARGUMENT,
+            // The caller passes no circuit, so a circuit or simulator error is not about
+            // an argument.
+            E::CounterOverflow { .. } | E::Ir(_) | E::Sim(_) => QCORE_ENGINE_ERROR,
+        };
+        Failure::new(status, error.to_string())
+    }
+}
+
+/// The failure of a replay and its 1-based line, 0 when the error has none.
+pub(crate) fn replay_failure(error: &ReplayError) -> (Failure, u64) {
+    let (status, line) = match error {
+        ReplayError::MissingHeader | ReplayError::UnsupportedFormat { .. } => {
+            (QCORE_REPLAY_FORMAT, 0)
+        }
+        ReplayError::Malformed { line, .. } => (QCORE_REPLAY_FORMAT, *line),
+        ReplayError::VersionMismatch { .. } => (QCORE_REPLAY_VERSION, 0),
+        ReplayError::CounterMismatch { line, .. }
+        | ReplayError::Mismatch { line, .. }
+        | ReplayError::Director { line, .. } => (QCORE_REPLAY_MISMATCH, *line),
+    };
+    (Failure::new(status, error.to_string()), line as u64)
+}
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -84,4 +139,33 @@ pub(crate) fn last_message() -> String {
     LAST_ERROR
         .try_with(|slot| slot.borrow().clone())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Codes no call through the C functions can reach in a test.
+    #[test]
+    fn rare_director_errors_are_engine_errors() {
+        let key = "k".to_owned();
+        for error in [
+            DirectorError::CounterOverflow { key },
+            DirectorError::Sim(SimError::TooManyQubits {
+                requested: 40,
+                max: 30,
+            }),
+            DirectorError::Ir(IrError::QubitOutOfRange {
+                qubit: 3,
+                num_qubits: 2,
+            }),
+        ] {
+            let text = error.to_string();
+            let failure = Failure::from(error);
+            assert_eq!(
+                (failure.status, failure.message),
+                (QCORE_ENGINE_ERROR, text)
+            );
+        }
+    }
 }

@@ -1,9 +1,9 @@
 # Q-Core C ABI (`bindings/c`)
 
 A shared library (`qcore_c`) and a C header, [`include/qcore.h`](include/qcore.h), for
-engines and languages without a Rust binding. It covers the interactive `Session`; the
-director follows (`docs/c-abi.md`, "Delivery"). The rules for handles, buffers, errors and
-threads are at the top of the header.
+engines and languages without a Rust binding. It covers the interactive `Session` and the
+quantum `Director` with its replay log. The rules for handles, buffers, errors and threads
+are at the top of the header; the design is in [`docs/c-abi.md`](../../docs/c-abi.md).
 
 The crate has its own `[workspace]` and `Cargo.lock`, like the other bindings. Only Linux
 x86-64 has been tested.
@@ -40,6 +40,37 @@ int main(void) {
 }
 ```
 
+The director decides for a game and logs what it decided. The log replays on the same
+Q-Core version:
+
+```c
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "qcore.h"
+
+int main(void) {
+    QcoreDirector *director = NULL;
+    int32_t intent = -1, status = QCORE_ENGINE_ERROR;
+    uint64_t lines = 0, decisions = 0, error_line = 0;
+    size_t len = 0;
+
+    if (qcore_abi_version() != QCORE_ABI_VERSION) return 1;
+    if (qcore_director_new(7, &director) != QCORE_OK) return 1;
+    int ok = qcore_director_push_event(director, "goblin", QCORE_EVENT_PLAYER_NEAR, 1.0) == QCORE_OK
+          && qcore_director_decide(director, "goblin", &intent) == QCORE_OK
+          && qcore_director_log(director, NULL, 0, &len) == QCORE_BUFFER_TOO_SMALL;
+    char *log = ok ? malloc(len + 1) : NULL;
+    if (log != NULL && qcore_director_log(director, log, len + 1, &len) == QCORE_OK)
+        status = qcore_director_replay(log, len, &lines, &decisions, &error_line);
+    if (status == QCORE_OK)
+        printf("intent %" PRId32 ", %" PRIu64 " decision replayed\n", intent, decisions);
+    free(log);
+    qcore_director_free(director);
+    return status == QCORE_OK ? 0 : 1;
+}
+```
+
 ## The header
 
 `qcore.h` is generated from the Rust source by `cbindgen` 0.29.4. Never edit it by hand.
@@ -56,8 +87,9 @@ After a change to an exported function, a constant or its documentation, run in
 cbindgen --config cbindgen.toml --crate qcore-c --lockfile Cargo.lock --output include/qcore.h
 ```
 
-Adding `--verify` checks the committed file instead of writing it. The tool prints
-`Skip qcore-c::_`, which is harmless.
+Adding `--verify` makes the command fail when the file was out of date. It still rewrites
+the file, so a second run passes: look at `git diff` after a failure. The tool prints
+`Skip qcore-c::…` for each private constant, which is harmless.
 
 ## Checks
 

@@ -6,11 +6,13 @@
 #[cfg(panic = "abort")]
 compile_error!("qcore-c catches panics at the C boundary and needs panic = \"unwind\"");
 
+mod director;
 mod guard;
 mod raw;
 mod session;
 mod status;
 
+pub use director::*;
 pub use session::*;
 pub use status::*;
 

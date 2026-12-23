@@ -23,6 +23,8 @@ header = """
  *   undefined behaviour. `free` accepts NULL.
  * - Pointers must be valid and aligned for the sizes given. Inputs are read during the
  *   call and never kept. Outputs go to memory the caller owns.
+ * - Keys and names are NUL-terminated UTF-8. A key is not empty and holds no whitespace,
+ *   ',' or '#'.
  * - A handle may move between threads but is used by one thread at a time.
  * - Qubit q is bit q of a basis-state index.
  * - The same Q-Core version, seed and calls give the same bits. Reading probabilities
@@ -32,4 +34,4 @@ header = """
  */"""
 
 [export]
-include = ["QcoreSession"]
+include = ["QcoreSession", "QcoreDirector"]

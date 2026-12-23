@@ -4,7 +4,9 @@
  *
  *   parity plain    the script
  *   parity refused  the script with refused calls before every step: same output
- *   parity leak     the script without the last free (for AddressSanitizer)
+ *   parity leak-session, parity leak-director
+ *                   the script without the last free of that handle (for AddressSanitizer)
+ *   parity replay F the result of replaying the log in file F, and nothing else
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -128,10 +130,226 @@ static void run_script(uint32_t n, int refuse, int leak) {
     }
 }
 
+#define COUNT(array) (sizeof(array) / sizeof *(array))
+
+static const char *const KEYS[4] = {"goblin", "orc", "\xc5\x9f" "aman", "imp"};
+
+/* Every call here must fail and leave the director as it was. */
+static void refused_director_calls(QcoreDirector *d, const char *key) {
+    const char *const bad = "\xff", *const spaced = "a b";
+    const char *const members[3] = {KEYS[0], KEYS[1], KEYS[2]};
+    const char *const bad_members[2] = {KEYS[0], bad};
+    const char *const null_members[2] = {KEYS[0], NULL};
+    const char *const twice[2] = {"fog", "fog"};
+    const double w[4] = {1, 1, 1, 1}, zero[4] = {0, 0, 0, 0};
+    const uint32_t from[1] = {0}, to[1] = {1}, outside[1] = {3};
+    const double strength[1] = {0.5};
+    double p[4];
+    int32_t intents[4], intent;
+    uint32_t item;
+    uint8_t bits[3];
+    char text[8];
+    size_t needed = 0;
+
+    CHECK(qcore_director_set_disposition(d, key, w, 3), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_set_disposition(d, key, zero, 4), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_set_disposition(d, bad, w, 4), QCORE_INVALID_UTF8);
+    CHECK(qcore_director_set_decoherence(d, key, 1.5), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_push_event(d, key, 5, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_push_event(d, key, QCORE_EVENT_DAMAGED, 4.5),
+          QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_intent_distribution(d, key, p, 3), QCORE_BUFFER_TOO_SMALL);
+    CHECK(qcore_director_decide(d, key, NULL), QCORE_NULL_POINTER);
+    CHECK(qcore_director_decide(d, spaced, &intent), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_decide_pack(d, "pack", members, 3, 0.5, intents, 2),
+          QCORE_BUFFER_TOO_SMALL);
+    CHECK(qcore_director_decide_pack(d, "pack", members, 3, 0.5, NULL, 3),
+          QCORE_NULL_POINTER);
+    CHECK(qcore_director_decide_pack(d, "pack", bad_members, 2, 0.5, intents, 4),
+          QCORE_INVALID_UTF8);
+    CHECK(qcore_director_decide_pack(d, "pack", null_members, 2, 0.5, intents, 4),
+          QCORE_NULL_POINTER);
+    CHECK(qcore_director_decide_pack(d, "pack", members, 3, 1.5, intents, 4),
+          QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_generate_world(d, "w", members, w, 3, from, to, strength, 1, bits, 2),
+          QCORE_BUFFER_TOO_SMALL);
+    CHECK(qcore_director_generate_world(d, "w", members, w, 3, from, outside, strength, 1,
+                                        bits, 3),
+          QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_generate_world(d, "w", twice, w, 2, NULL, NULL, NULL, 0, bits, 3),
+          QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_generate_world(d, "w", members, w, 3, from, NULL, strength, 1,
+                                        bits, 3),
+          QCORE_NULL_POINTER);
+    CHECK(qcore_director_roll_loot(d, key, w, 3, 0, &item), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_roll_loot(d, key, w, 4, 2, &item), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_director_roll_loot(d, key, w, 4, 0, NULL), QCORE_NULL_POINTER);
+    CHECK(qcore_director_log(d, NULL, 0, &needed), QCORE_BUFFER_TOO_SMALL);
+    CHECK(qcore_director_log(d, text, sizeof text, &needed), QCORE_BUFFER_TOO_SMALL);
+}
+
+static void print_world(QcoreDirector *d, const char *key, int linked) {
+    static const char *const names[16] = {"storm", "fog", "\xc4\xb1\xc5\x9f\xc4\xb1k", "traps",
+                                          "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11",
+                                          "f12", "f13", "f14", "f15"};
+    const uint32_t from[3] = {0, 2, 1}, to[3] = {1, 1, 3};
+    const double strength[3] = {0.5, -0.75, 1.0};
+    double priors[16];
+    uint8_t bits[16];
+    size_t n = linked ? 4 : 16;
+    for (size_t i = 0; i < n; i++) {
+        priors[i] = (double)(i + 1) / 17.0;
+    }
+    if (linked) {
+        CHECK(qcore_director_generate_world(d, key, names, priors, n, from, to, strength, 3,
+                                            bits, n),
+              QCORE_OK);
+    } else {
+        CHECK(qcore_director_generate_world(d, key, names, priors, n, NULL, NULL, NULL, 0,
+                                            bits, n),
+              QCORE_OK);
+    }
+    printf("world");
+    for (size_t i = 0; i < n; i++) {
+        printf(" %d", bits[i]);
+    }
+    printf("\n");
+}
+
+static void run_director_script(int refuse, int leak) {
+    static const int32_t kinds[5] = {QCORE_EVENT_NOISE_HEARD, QCORE_EVENT_PLAYER_NEAR,
+                                     QCORE_EVENT_DAMAGED, QCORE_EVENT_ALLY_DOWN,
+                                     QCORE_EVENT_PLAYER_GONE};
+    static const char *const streams[4] = {"map:f1", "", "a b", "\xc5\x9f" "aman"};
+    QcoreDirector *d = NULL;
+    uint64_t seed = 0;
+    size_t needed = 0;
+    char *text;
+
+    CHECK(qcore_director_new(UINT64_C(0xF23456789ABCDEF0), &d), QCORE_OK);
+    CHECK(qcore_director_run_seed(d, &seed), QCORE_OK);
+    printf("seed %016" PRIx64 "\n", seed);
+    for (size_t i = 0; i < COUNT(streams); i++) {
+        CHECK(qcore_director_stream_seed(d, streams[i], &seed), QCORE_OK);
+        printf("stream %016" PRIx64 "\n", seed);
+    }
+
+    for (uint32_t i = 0; i < 120; i++) {
+        const char *key = KEYS[i % 4];
+        double strength = -1;
+        if (refuse) {
+            refused_director_calls(d, key);
+        }
+        if (i % 7 == 3) {
+            double weights[4];
+            for (uint32_t j = 0; j < 4; j++) {
+                weights[j] = (double)((i + 3 * j) % 5) / 7.0;
+            }
+            CHECK(qcore_director_set_disposition(d, key, weights, 4), QCORE_OK);
+        }
+        if (i % 9 == 4) {
+            CHECK(qcore_director_set_decoherence(d, key, (double)(i % 5) / 4.0), QCORE_OK);
+        }
+        CHECK(qcore_director_decoherence(d, key, &strength), QCORE_OK);
+        print_double("decoherence", strength);
+        CHECK(qcore_director_push_event(d, key, kinds[i % 5], (double)(i % 13) / 3.0),
+              QCORE_OK);
+        if (i % 3 == 0) {
+            double p[4];
+            CHECK(qcore_director_intent_distribution(d, key, p, 4), QCORE_OK);
+            for (size_t j = 0; j < 4; j++) {
+                print_double("intent", p[j]);
+            }
+        }
+        if (i % 2 == 1) {
+            int32_t intent = -1;
+            CHECK(qcore_director_decide(d, key, &intent), QCORE_OK);
+            printf("decide %" PRId32 "\n", intent);
+        }
+        if (i % 5 == 2) {
+            const char *members[4];
+            int32_t intents[4];
+            size_t n = 1 + i / 5 % 4;
+            for (size_t j = 0; j < n; j++) {
+                members[j] = KEYS[(i + 3 * j) % 4];
+            }
+            CHECK(qcore_director_decide_pack(d, "pack", members, n, (double)(i % 3) / 2.0,
+                                             intents, n),
+                  QCORE_OK);
+            for (size_t j = 0; j < n; j++) {
+                printf("member %" PRId32 "\n", intents[j]);
+            }
+        }
+        if (i % 24 == 3) {
+            print_world(d, key, 1);
+        }
+        if (i % 24 == 15) {
+            print_world(d, key, 0);
+        }
+        if (i % 4 == 2) {
+            double weights[16];
+            uint32_t item = 99;
+            size_t n = (size_t)2 << (i / 4 % 4);
+            for (size_t j = 0; j < n; j++) {
+                weights[j] = 1.0 / (double)(j + 1);
+            }
+            CHECK(qcore_director_roll_loot(d, key, weights, n, ((double)(i % 5) - 2.0) / 2.0,
+                                           &item),
+                  QCORE_OK);
+            printf("loot %" PRIu32 "\n", item);
+        }
+    }
+
+    CHECK(qcore_director_log(d, NULL, 0, &needed), QCORE_BUFFER_TOO_SMALL);
+    text = malloc(needed + 1);
+    if (text == NULL) {
+        exit(3);
+    }
+    CHECK(qcore_director_log(d, text, needed + 1, &needed), QCORE_OK);
+    printf("log %d\n%s", needed == strlen(text), text);
+    free(text);
+    if (!leak) {
+        qcore_director_free(d);
+    }
+}
+
+/* Starts from values the library never gives, so an output it leaves alone shows. */
+static int replay_file(const char *path) {
+    uint64_t lines = 777, decisions = 777, error_line = 777;
+    char *text = malloc(1 << 20), message[512];
+    size_t len, needed = 0;
+    int32_t status;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL || text == NULL) {
+        return 3;
+    }
+    len = fread(text, 1, 1 << 20, file);
+    fclose(file);
+    status = qcore_director_replay(text, len, &lines, &decisions, &error_line);
+    free(text);
+    printf("%" PRId32 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", status, lines, decisions,
+           error_line);
+    CHECK(qcore_last_error(message, sizeof message, &needed), QCORE_OK);
+    printf("%s\n", message);
+    return 0;
+}
+
+/* A finished call can leave a copy of a freed handle on the stack, and LeakSanitizer takes
+ * it for a live pointer: without this, a `free` that does nothing goes unreported. */
+static void clear_stack(void) {
+    volatile unsigned char space[1 << 16];
+    for (size_t i = 0; i < sizeof space; i++) {
+        space[i] = 0;
+    }
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "plain";
     char text[16];
     size_t needed = 0;
+    if (argc > 2 && strcmp(mode, "replay") == 0) {
+        return replay_file(argv[2]);
+    }
     if (qcore_abi_version() != QCORE_ABI_VERSION) {
         return 5;
     }
@@ -141,7 +359,11 @@ int main(int argc, char **argv) {
     run_script(1, strcmp(mode, "refused") == 0, 0);
     run_script(3, strcmp(mode, "refused") == 0, 0);
     /* Above the 16 qubits from which the kernels run in parallel. */
-    run_script(17, strcmp(mode, "refused") == 0, strcmp(mode, "leak") == 0);
+    run_script(17, strcmp(mode, "refused") == 0, strcmp(mode, "leak-session") == 0);
     qcore_session_free(NULL);
+    qcore_director_free(NULL);
+    /* Last, so that the output ends with the log. */
+    run_director_script(strcmp(mode, "refused") == 0, strcmp(mode, "leak-director") == 0);
+    clear_stack();
     return 0;
 }

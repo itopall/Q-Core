@@ -1,6 +1,6 @@
 [package]
 name = "qcore-c"
-description = "C ABI for Q-Core's interactive session (shared library and qcore.h)."
+description = "C ABI for Q-Core's interactive session and quantum director (shared library and qcore.h)."
 version = "0.20.0"
 edition = "2021"
 publish = false
@@ -16,6 +16,7 @@ name = "qcore_c"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+qcore-director = { path = "../../crates/qcore-director" }
 qcore-ir = { path = "../../crates/qcore-ir" }
 qcore-rt = { path = "../../crates/qcore-rt" }
 qcore-sim = { path = "../../crates/qcore-sim" }
