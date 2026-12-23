@@ -69,6 +69,9 @@ fn compile(variable: &str, default: &str, source: &str, flags: &[&str], name: &s
             .arg(lib)
             .arg("-lqcore_c")
             .arg(format!("-Wl,-rpath,{}", lib.display()))
+            // Without this, `LD_LIBRARY_PATH`, which `cargo test` points at `target/debug`,
+            // wins over the rpath and can load a stale library.
+            .arg("-Wl,--disable-new-dtags")
             .arg("-o")
             .arg(&program),
     );
