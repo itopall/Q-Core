@@ -54,6 +54,7 @@ fn library_dir() -> &'static Path {
     })
 }
 
+/// Compiles `source`, a path relative to this crate, and links it with the library.
 fn compile(variable: &str, default: &str, source: &str, flags: &[&str], name: &str) -> PathBuf {
     let lib = library_dir();
     let program = Path::new(TMP).join(name);
@@ -63,7 +64,7 @@ fn compile(variable: &str, default: &str, source: &str, flags: &[&str], name: &s
             .args(flags)
             .arg("-I")
             .arg(Path::new(ROOT).join("include"))
-            .arg(Path::new(ROOT).join("tests").join(source))
+            .arg(Path::new(ROOT).join(source))
             .arg("-L")
             .arg(lib)
             .arg("-lqcore_c")
@@ -83,7 +84,7 @@ fn assert_same(actual: &str, expected: &str) {
 
 fn parity_program() -> &'static Path {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
-    PROGRAM.get_or_init(|| compile("CC", "cc", "parity.c", &["-std=c11"], "parity"))
+    PROGRAM.get_or_init(|| compile("CC", "cc", "tests/parity.c", &["-std=c11"], "parity"))
 }
 
 fn hex(out: &mut String, name: &str, value: f64) {
@@ -370,8 +371,48 @@ fn c_refuses_the_logs_rust_refuses() {
 
 #[test]
 fn the_header_compiles_as_cpp() {
-    let program = compile("CXX", "c++", "header.cpp", &["-std=c++11"], "header-cpp");
+    let program = compile(
+        "CXX",
+        "c++",
+        "tests/header.cpp",
+        &["-std=c++11"],
+        "header-cpp",
+    );
     run_ok(&mut Command::new(program));
+}
+
+/// Source, relative to this crate, and program name.
+const EXAMPLES: [(&str, &str); 2] = [
+    ("../../examples/c-director/director.c", "example-director"),
+    ("examples/session.c", "example-session"),
+];
+
+/// The documentation shows each program with the output in its `.expected.txt` file
+/// (`tools/sync_guide.py`).
+#[test]
+fn the_examples_print_what_the_documentation_shows() {
+    for (source, name) in EXAMPLES {
+        let expected = Path::new(ROOT).join(source).with_extension("expected.txt");
+        let expected = std::fs::read_to_string(&expected)
+            .unwrap_or_else(|e| panic!("{}: {e}", expected.display()));
+        let program = compile("CC", "cc", source, &["-std=c11"], name);
+        for _ in 0..2 {
+            assert_eq!(run_ok(&mut Command::new(&program)), expected, "{source}");
+        }
+    }
+}
+
+/// Fails when an example leaves out a `free`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_examples_are_clean_under_address_sanitizer() {
+    for (source, name) in EXAMPLES {
+        let example = format!("-DEXAMPLE=\"{}\"", Path::new(ROOT).join(source).display());
+        let flags = ["-std=c11", "-g", "-pthread", "-fsanitize=address", &example];
+        let name = format!("{name}-asan");
+        let program = compile("CC", "cc", "tests/example_leaks.c", &flags, &name);
+        run_ok(&mut Command::new(&program));
+    }
 }
 
 /// Finds leaks and errors in the caller's memory; the Rust library is not instrumented.
@@ -379,7 +420,7 @@ fn the_header_compiles_as_cpp() {
 #[test]
 fn the_c_program_is_clean_under_address_sanitizer() {
     let flags = ["-std=c11", "-g", "-fsanitize=address"];
-    let program = compile("CC", "cc", "parity.c", &flags, "parity-asan");
+    let program = compile("CC", "cc", "tests/parity.c", &flags, "parity-asan");
     run_ok(Command::new(&program).arg("refused"));
 
     for mode in ["leak-session", "leak-director"] {

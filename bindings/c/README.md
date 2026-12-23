@@ -19,8 +19,11 @@ cargo build --release --manifest-path bindings/c/Cargo.toml
 The library is written to `bindings/c/target/release/` (`libqcore_c.so` on Linux). Compile
 with `-I bindings/c/include` and link with `-L bindings/c/target/release -lqcore_c`.
 
+<!-- example: bindings/c/examples/session.c -->
 ```c
+/* Measures the two halves of a Bell pair. */
 #include <stdio.h>
+
 #include "qcore.h"
 
 int main(void) {
@@ -34,42 +37,22 @@ int main(void) {
           && qcore_session_apply_gate(session, QCORE_GATE_CX, pair, 2) == QCORE_OK
           && qcore_session_measure(session, 0, &a) == QCORE_OK
           && qcore_session_measure(session, 1, &b) == QCORE_OK;
-    if (ok) printf("%d %d\n", a, b); /* a Bell pair: always equal */
+    if (ok) printf("%d %d\n", a, b); /* always equal */
     qcore_session_free(session);
     return ok ? 0 : 1;
 }
 ```
 
-The director decides for a game and logs what it decided. The log replays on the same
-Q-Core version:
+prints
 
-```c
-#include <inttypes.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include "qcore.h"
-
-int main(void) {
-    QcoreDirector *director = NULL;
-    int32_t intent = -1, status = QCORE_ENGINE_ERROR;
-    uint64_t lines = 0, decisions = 0, error_line = 0;
-    size_t len = 0;
-
-    if (qcore_abi_version() != QCORE_ABI_VERSION) return 1;
-    if (qcore_director_new(7, &director) != QCORE_OK) return 1;
-    int ok = qcore_director_push_event(director, "goblin", QCORE_EVENT_PLAYER_NEAR, 1.0) == QCORE_OK
-          && qcore_director_decide(director, "goblin", &intent) == QCORE_OK
-          && qcore_director_log(director, NULL, 0, &len) == QCORE_BUFFER_TOO_SMALL;
-    char *log = ok ? malloc(len + 1) : NULL;
-    if (log != NULL && qcore_director_log(director, log, len + 1, &len) == QCORE_OK)
-        status = qcore_director_replay(log, len, &lines, &decisions, &error_line);
-    if (status == QCORE_OK)
-        printf("intent %" PRId32 ", %" PRIu64 " decision replayed\n", intent, decisions);
-    free(log);
-    qcore_director_free(director);
-    return status == QCORE_OK ? 0 : 1;
-}
+<!-- output: bindings/c/examples/session.c -->
+```text
+0 0
 ```
+
+[`examples/c-director`](../../examples/c-director) uses the director in a game: a floor,
+its enemies, a chest and the replay log. The guide page
+[Games through C](../../docs/guide/c.md) shows it and explains the functions.
 
 ## The header
 
@@ -101,4 +84,7 @@ cargo fmt --manifest-path bindings/c/Cargo.toml --check
 ```
 
 The tests compile C and C++ programs against the header, so they need `cc` and `c++` (or
-`CC` and `CXX`), with AddressSanitizer on Linux. Without a compiler they fail.
+`CC` and `CXX`), with AddressSanitizer on Linux. Without a compiler they fail. They also
+run the two example programs and compare their output with the `.expected.txt` file beside
+each. After a change to an example, update that file and run `tools/sync_guide.py`, which
+copies both into the documentation.

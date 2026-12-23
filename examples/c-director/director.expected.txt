@@ -1,0 +1,8 @@
+floor 1: storm=yes fog=yes riches=yes, map seed 08544f7b63c78fb3
+goblin hears a noise: patrol (chance 0.29)
+goblin sees the player: ambush (chance 0.25)
+goblin is hit: flee (chance 0.40)
+wolves: patrol flee patrol
+chest: crown
+replay: 14 lines, 6 decisions
+changed log: refused at line 14

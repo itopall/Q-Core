@@ -236,4 +236,4 @@ in the project's README.
 - A careful bot that waits while enemies are near still dies on floor 1 almost every
   time; bots are no model of a careful human, and the balance rests on a few played runs.
 
-Next: [Rust](rust.md).
+Next: [Games through C](c.md).

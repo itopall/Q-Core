@@ -1,9 +1,11 @@
 """Runs the examples in `bindings/python/examples/` and checks the user guide shows them.
 
-Every Python or Rust block in `docs/guide/*.md` and `README.md` must be a verbatim
-copy of an example file, and every output shown must be what the example prints
-(the rules are in `tools/sync_guide.py`, which also rewrites the blocks). The Rust
-examples run in the crates' `tests/examples.rs`.
+Every Python, Rust or C block in `docs/guide/*.md`, `README.md` and
+`bindings/c/README.md` must be a verbatim copy of an example file, and every output
+shown must be what the example prints (the rules are in `tools/sync_guide.py`, which
+also rewrites the blocks). The Rust examples run in the crates' `tests/examples.rs`.
+The C ones run in `bindings/c/tests/c_program.rs`; here their output is only compared
+with their `.expected.txt` files.
 """
 
 import importlib.util
@@ -62,6 +64,47 @@ class GuideExamplesTest(unittest.TestCase):
                             p for p in sync_guide.problems(dict(outputs)) if "page.md" in p
                         ]
                         self.assertEqual(len(found), expected, found)
+
+    def test_check_catches_stale_and_unmarked_c_blocks(self):
+        source = "examples/c-director/director.c"
+        good = (ROOT / source).read_text(encoding="utf-8").rstrip("\n")
+        printed = (ROOT / source).with_suffix(".expected.txt").read_text(encoding="utf-8")
+        printed = printed.rstrip("\n")
+        shown_nowhere = f"{source} is shown on no guide page"
+        cases = {
+            "fresh": (f"<!-- example: {source} -->\n```c\n{good}\n```\n", None),
+            "stale": (
+                f"<!-- example: {source} -->\n```c\n{good} /* edited */\n```\n",
+                f"differs from example of {source}",
+            ),
+            "unmarked": ("```c\nint x;\n```\n", "c block without an example marker"),
+            "missing file": (
+                "<!-- example: examples/none.c -->\n```c\nint x;\n```\n",
+                "examples/none.c does not exist",
+            ),
+            "fresh output": (f"<!-- output: {source} -->\n```text\n{printed}\n```\n", None),
+            "wrong output": (
+                f"<!-- output: {source} -->\n```text\n{printed}!\n```\n",
+                f"differs from output of {source}",
+            ),
+            "output without its file": (
+                "<!-- output: bindings/c/tests/parity.c -->\n```text\n```\n",
+                "bindings/c/tests/parity.expected.txt does not exist",
+            ),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "page.md"
+            with mock.patch.object(sync_guide, "pages", lambda: [page]):
+                for name, (text, message) in cases.items():
+                    with self.subTest(case=name):
+                        page.write_text(text, encoding="utf-8")
+                        problems = sync_guide.problems()
+                        found = [p for p in problems if "page.md" in p]
+                        self.assertEqual(len(found), 0 if message is None else 1, found)
+                        if message is not None:
+                            self.assertIn(message, found[0])
+                        shown = f"<!-- example: {source} -->" in text
+                        self.assertEqual(shown_nowhere in problems, not shown)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # Q-Core user guide
 
-Q-Core is a classical quantum-circuit simulator with a Python module (`qcore`) and a
-Rust library. This guide shows how to use it; the design decisions behind it are in
-[docs/DESIGN.md](../DESIGN.md).
+Q-Core is a classical quantum-circuit simulator with a Python module (`qcore`), a
+Rust library, and Godot and C bindings for games. This guide shows how to use it; the
+design decisions behind it are in [docs/DESIGN.md](../DESIGN.md).
 
 1. [Install](install.md) — the Python wheel, or a build from source
 2. [Circuits, counts and seeds](circuits.md) — build a circuit, sample it, read the
@@ -22,15 +22,17 @@ Rust library. This guide shows how to use it; the design decisions behind it are
     generation, loot and replay logs in Rust and Godot
 11. [A dungeon run by the director](dungeon.md) — a playable Godot roguelike whose
     enemies, floors and loot come from the director, with replay and cheat checks
-12. [Rust](rust.md) — the same features from the Rust crates
-13. [Limitations](limitations.md) — what Q-Core does not do
+12. [Games through C](c.md) — the shared library and `qcore.h`, with a director example
+13. [Rust](rust.md) — the same features from the Rust crates
+14. [Limitations](limitations.md) — what Q-Core does not do
 
-Every code block in this guide is a copy of a file in
-[`bindings/python/examples/`](../../bindings/python/examples) or a crate's
-`examples/` folder, and every output shown is what that file prints.
-`bindings/python/tests/test_examples.py` and the crates' `tests/examples.rs` run
-them, so the guide cannot drift from the code. After changing an example, rewrite
-the blocks with `.venv-fixtures/bin/python -I tools/sync_guide.py`.
+Every Python, Rust and C block in this guide is a copy of a file in
+[`bindings/python/examples/`](../../bindings/python/examples), a crate's `examples/`
+folder or [`examples/c-director/`](../../examples/c-director), and every output shown is
+what that file prints. `bindings/python/tests/test_examples.py`, the crates'
+`tests/examples.rs` and `bindings/c/tests/c_program.rs` run them, so the guide
+cannot drift from the code. After changing an example, rewrite the blocks with
+`.venv-fixtures/bin/python -I tools/sync_guide.py`.
 
 Run an example from the repository root:
 

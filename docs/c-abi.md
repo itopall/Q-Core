@@ -1,7 +1,8 @@
 # C ABI binding for games (M31): design record
 
-**Status:** approved by the owner (#465) with the proposed answer to each open point
-(recorded at the end), for the scope proposed in #463 (PR #464).
+**Status:** implemented — proposal #463 (PR #464), design #465 (PR #466, approved by the
+owner with the proposed answer to each open point at the end of this file), slices #470
+(PR #472) and #474 (PR #475), and example, guide and close-out #476.
 
 **Goal.** A game engine or language without a Rust binding can use Q-Core. M31 adds
 `bindings/c`: a shared library and a committed header, `qcore.h`, over the `Session` and
@@ -308,6 +309,10 @@ count. No existing crate changes, so counts per seed are unchanged.
   copy that skips one `free` fails *(both probed)*, once for each kind of handle. The
   program clears its stack before it exits: a stale copy of a handle there hides a leak. The Rust library is not instrumented,
   so this finds leaks and errors in the caller's memory, not a bad read inside Rust.
+- **Examples.** The two C examples must print the output the documentation shows
+  (`.expected.txt` beside each) and run clean under AddressSanitizer. That run puts the
+  example on its own thread: LeakSanitizer does not search the stack of a finished thread,
+  where a stale handle would hide a missing `free`.
 - **Mutation checks.** Each must fail a test: real and imaginary parts swapped; the
   capacity check moved after the library call, in `probabilities` and in `decide_pack`;
   `needed` for text counting the NUL; two event codes swapped; the poisoned flag not
