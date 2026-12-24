@@ -143,8 +143,10 @@ Only the penalty solved every case.
 - Without the fourth test, the unbounded cost `f(x) = x_0` ran until `σ` was `3e95`.
 - `Diverged` can also mean that `initial_step` was far too small; the rustdoc says so. The
   new variant breaks exhaustive matches: a minor release at 0.x, named in the changelog.
-- With a noisy cost no tolerance is met in practice, so `max_evaluations` ends the run.
-  Its default is large (21 588 for 4 parameters): the guide sets it for shot-based costs.
+- With a noisy cost the tolerances cannot tell when noise hides all progress: a run goes on
+  for long and then ends with `RoundingErrors` or even `StepTolerance` (corrected in step 4,
+  see the delivery record). The default of `max_evaluations` is large (21 588 for 4
+  parameters): the guide sets it for shot-based costs.
 
 ## D5. The returned point
 
@@ -351,14 +353,13 @@ growth). The last two passed every whole run of the fixture and have tests of th
   printed standard error belongs to the printed estimate. Over 40 seeds of this one problem
   the median of the reported value minus the exact minimum was `+3.1e-3` with `return_mean`
   and `−3.5e-2` without it: the bias of D5.
-- **D4's note on noisy costs does not hold as written.** It says that no tolerance is met
-  in practice, so `max_evaluations` ends the run. With the default limit it did not: the
-  shot-based VQE (4000 shots, population 8) ended with `"rounding_errors"` for all 40 seeds,
-  after 5266 to 9826 evaluations of 21 588. With 1000 shots 2 of 12 runs, and on a noisy
+- **D4's note on noisy costs was wrong and is corrected**, in the rustdoc of `CmaEs` too. It
+  said that no tolerance is met in practice, so `max_evaluations` ends the run. With the
+  default limit it did not: the shot-based VQE (4000 shots, population 8) ended with
+  `"rounding_errors"` for all 40 seeds, after 5266 to 9826 evaluations of 21 588. With 1000 shots 2 of 12 runs, and on a noisy
   sphere with 2 parameters 28 of 60, ended with `"step_tolerance"` and `converged=True`.
   Among random rankings the step and `C` drift until one of D4's tests holds. D4's advice
-  stands, and the guide gives this reason for it. The rustdoc of `CmaEs` still repeats the
-  note.
+  to set the limit stands, and the guide gives this reason for it.
 - The restart loop of owner decision 4 is an example of its own,
   `bindings/python/examples/cma_es_restarts.py`, on the Rastrigin function of "Local
   minima" above. With the binding, populations of 8, 32 and 128 found the global minimum
