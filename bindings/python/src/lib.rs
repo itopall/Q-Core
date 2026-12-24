@@ -3418,6 +3418,7 @@ fn minimize(
             StopReason::RadiusTolerance => "radius_tolerance",
             StopReason::Infeasible => "infeasible",
             StopReason::RoundingErrors => "rounding_errors",
+            StopReason::Diverged => "diverged",
         },
         history_shots: result.history.iter().map(|s| s.shots).collect(),
         history: result

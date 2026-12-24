@@ -1,11 +1,13 @@
 //! Every optimizer that existed before `Cobyla` keeps its results bit for bit
 //! (`docs/cobyla-constraints.md`, "Unchanged"). The fingerprints were taken from the
-//! commit before `Cobyla` (80f3a1a). The cost uses only `+ − × ÷`, and SPSA's gain
+//! commit before `Cobyla` (80f3a1a), and `Cobyla`'s own from the commit before `CmaEs`
+//! (86a9fb0; `docs/cma-es.md`, "Unchanged"). The cost uses only `+ − × ÷`, and SPSA's gain
 //! exponents are 1, so no fingerprint depends on the platform's math library.
 
 use qcore_rt::optimize::{
-    Adam, Bounds, Evaluation, GradientDescent, Icans, Lbfgs, LbfgsB, LineSearch, NelderMead,
-    Newton, NewtonCg, OptimizeResult, Optimizer, QnSpsa, Qng, Request, Spsa, TrustNcg,
+    Adam, Bounds, Cobyla, Constraints, Evaluation, GradientDescent, Icans, Lbfgs, LbfgsB,
+    LineSearch, NelderMead, Newton, NewtonCg, OptimizeResult, Optimizer, QnSpsa, Qng, Request,
+    Spsa, TrustNcg,
 };
 use std::convert::Infallible;
 
@@ -177,5 +179,25 @@ fn existing_optimizers_give_the_same_results_bit_for_bit() {
         let got = fingerprint(result);
         assert_eq!(got, *expected, "{name}: {got:#018x}, {result:?}");
         assert_eq!(result.max_violation, None, "{name}");
+    }
+}
+
+#[test]
+fn cobyla_gives_the_same_results_bit_for_bit() {
+    let constrained = Cobyla {
+        initial_radius: 0.5,
+        constraints: Some(
+            Constraints::new().at_least_zero(|x| vec![1.5 - (x[0] * x[0] + x[1] * x[1])]),
+        ),
+        bounds: Some(Bounds::new(&[(Some(-2.0), Some(0.75)), (None, Some(2.0))]).unwrap()),
+        ..Cobyla::default()
+    };
+    for (name, optimizer, expected) in [
+        ("cobyla", Cobyla::default(), 0x2307_83ef_f1e8_9d7d),
+        ("cobyla, constraints", constrained, 0xf0e0_c96b_0b34_324a),
+    ] {
+        let result = run(&optimizer);
+        let got = fingerprint(&result);
+        assert_eq!(got, expected, "{name}: {got:#018x}, {result:?}");
     }
 }

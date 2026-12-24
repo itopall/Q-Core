@@ -258,7 +258,8 @@ taken.
 | Step | Issue / PR | What landed |
 |---|---|---|
 | 1 | #492 / #493 | This record with the owner's decisions. |
-| 2 | #494 | `fixtures/scipy/cma_es.json` and its generator (D6): 9 cases, all whole runs. |
+| 2 | #494 / #495 | `fixtures/scipy/cma_es.json` and its generator (D6): 9 cases, all whole runs. |
+| 3 | #496 | `CmaEs` in Rust with its tests (D1 to D5) and `StopReason::Diverged`. |
 
 **The fixture (step 2).** Sphere, ellipsoid and Rosenbrock with 2 and 5 parameters each,
 one parameter, a corner minimum in a box (3 parameters) and a run stopped by
@@ -314,3 +315,25 @@ in (43), the bound (51), the exponent's cap and the ranking) each fail the `pure
 comparison. Sampling by `B D z` fails the LAPACK probe. **Not covered by `purecma`:** the
 three formulas of D2 where it differs (read against the tutorial's Table 1 and Appendix C),
 the penalty of D3, the termination of D4 and the draws.
+
+**The optimizer (step 3).** All 9 cases follow the fixture within `1e-10` over the whole
+run, with equal evaluations and reason: the unclipped points, both paths, the step, the
+mean and `C` in the module's own tests, the evaluated points and the result through the
+public API. `Diverged` is `"diverged"` in the Python binding already, so that it compiles;
+the stub names it in step 4.
+
+Choices the design leaves open:
+
+- A penalty of D3 that overflows to NaN ranks its point last. Costs of `0.0` and `−0.0` are
+  equal in the ranking.
+- The `(1 − c_σ)^(2(g + 1))` of `h_σ` is a running product, not `powi`, whose precision
+  Rust does not specify.
+- With `return_mean` the evaluation at the mean is reserved: a generation that would leave
+  no room for it does not start.
+- `Cobyla` had no pinned run. It has two now, taken from the commit before `CmaEs`.
+
+**Mutation checks (step 3).** 21 mutations each fail a test: the nine listed under "Tests
+(implementation)" and twelve more (`y` recomputed from `x`, the spare normal number dropped,
+the window, the tests for `Diverged` and `RoundingErrors`, the clipping of the points and of
+the mean, the ranking of equal costs, `δ(h_σ)`, the exponent of `h_σ`, the cap of the step's
+growth). The last two passed every whole run of the fixture and have tests of their own.

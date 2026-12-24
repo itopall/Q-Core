@@ -9,6 +9,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- `optimize::CmaEs` (M30, `docs/cma-es.md` D1–D5): CMA-ES, a derivative-free optimizer for
+  costs that are noisy or have no gradient, with the default parameters of Hansen's
+  tutorial, box `bounds` that no evaluation leaves, and `return_mean` for noisy costs. It
+  follows an independent reference within `1e-10` over whole runs. `StopReason` gains
+  `Diverged`. Breaking: an exhaustive match on `StopReason` needs a new arm. Every existing
+  optimizer gives the same result bit for bit
+  ([#496](https://github.com/itopall/Q-Core/issues/496)).
 - CI jobs for the C ABI (with a check that `qcore.h` matches the source) and for the Godot
   extension (with the headless checks of the puzzle and the dungeon in Godot 4.8). Changes
   under `examples/` now start CI
