@@ -60,10 +60,11 @@ _OptimizerOption = Union[
     Sequence[_Constraint],
     None,
 ]
-"""A `minimize` option: a number, `adaptive` or `backtracking` (bool), `line_search`
-(str), `bounds` (`(lower, upper)` pairs, `None` for an open side), `initial_simplex`
-(vertices), `fidelity` (a callable `fidelity(x, y)`), `constraints` (dictionaries) or
-`max_cg_iterations=None` and `shot_budget=None` (the defaults)."""
+"""A `minimize` option: a number, `adaptive`, `backtracking` or `return_mean` (bool),
+`line_search` (str), `bounds` (`(lower, upper)` pairs, `None` for an open side),
+`initial_simplex` (vertices), `fidelity` (a callable `fidelity(x, y)`), `constraints` (dictionaries) or
+`None` for a default (`max_cg_iterations`, `shot_budget`, CMA-ES's `population` and
+`max_evaluations`)."""
 
 @final
 class Param:
@@ -284,7 +285,7 @@ class OptimizeResult:
         """The cost at `x`."""
     @property
     def iterations(self) -> int:
-        """Steps taken."""
+        """Steps taken; for CMA-ES, generations."""
     @property
     def evaluations(self) -> int:
         """Calls of the cost function."""
@@ -306,18 +307,20 @@ class OptimizeResult:
         "radius_tolerance",
         "infeasible",
         "rounding_errors",
+        "diverged",
     ]:
         """`"gradient_tolerance"`, `"value_tolerance"`, `"max_iterations"`, for
-        Nelder–Mead, L-BFGS-B and COBYLA `"max_evaluations"`, for Nelder–Mead
-        `"simplex_tolerance"`, for Newton-CG `"step_tolerance"`, for iCANS and QNG
-        `"shot_budget"`, or for COBYLA `"radius_tolerance"` (the trust region reached
-        `final_radius`), `"infeasible"` (it did, but no evaluated point is within
-        `feasibility_tolerance`) or `"rounding_errors"`."""
+        Nelder–Mead, L-BFGS-B, COBYLA and CMA-ES `"max_evaluations"`, for Nelder–Mead
+        `"simplex_tolerance"`, for Newton-CG and CMA-ES `"step_tolerance"`, for iCANS and
+        QNG `"shot_budget"`, for COBYLA `"radius_tolerance"` (the trust region reached
+        `final_radius`) or `"infeasible"` (it did, but no evaluated point is within
+        `feasibility_tolerance`), for COBYLA and CMA-ES `"rounding_errors"`, or for CMA-ES
+        `"diverged"` (the steps grew to `1e4` times `initial_step`)."""
     @property
     def history(self) -> list[tuple[int, float, Optional[float]]]:
         """One `(iteration, value, gradient_norm)` per iteration, the start included;
-        `gradient_norm` is the max-norm of the gradient, `None` for SPSA, Nelder–Mead and
-        COBYLA."""
+        `gradient_norm` is the max-norm of the gradient, `None` for SPSA, Nelder–Mead,
+        COBYLA and CMA-ES. For CMA-ES `value` is the best cost of each generation."""
     @property
     def shots(self) -> Optional[int]:
         """The shots every call of `fun` reported in its `Evaluation`, summed; `None` when
@@ -1124,6 +1127,7 @@ def minimize(
         "icans",
         "qnspsa",
         "cobyla",
+        "cma_es",
     ] = "lbfgs",
     jac: Optional[bool] = None,
     pass_request: bool = False,
@@ -1135,27 +1139,27 @@ def minimize(
     `(value, gradient)` pair, so `lambda x: qcore.gradient(circuit, terms, x)` is a valid
     `fun`. `method` is `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"`,
     `"spsa"`, `"nelder_mead"`, `"qng"`, `"newton"`, `"newton_cg"`, `"trust_ncg"`,
-    `"lbfgs_b"`, `"icans"`, `"qnspsa"` or `"cobyla"`; `jac` defaults to `True` for every
-    method but `"spsa"`, `"nelder_mead"`, `"qnspsa"` and `"cobyla"`, which never read a
-    gradient. The options are the keyword names
+    `"lbfgs_b"`, `"icans"`, `"qnspsa"`, `"cobyla"` or `"cma_es"`; `jac` defaults to `True`
+    for every method but `"spsa"`, `"nelder_mead"`, `"qnspsa"`, `"cobyla"` and `"cma_es"`,
+    which never read a gradient. The options are the keyword names
     of the method (`learning_rate`, `momentum`, `beta1`, `beta2`, `epsilon`, `memory`,
     `max_line_search_steps`, `a`, `c`, `big_a`, `alpha`, `gamma`, `seed`, and for all
-    `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's and
-    Nelder–Mead's); an unknown method or option is a `ValueError`, and an exception in
-    `fun` propagates unchanged.
+    `max_iterations`, `gradient_tolerance` and `value_tolerance` except SPSA's,
+    Nelder–Mead's, COBYLA's and CMA-ES's); an unknown method or option is a `ValueError`,
+    and an exception in `fun` propagates unchanged.
 
     `bounds=[(lower, upper), ...]`, with `None` for an open side, keeps every evaluated
-    point in the box for `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"` and
-    `"lbfgs_b"` (a start outside it is a `ValueError`; `"lbfgs"` takes no bounds). `"lbfgs"` takes
-    `line_search="armijo"` (the default) or `"strong_wolfe"`. `"spsa"` takes
+    point in the box for `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"`,
+    `"lbfgs_b"` and `"cma_es"` (a start outside it is a `ValueError`; `"lbfgs"` takes no
+    bounds). `"lbfgs"` takes `line_search="armijo"` (the default) or `"strong_wolfe"`. `"spsa"` takes
     `resamplings` (perturbations averaged per step, default 1) and gain calibration,
     which runs when `calibration_steps > 0` with `target_magnitude` (default 0.1) and its
     own `calibration_seed` (default 0). `"nelder_mead"` follows SciPy's algorithm with
     `adaptive`, `xatol`, `fatol`, `max_iterations`, `max_evaluations` and
     `initial_simplex`. Every addition is off by default, so a run without these options
     gives the same result as before. A run is deterministic: the same `fun`, `x0` and
-    options give the same result, and SPSA's only randomness is `seed` (and
-    `calibration_seed`).
+    options give the same result, and the only randomness of SPSA and CMA-ES is `seed`
+    (and SPSA's `calibration_seed`).
 
     `"qng"` (quantum natural gradient) solves `(g + regularization · I) d = gradient` and
     steps to `x − learning_rate · d`, or with `backtracking=True` halves the step from
@@ -1235,7 +1239,24 @@ def minimize(
     run that reaches `final_radius` ends with `reason="radius_tolerance"`, or
     `"infeasible"` when no evaluated point is within the tolerance; `converged=False` with
     `"radius_tolerance"` means that `x` is an earlier point within the tolerance, which can
-    be far from the minimum. A smaller `final_radius` is the remedy for both."""
+    be far from the minimum. A smaller `final_radius` is the remedy for both.
+
+    `"cma_es"` (CMA-ES, the covariance matrix adaptation evolution strategy) draws a
+    population of points per generation from a normal distribution and moves the
+    distribution towards the better ones. Only the ranking of the costs enters, so it suits
+    a `fun` that is noisy or has no gradient; with exact gradients `"lbfgs"` needs far fewer
+    evaluations. Its `fun` returns a float. It takes `initial_step` (0.5, the first standard
+    deviation of every parameter: about a third of the distance within which the minimum is
+    expected), `population` (`None`: `4 + floor(3 ln P)`; at least 4, and larger helps with
+    noise and local minima), `max_evaluations` (`None`: `100 λ + 150 (P + 3)² √λ` for a
+    population `λ`, 21588 for 4 parameters: set it for a noisy `fun`, whose run goes on long
+    after the noise hides all progress), `value_tolerance` (1e-12, the spread of the recent
+    costs), `step_tolerance` (1e-11, the standard deviation of every parameter), `seed` (0),
+    `return_mean` (`False`) and `bounds`, which no evaluation leaves. It returns the best
+    evaluated point with the cost seen there, which is biased low for a noisy `fun`; with
+    `return_mean=True` it ends with one more evaluation, at the final mean of the
+    distribution, and returns that. `reason="diverged"` means that `fun` has no minimum or
+    that `initial_step` was far too small."""
 
 def exact_cost(circuit: Circuit, terms: _PauliTerms) -> ExactCost:
     """A cost for `minimize(..., pass_request=True)` that computes `⟨O⟩` exactly and only

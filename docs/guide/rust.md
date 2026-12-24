@@ -166,32 +166,36 @@ the Hessian, which `qcore_rt::hessian(..).map(Evaluation::from)` hands over, as 
 Hessian–vector products); `LbfgsB` is SciPy's `L-BFGS-B`, limited-memory BFGS with
 `bounds` (`docs/newton-cg-lbfgsb.md`); `Cobyla` is SciPy 1.15.3's `COBYLA`, values only
 under `Constraints` (`at_least_zero`, `equal_zero`) and `bounds`, and unlike the others it
-evaluates the cost outside the bounds (`docs/cobyla-constraints.md`). Every extension is
+evaluates the cost outside the bounds (`docs/cobyla-constraints.md`); `CmaEs` is CMA-ES,
+values only, for costs that are noisy or have no gradient (`docs/cma-es.md`): set its
+`max_evaluations` for a shot-based cost. Every extension is
 an optional field, off by default: `bounds:
 Some(Bounds::new(&[(Some(-1.0), Some(1.0)), (None, Some(2.0))])?)` keeps gradient
-descent, Adam, SPSA and Nelder–Mead in a box, `line_search: LineSearch::StrongWolfe`
+descent, Adam, SPSA, Nelder–Mead and CMA-ES in a box, `line_search: LineSearch::StrongWolfe`
 gives L-BFGS a strong-Wolfe search, and `Spsa`'s `resamplings` and
 `calibration: Some(SpsaCalibration { .. })` average perturbations and set the gain
 from the cost at the start; the rules are those of
 [the Python API](expectation.md#optimizers). The example runs L-BFGS on exact
 gradients, Newton, Newton-CG and trust-region Newton-CG on the exact Hessian, L-BFGS-B
-with every angle in `[−π, π]`, COBYLA with the ansatz's entanglement bounded as well, and
-SPSA on shot-based estimates, plain and calibrated.
+with every angle in `[−π, π]`, COBYLA with the ansatz's entanglement bounded as well,
+CMA-ES on exact energies, and on shot-based estimates SPSA, plain and calibrated, and
+CMA-ES.
 
 <!-- example: crates/qcore-rt/examples/vqe.rs -->
 ```rust
 //! A small VQE: minimize the energy of a 2-qubit transverse-field Ising model with a
 //! real-amplitude ansatz, first with L-BFGS on exact (adjoint) gradients, then with
 //! damped Newton, Newton-CG and trust-region Newton-CG on the exact Hessian, L-BFGS-B
-//! with box bounds, COBYLA with an entanglement constraint and box bounds, then with
-//! SPSA on shot-based energy estimates, plain and with gain calibration and resampling.
+//! with box bounds, COBYLA with an entanglement constraint and box bounds, CMA-ES with box
+//! bounds, then on shot-based energy estimates with SPSA, plain and with gain calibration
+//! and resampling, and with CMA-ES.
 //!
 //! `cargo run -p qcore-rt --example vqe`
 
 use qcore_ir::{Angle, Circuit, Observable};
 use qcore_rt::optimize::{
-    Bounds, Cobyla, Constraints, Evaluation, Lbfgs, LbfgsB, Newton, NewtonCg, OptimizeResult,
-    Optimizer, Spsa, SpsaCalibration, TrustNcg,
+    Bounds, CmaEs, Cobyla, Constraints, Evaluation, Lbfgs, LbfgsB, Newton, NewtonCg,
+    OptimizeResult, Optimizer, Spsa, SpsaCalibration, TrustNcg,
 };
 
 type Problem = (Circuit, Observable);
@@ -292,13 +296,31 @@ pub fn minimize_constrained() -> Result<OptimizeResult, Box<dyn std::error::Erro
         .map_err(|e| e.to_string())?)
 }
 
+/// CMA-ES on exact energies, values only, with every angle kept in `[−π, π]`.
+pub fn minimize_cma_es() -> Result<OptimizeResult, Box<dyn std::error::Error>> {
+    let (ansatz, h) = problem()?;
+    let pi = std::f64::consts::PI;
+    let cma_es = CmaEs {
+        initial_step: 0.5,
+        bounds: Some(Bounds::new(&[(Some(-pi), Some(pi)); 4])?),
+        ..CmaEs::default()
+    };
+    let mut cost = |x: &[f64]| {
+        let value = qcore_rt::expectation(&ansatz.bind(x)?, &h)?;
+        Ok::<_, Box<dyn std::error::Error>>(Evaluation::value_only(value))
+    };
+    Ok(cma_es
+        .minimize(&mut cost, &START)
+        .map_err(|e| e.to_string())?)
+}
+
 /// What the shot-based run found.
 pub struct ShotRun {
     /// The last energy estimate.
     pub estimate: f64,
     /// Its standard error.
     pub std_error: f64,
-    /// The exact energy at the parameters SPSA returned.
+    /// The exact energy at the parameters the optimizer returned.
     pub exact: f64,
 }
 
@@ -310,7 +332,7 @@ pub fn minimize_shots(shots: usize) -> Result<ShotRun, Box<dyn std::error::Error
         seed: 5,
         ..Spsa::default()
     };
-    run_spsa(&spsa, shots)
+    run_shots(&spsa, shots)
 }
 
 /// SPSA with its gain `a` calibrated from 10 perturbations at the start, so that the
@@ -328,10 +350,28 @@ pub fn minimize_shots_calibrated(shots: usize) -> Result<ShotRun, Box<dyn std::e
         }),
         ..Spsa::default()
     };
-    run_spsa(&spsa, shots)
+    run_shots(&spsa, shots)
 }
 
-fn run_spsa(spsa: &Spsa, shots: usize) -> Result<ShotRun, Box<dyn std::error::Error>> {
+/// CMA-ES on the same estimates. Its tolerances cannot tell when noise hides all progress,
+/// so `max_evaluations` ends the run (about what SPSA spends); a population over the
+/// default of 8 averages more of the noise. `return_mean` ends with one evaluation at the mean of
+/// the distribution, so the estimate is not the luckiest of many noisy ones.
+pub fn minimize_shots_cma_es(shots: usize) -> Result<ShotRun, Box<dyn std::error::Error>> {
+    let cma_es = CmaEs {
+        population: Some(24),
+        max_evaluations: Some(600),
+        seed: 5,
+        return_mean: true,
+        ..CmaEs::default()
+    };
+    run_shots(&cma_es, shots)
+}
+
+fn run_shots(
+    optimizer: &impl Optimizer,
+    shots: usize,
+) -> Result<ShotRun, Box<dyn std::error::Error>> {
     let (ansatz, h) = problem()?;
     let mut calls = 0u64;
     let mut std_error = f64::NAN;
@@ -341,7 +381,7 @@ fn run_spsa(spsa: &Spsa, shots: usize) -> Result<ShotRun, Box<dyn std::error::Er
         std_error = e.std_error;
         Ok::<_, Box<dyn std::error::Error>>(Evaluation::value_only(e.value))
     };
-    let result = spsa
+    let result = optimizer
         .minimize(&mut cost, &START)
         .map_err(|e| e.to_string())?;
     let exact = qcore_rt::gradient(&ansatz, &h, &result.x)?.value;
@@ -383,6 +423,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!((constrained.value + 1.375).abs() < 1e-6);
     assert!(constrained.converged);
 
+    let cma_es = minimize_cma_es()?;
+    println!(
+        "CMA-ES energy in [-π, π] after {} evaluations: {:.9}",
+        cma_es.evaluations, cma_es.value
+    );
+    assert!((cma_es.value - exact).abs() < 1e-6);
+    assert!(cma_es.converged);
+
     let run = minimize_shots(4000)?;
     println!(
         "SPSA energy estimate (4000 shots): {:.4} ± {:.4}; exact at its parameters: {:.4}",
@@ -393,6 +441,13 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let run = minimize_shots_calibrated(4000)?;
     println!(
         "calibrated SPSA, 2 resamplings: {:.4} ± {:.4}; exact at its parameters: {:.4}",
+        run.estimate, run.std_error, run.exact
+    );
+    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
+
+    let run = minimize_shots_cma_es(4000)?;
+    println!(
+        "CMA-ES energy estimate (4000 shots): {:.4} ± {:.4}; exact at its parameters: {:.4}",
         run.estimate, run.std_error, run.exact
     );
     assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
