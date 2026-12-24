@@ -7,6 +7,22 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-24
+
+Milestone M30 ships: CMA-ES, a derivative-free optimizer for costs that are noisy or have
+no gradient, as `optimize::CmaEs` in Rust and `minimize(..., method="cma_es")` in Python.
+It follows an independent reference within `1e-10` over whole runs. The `vqe` examples and
+the guide's Optimizers section show it on exact and on shot-based energies. The C ABI and
+the Godot extension now have CI jobs. Every existing optimizer gives the same result bit
+for bit, and counts per seed of existing circuits are unchanged. Like 0.21.0, it ships as
+prebuilt wheels and the sdist attached to the GitHub release; nothing is published to
+crates.io or PyPI. The C library (`bindings/c`) and the Godot extension (`bindings/godot`)
+are not part of the wheels: build them from the tag (see
+[docs/guide/c.md](docs/guide/c.md) and [docs/guide/godot.md](docs/guide/godot.md)).
+
+**Breaking change** (allowed before 1.0): `StopReason` gains `Diverged`, so an exhaustive
+`match` on it needs a new arm.
+
 ### Added
 
 - `optimize::CmaEs` (M30, `docs/cma-es.md` D1–D5): CMA-ES, a derivative-free optimizer for
@@ -1936,7 +1952,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/itopall/Q-Core/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/itopall/Q-Core/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/itopall/Q-Core/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/itopall/Q-Core/compare/v0.18.0...v0.19.0
