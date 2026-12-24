@@ -1,7 +1,7 @@
 [package]
 name = "qcore-c"
 description = "C ABI for Q-Core's interactive session and quantum director (shared library and qcore.h)."
-version = "0.21.0"
+version = "0.22.0"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"

@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-c"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "qcore-director",
  "qcore-ir",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-director"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "qcore-ir",
  "qcore-rt",
@@ -78,11 +78,11 @@ dependencies = [
 
 [[package]]
 name = "qcore-ir"
-version = "0.21.0"
+version = "0.22.0"
 
 [[package]]
 name = "qcore-rt"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-sim"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
