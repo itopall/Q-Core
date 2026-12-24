@@ -262,7 +262,25 @@ taken.
 | 1 | #492 / #493 | This record with the owner's decisions. |
 | 2 | #494 / #495 | `fixtures/scipy/cma_es.json` and its generator (D6): 9 cases, all whole runs. |
 | 3 | #496 / #497 | `CmaEs` in Rust with its tests (D1 to D5) and `StopReason::Diverged`. |
-| 4 | #498 | `method="cma_es"` in Python (D7), the VQE runs in both examples (D8), a restart example and the guide. |
+| 4 | #498 / #499 | `method="cma_es"` in Python (D7), the VQE runs in both examples (D8), a restart example and the guide. |
+| 5 | #500 | The close-out: the check of the exit criteria below and the M30 entries in `docs/DESIGN.md`. The release follows on its own. |
+
+**Exit criteria (M30 row in `docs/DESIGN.md`).** All are met:
+
+| Criterion | Evidence |
+|---|---|
+| Whole runs within `1e-10` of an independent reference | `the_state_follows_the_reference` and `runs_follow_the_reference` on the 9 fixture cases; `test_runs_follow_the_reference` in Python |
+| The reference matches `purecma`'s update on the same points | `check_against_purecma` in `tools/gen_scipy_fixtures.py`, which writes no fixture when it fails; rerun for the close-out, it wrote the committed `cma_es.json` byte for byte. No test on `main` runs it |
+| Analytic minima within `1e-6`, on a face and in a corner of a box too | `analytic_minima`, 5 problems with 5 seeds each, in Rust and Python |
+| The VQE ground energy within `1e-6` | `vqe_reaches_the_ground_energy` with 8 seeds, in Rust and Python, and `vqe_example_reaches_the_ground_energy` |
+| No evaluated point leaves the box | `no_evaluation_leaves_the_box`, with a one-sided bound, a fixed parameter and `return_mean`, in Rust and Python |
+| Existing optimizers unchanged bit for bit | `existing_optimizers_give_the_same_results_bit_for_bit` and `cobyla_gives_the_same_results_bit_for_bit`, against fingerprints taken before the change |
+| Identical results per seed and thread count | Per seed: `the_seed_decides_the_run`. Per thread count by construction, without a test of its own: `CmaEs` is sequential (D6). For the close-out, a run on an 18-qubit energy gave the same points and values, bit for bit, with 1, 2 and 8 threads |
+| Counts per seed unchanged, no new dependency in the workspace | `qcore-ir`, `qcore-sim` and the lock files are unchanged since the design; `cma` 4.6.0 is in the fixture environment only (owner decision 1) |
+
+Every item under "Tests (implementation)" has its test. The draws, the weights and the
+order of the termination tests are internal, so only the Rust module tests them; Python
+mirrors the others. The mutation checks are the runs recorded below, not tests on `main`.
 
 **The fixture (step 2).** Sphere, ellipsoid and Rosenbrock with 2 and 5 parameters each,
 one parameter, a corner minimum in a box (3 parameters) and a run stopped by
