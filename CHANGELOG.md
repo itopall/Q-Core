@@ -22,6 +22,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `"diverged"`. The `vqe` examples in Rust and Python run CMA-ES on exact and shot-based
   energies, `cma_es_restarts.py` restarts it with a doubled population, and the guide says
   when to use it ([#498](https://github.com/itopall/Q-Core/issues/498)).
+- Milestone M30 is complete: CMA-ES in Rust and in Python. Known limits: on a noisy cost
+  the tolerances do not tell when noise hides all progress, so set `max_evaluations`; there
+  is no built-in restart, shot budget or parallel evaluation; bounds are the only
+  constraints; with exact gradients L-BFGS needs far fewer evaluations. Equal bits hold for
+  one build on one platform. See the delivery record in [docs/cma-es.md](docs/cma-es.md)
+  ([#500](https://github.com/itopall/Q-Core/issues/500)).
 - CI jobs for the C ABI (with a check that `qcore.h` matches the source) and for the Godot
   extension (with the headless checks of the puzzle and the dungeon in Godot 4.8). Changes
   under `examples/` now start CI
