@@ -57,12 +57,18 @@ fn vqe_example_reaches_the_ground_energy() {
     );
     assert!(constrained.converged);
     assert!(constrained.max_violation.unwrap() <= 2e-4);
-    let run = vqe::minimize_shots(4000).unwrap();
-    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
-    assert!(run.exact < -1.3, "{}", run.exact);
-    let run = vqe::minimize_shots_calibrated(4000).unwrap();
-    assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
-    assert!(run.exact < -1.3, "{}", run.exact);
+    let cma_es = vqe::minimize_cma_es().unwrap();
+    assert!((cma_es.value - exact).abs() < 1e-6, "{}", cma_es.value);
+    assert!(cma_es.converged);
+    for run in [
+        vqe::minimize_shots,
+        vqe::minimize_shots_calibrated,
+        vqe::minimize_shots_cma_es,
+    ] {
+        let run = run(4000).unwrap();
+        assert!((run.estimate - run.exact).abs() <= 5.0 * run.std_error);
+        assert!(run.exact < -1.3, "{}", run.exact);
+    }
 }
 
 #[test]

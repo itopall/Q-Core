@@ -309,6 +309,7 @@ class AccountingTests(unittest.TestCase):
             ("lbfgs_b", fun, {"bounds": [(-2.0, 2.0)]}),
             ("spsa", value, {"max_iterations": 3}),
             ("nelder_mead", value, {}),
+            ("cma_es", value, {}),
             ("qng", second_order, {}),
             ("newton", second_order, {}),
             ("newton_cg", second_order, {}),
@@ -364,7 +365,7 @@ class ErrorTests(unittest.TestCase):
 
     def test_every_other_method_refuses_constraints(self):
         for method in ("gradient_descent", "adam", "lbfgs", "spsa", "nelder_mead", "qng",
-                       "newton", "newton_cg", "trust_ncg", "lbfgs_b", "icans", "qnspsa"):
+                       "newton", "newton_cg", "trust_ncg", "lbfgs_b", "icans", "qnspsa", "cma_es"):
             with self.subTest(method=method):
                 with self.assertRaisesRegex(
                     ValueError, f'method "{method}" does not take `constraints`; use "cobyla"'
@@ -372,9 +373,9 @@ class ErrorTests(unittest.TestCase):
                     qcore.minimize(distance2, [0.0, 0.0], method=method, constraints=[])
 
     def test_the_methods_with_bounds_and_all_methods_name_cobyla(self):
-        with self.assertRaisesRegex(ValueError, 'does not take `bounds`; .* or "cobyla"'):
+        with self.assertRaisesRegex(ValueError, 'does not take `bounds`; .*, "cobyla" or'):
             qcore.minimize(distance2, [0.0, 0.0], method="lbfgs", bounds=[(0.0, 1.0)] * 2)
-        with self.assertRaisesRegex(ValueError, 'unknown method .* or "cobyla"'):
+        with self.assertRaisesRegex(ValueError, 'unknown method .*, "cobyla" or'):
             qcore.minimize(distance2, [0.0, 0.0], method="COBYLA")
 
     def test_values_that_misbehave(self):

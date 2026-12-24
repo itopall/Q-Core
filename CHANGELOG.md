@@ -16,6 +16,12 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `Diverged`. Breaking: an exhaustive match on `StopReason` needs a new arm. Every existing
   optimizer gives the same result bit for bit
   ([#496](https://github.com/itopall/Q-Core/issues/496)).
+- Python: `minimize(..., method="cma_es")` (M30, `docs/cma-es.md` D7, D8) with
+  `initial_step`, `population`, `max_evaluations`, `value_tolerance`, `step_tolerance`,
+  `seed`, `return_mean` and `bounds`; `jac` defaults to `False`, and `reason` can be
+  `"diverged"`. The `vqe` examples in Rust and Python run CMA-ES on exact and shot-based
+  energies, `cma_es_restarts.py` restarts it with a doubled population, and the guide says
+  when to use it ([#498](https://github.com/itopall/Q-Core/issues/498)).
 - CI jobs for the C ABI (with a check that `qcore.h` matches the source) and for the Godot
   extension (with the headless checks of the puzzle and the dungeon in Godot 4.8). Changes
   under `examples/` now start CI

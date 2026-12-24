@@ -27,8 +27,10 @@ const MAX_GROWTH: f64 = 1e4;
 /// have no gradient. With exact gradients [`Lbfgs`](super::Lbfgs) needs far fewer
 /// evaluations. On a cost with many local minima a larger `population` helps.
 ///
-/// **Limits.** With a noisy cost no tolerance is met in practice and `max_evaluations`
-/// ends the run. Its default is large (21 588 for 4 parameters): set it.
+/// **Limits.** Set `max_evaluations` for a noisy cost: its default is large (21 588 for 4
+/// parameters), and the tolerances cannot tell when noise hides all progress. Such a run
+/// goes on for long and can then end with [`StopReason::RoundingErrors`], or even
+/// "converged" with [`StopReason::StepTolerance`], which says nothing about the minimum.
 ///
 /// **Bounds.** The cost is evaluated at the drawn point clipped to the box, so no
 /// evaluation leaves it, and a penalty on the clipped distance enters the ranking. The

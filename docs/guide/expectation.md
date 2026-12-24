@@ -96,31 +96,34 @@ component comes with a standard error. It costs two estimates per parametric gat
 `qcore.minimize(fun, x0, method="lbfgs")` minimizes a cost function and returns an
 `OptimizeResult` (`x`, `value`, `iterations`, `evaluations`, `converged`, `reason`,
 `history`, `max_violation`). `fun(x)` takes a list of floats and returns a float, or with
-`jac=True` (the default for every method but SPSA, QN-SPSA, Nelder–Mead and COBYLA) a
+`jac=True` (the default for every method but SPSA, QN-SPSA, Nelder–Mead, COBYLA and CMA-ES) a
 `(value, gradient)` pair, so
 `lambda x: qcore.gradient(circuit, terms, x)` is a valid `fun`. The methods are
 `"gradient_descent"` (with `momentum`), `"adam"`, `"lbfgs"` (exact gradients),
 `"spsa"` (two values per step, no gradient, so it works on shot-based estimates),
 `"nelder_mead"` (the downhill simplex, values only), `"cobyla"` (values only, under
-inequality and equality constraints), the second-order `"qng"` and
+inequality and equality constraints), `"cma_es"` (values only, for costs that are noisy or
+have no gradient), the second-order `"qng"` and
 `"newton"` ([below](#hessians-metric-tensor-and-natural-gradient)), and three methods that
 follow SciPy's iterates: `"newton_cg"` and `"trust_ncg"` (Newton steps by conjugate
 gradients, with a line search or in a trust region, on the Hessian) and `"lbfgs_b"`
 (L-BFGS with box bounds, on the gradient); options are keyword arguments,
-and a run is deterministic (SPSA's only randomness is its `seed`). The learning rates and SPSA gains default to starting points tuned
-to the example below, not recommendations.
+and a run is deterministic (the only randomness of SPSA and CMA-ES is their `seed`). The
+learning rates and SPSA gains default to starting points tuned to the example below, not
+recommendations.
 
 A small VQE uses L-BFGS on the exact gradient; damped Newton, Newton-CG and
 trust-region Newton-CG on the exact Hessian; L-BFGS-B with every angle in `[-π, π]`;
-COBYLA with the ansatz's entanglement bounded as well; then SPSA on shot-based energies,
-once with a hand-tuned gain and once calibrated and resampled (see the options below):
+COBYLA with the ansatz's entanglement bounded as well; CMA-ES on the exact energy; then, on
+shot-based energies, SPSA, once with a hand-tuned gain and once calibrated and resampled,
+and CMA-ES (see the options below):
 
 <!-- example: bindings/python/examples/vqe.py -->
 ```python
 """A small VQE: L-BFGS on exact (adjoint) gradients; damped Newton, Newton-CG and
 trust-region Newton-CG on the exact Hessian; L-BFGS-B with box bounds; COBYLA with an
-entanglement constraint and box bounds; then SPSA on shot-based energies, plain and
-with gain calibration and resampling."""
+entanglement constraint and box bounds; CMA-ES with box bounds; then, on shot-based
+energies, SPSA, plain and with gain calibration and resampling, and CMA-ES."""
 
 import math
 
@@ -174,6 +177,16 @@ constrained = qcore.minimize(
 )
 print(f"COBYLA energy with concurrence at most 1/2: {constrained.value:.6f}")
 
+# CMA-ES needs only values too, and it evaluates no point outside the bounds.
+cma_es = qcore.minimize(
+    lambda x: qcore.expectation(ansatz.bind(x), hamiltonian),
+    start,
+    method="cma_es",
+    initial_step=0.5,
+    bounds=[(-math.pi, math.pi)] * 4,
+)
+print(f"CMA-ES energy in [-π, π] after {cma_es.evaluations} evaluations: {cma_es.value:.9f}")
+
 
 # SPSA needs only values, so it can run on shot-based estimates (seed 1000 + call).
 calls = 0
@@ -209,6 +222,22 @@ print(
     f"calibrated SPSA, 2 resamplings: {calibrated.value:.4f} ± {std_error:.4f}; "
     f"exact at its parameters: {exact:.4f}"
 )
+
+
+# CMA-ES on the same energies. Its tolerances cannot tell when noise hides all progress, so
+# `max_evaluations` ends the run (about what SPSA spends); a population over the default of
+# 8 averages more of the noise. `return_mean` ends with one evaluation at the mean of the distribution, so
+# the estimate is not the luckiest of many noisy ones.
+calls = 0
+evolved = qcore.minimize(
+    energy, start, method="cma_es", population=24, max_evaluations=600, seed=5,
+    return_mean=True,
+)
+exact, _ = qcore.gradient(ansatz, hamiltonian, list(evolved.x))
+print(
+    f"CMA-ES energy estimate (4000 shots): {evolved.value:.4f} ± {std_error:.4f}; "
+    f"exact at its parameters: {exact:.4f}"
+)
 ```
 
 <!-- output: bindings/python/examples/vqe.py -->
@@ -220,8 +249,10 @@ Newton-CG energy after 5 iterations: -1.414213562
 trust-region Newton-CG energy after 11 iterations: -1.414213562
 L-BFGS-B energy in [-π, π] after 14 iterations: -1.414213562
 COBYLA energy with concurrence at most 1/2: -1.375000
+CMA-ES energy in [-π, π] after 961 evaluations: -1.414213562
 SPSA energy estimate (4000 shots): -1.4090 ± 0.0157; exact at its parameters: -1.4072
 calibrated SPSA, 2 resamplings: -1.4160 ± 0.0158; exact at its parameters: -1.4128
+CMA-ES energy estimate (4000 shots): -1.3890 ± 0.0161; exact at its parameters: -1.4138
 ```
 
 Every option below is off by default, so a call without them gives the same result as
@@ -229,8 +260,9 @@ before.
 
 - **Box bounds.** `bounds=[(lower, upper), ...]`, one pair per parameter with `None`
   for an open side (as in SciPy), keeps every point `fun` sees inside the box for
-  `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"` and `"lbfgs_b"`: steps are
-  projected onto the box and the gradient tolerance reads the projected gradient. A
+  `"gradient_descent"`, `"adam"`, `"spsa"`, `"nelder_mead"`, `"lbfgs_b"` and `"cma_es"`:
+  steps are projected onto the box and the gradient tolerance reads the projected gradient
+  (CMA-ES clips its points and penalizes the clipped distance in the ranking). A
   start outside the box is a `ValueError` (it is not clipped silently), and `"lbfgs"`,
   `"qng"`, `"newton"`, `"newton_cg"` and `"trust_ncg"` take no bounds. Near a wall SPSA clips its perturbations too, so its gradient estimate is
   biased there. `"cobyla"` takes `bounds` too, but **evaluates `fun` outside the box**
@@ -250,6 +282,28 @@ before.
   `reason="infeasible"` no evaluated point was within the tolerance; with
   `reason="radius_tolerance"` and `converged=False`, `x` is an earlier point that was, and
   it can be far from the minimum. Try a smaller `final_radius` for both.
+- **CMA-ES.** `method="cma_es"` draws a population of points per generation, ranks their
+  costs and moves its distribution towards the better ones (`docs/cma-es.md`). Use it when
+  `fun` is noisy or has no gradient; with exact gradients L-BFGS stays the better choice (in
+  the example above it needs far fewer evaluations). The options are `initial_step` (0.5,
+  about a third of the distance within which you expect the minimum), `population` (`None`:
+  `4 + floor(3 ln P)`), `max_evaluations`, `value_tolerance` (1e-12), `step_tolerance`
+  (1e-11), `seed`, `return_mean` and `bounds`, which no evaluation leaves.
+  - **Set `max_evaluations` for a shot-based cost.** The tolerances cannot tell when noise
+    hides all progress, and the default limit is large (21588 for 4 parameters). Without a
+    limit of your own a run spends thousands of evaluations and then ends with
+    `reason="rounding_errors"`, or even `"step_tolerance"` and `converged=True`, which says
+    nothing about the minimum when the cost is noisy.
+  - **`return_mean`.** The result is the best evaluated point with the cost seen there. For
+    a noisy cost that value is biased low, being the least of many noisy ones.
+    `return_mean=True` ends with one more evaluation, at the mean of the distribution, and
+    returns that point and value instead; it is meant for noisy costs with a `population`
+    well above the default.
+  - `reason="diverged"` means that the cost has no minimum, or that `initial_step` was far
+    too small.
+  - **Restarts.** On a cost with many local minima a run can end in one of them. There is no
+    restart option: run again with twice the `population` and keep the best result
+    ([below](#restarting-cma-es)).
 - **Nelder–Mead.** `method="nelder_mead"` follows SciPy's `minimize(method="Nelder-Mead")`
   step for step, with `adaptive` (Gao and Han's dimension-dependent coefficients, meant for
   many parameters), `xatol`, `fatol`, `max_iterations`, `max_evaluations` and
@@ -278,6 +332,56 @@ before.
   `target_magnitude` (default 0.1); it has its own `calibration_seed`, so the
   iteration draws stay those of `seed`. `resamplings=r` averages `r` perturbations per
   step (`2r` evaluations), lowering the variance of each gradient estimate.
+
+### Restarting CMA-ES
+
+The loop doubles `population` for each restart and keeps the best run. A run with a large
+population can still miss the lowest minimum, so what the loop returns is the best value
+found, not a proof that nothing lower exists.
+
+<!-- example: bindings/python/examples/cma_es_restarts.py -->
+```python
+"""CMA-ES restarted with a doubled population, on a cost with many local minima.
+
+A run follows one distribution into one basin. A larger population ranks more points per
+generation and is less easily caught, so each restart doubles it and the best run is kept.
+The cost is the Rastrigin function: its minimum is 0 at the origin, surrounded by local
+minima near the other points with integer coordinates.
+"""
+
+import math
+
+import qcore
+
+
+def rastrigin(x):
+    return sum(v * v + 10.0 * (1.0 - math.cos(2.0 * math.pi * v)) for v in x)
+
+
+start = [2.0, 2.0, 2.0, 2.0]
+best = None
+population = 8  # the default for 4 parameters
+for restart in range(5):
+    result = qcore.minimize(
+        rastrigin, start, method="cma_es", initial_step=2.0, population=population, seed=restart
+    )
+    print(f"population {population:3}: {result.value:.6f} after {result.evaluations} evaluations")
+    if best is None or result.value < best.value:
+        best = result
+    population *= 2
+
+print(f"best value: {best.value:.6f}")
+```
+
+<!-- output: bindings/python/examples/cma_es_restarts.py -->
+```text
+population   8: 4.888516 after 1225 evaluations
+population  16: 4.974790 after 1825 evaluations
+population  32: 1.989918 after 3137 evaluations
+population  64: 0.994959 after 4865 evaluations
+population 128: 0.000000 after 6785 evaluations
+best value: 0.000000
+```
 
 ## Hessians, metric tensor and natural gradient
 

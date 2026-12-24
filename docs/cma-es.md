@@ -143,8 +143,10 @@ Only the penalty solved every case.
 - Without the fourth test, the unbounded cost `f(x) = x_0` ran until `σ` was `3e95`.
 - `Diverged` can also mean that `initial_step` was far too small; the rustdoc says so. The
   new variant breaks exhaustive matches: a minor release at 0.x, named in the changelog.
-- With a noisy cost no tolerance is met in practice, so `max_evaluations` ends the run.
-  Its default is large (21 588 for 4 parameters): the guide sets it for shot-based costs.
+- With a noisy cost the tolerances cannot tell when noise hides all progress: a run goes on
+  for long and then ends with `RoundingErrors` or even `StepTolerance` (corrected in step 4,
+  see the delivery record). The default of `max_evaluations` is large (21 588 for 4
+  parameters): the guide sets it for shot-based costs.
 
 ## D5. The returned point
 
@@ -259,7 +261,8 @@ taken.
 |---|---|---|
 | 1 | #492 / #493 | This record with the owner's decisions. |
 | 2 | #494 / #495 | `fixtures/scipy/cma_es.json` and its generator (D6): 9 cases, all whole runs. |
-| 3 | #496 | `CmaEs` in Rust with its tests (D1 to D5) and `StopReason::Diverged`. |
+| 3 | #496 / #497 | `CmaEs` in Rust with its tests (D1 to D5) and `StopReason::Diverged`. |
+| 4 | #498 | `method="cma_es"` in Python (D7), the VQE runs in both examples (D8), a restart example and the guide. |
 
 **The fixture (step 2).** Sphere, ellipsoid and Rosenbrock with 2 and 5 parameters each,
 one parameter, a corner minimum in a box (3 parameters) and a run stopped by
@@ -337,3 +340,31 @@ Choices the design leaves open:
 the window, the tests for `Diverged` and `RoundingErrors`, the clipping of the points and of
 the mean, the ranking of equal costs, `δ(h_σ)`, the exponent of `h_σ`, the cap of the step's
 growth). The last two passed every whole run of the fixture and have tests of their own.
+
+**Python and the examples (step 4).**
+
+- `population` and `max_evaluations` take `None` for their defaults, as in Rust. `bounds=None`
+  is refused, as for every other method.
+- D8's exact run takes 961 evaluations from the examples' start with seed 0; 20 seeds took
+  897 to 1089 and came within `2.2e-15` of −√2. In 500 reruns with every energy changed by
+  at most one unit in the last place the count stayed 961, so the examples print it.
+- D8's shot-based run uses a population of 24, a limit of 600 evaluations (578 are used,
+  601 by the SPSA run beside it) and `return_mean`. The last evaluation is then the returned one, so the
+  printed standard error belongs to the printed estimate. Over 40 seeds of this one problem
+  the median of the reported value minus the exact minimum was `+3.1e-3` with `return_mean`
+  and `−3.5e-2` without it: the bias of D5.
+- **D4's note on noisy costs was wrong and is corrected**, in the rustdoc of `CmaEs` too. It
+  said that no tolerance is met in practice, so `max_evaluations` ends the run. With the
+  default limit it did not: the shot-based VQE (4000 shots, population 8) ended with
+  `"rounding_errors"` for all 40 seeds, after 5266 to 9826 evaluations of 21 588. With 1000 shots 2 of 12 runs, and on a noisy
+  sphere with 2 parameters 28 of 60, ended with `"step_tolerance"` and `converged=True`.
+  Among random rankings the step and `C` drift until one of D4's tests holds. D4's advice
+  to set the limit stands, and the guide gives this reason for it.
+- The restart loop of owner decision 4 is an example of its own,
+  `bindings/python/examples/cma_es_restarts.py`, on the Rastrigin function of "Local
+  minima" above. With the binding, populations of 8, 32 and 128 found the global minimum
+  in 0, 6 and 17 of 20 runs (16 and 64: 0 and 10).
+- **Mutation checks.** 17 mutations of the binding (each of the eight options ignored, two
+  pairs of options exchanged, `None` refused, an unknown option accepted, the default of
+  `jac`, the name of the reason and the two messages that list the methods) each fail a
+  test.
