@@ -252,3 +252,65 @@ taken.
 5. **The new stop reason.** (a) `Diverged`, which breaks exhaustive matches as M29's
    reasons did. (b) Reuse `RoundingErrors`, which would name the wrong cause.
    *Decided: (a).*
+
+## Delivery record
+
+| Step | Issue / PR | What landed |
+|---|---|---|
+| 1 | #492 / #493 | This record with the owner's decisions. |
+| 2 | #494 | `fixtures/scipy/cma_es.json` and its generator (D6): 9 cases, all whole runs. |
+
+**The fixture (step 2).** Sphere, ellipsoid and Rosenbrock with 2 and 5 parameters each,
+one parameter, a corner minimum in a box (3 parameters) and a run stopped by
+`max_evaluations`; 16 to 276 generations.
+
+| Check | Limit | Worst case |
+|---|---|---|
+| State against `purecma`'s `tell`, with `purecma`'s formulas | `1e-10` | `4.3e-12` |
+| Run with LAPACK's `eigh` in place of Jacobi | `1e-12` | `3.2e-14` |
+| 40 reruns with every cost moved by at most one unit in the last place | `1e-12` | 0 |
+
+`h_σ` is 0 in some generation of 5 cases, so that branch is in the fixture. The draws are
+bit for bit those of `qcore_sim::SeededRng` with the same polar method in Rust.
+
+**Read in the sources.**
+
+- The generation just drawn counts in the exponent `2(g + 1)` of `h_σ`: it is 2 in the
+  first generation. Figure 6, which counts from 1, can be read as one more; the tutorial's
+  own code (Appendix C) and `purecma` settle it.
+- Beyond the three places of D2, `purecma`'s class `CMAES` leaves the negative weights
+  out: its parameters take `RecombinationWeights` as an argument that the class does not
+  pass. The comparison builds them with it. `purecma` also samples by `B D z` and skips
+  some eigendecompositions; neither is part of `tell` as compared.
+
+**Departures and additions.**
+
+- The reference computes on Python floats, not NumPy arrays, with its own Jacobi solver.
+  So the file does not depend on the BLAS kernel NumPy picks; NumPy gives the `eigh` of the
+  probe.
+- `purecma` gets each point relative to the mean. It computes `y = (x − m)/σ`, which loses
+  its digits as `σ` falls: with the points themselves the states drift apart by up to
+  `1.6e-5` late in a run. For the same reason the Rust code must keep `y_k` from step 1 of
+  D2 and not recompute it from `x_k`.
+- The ellipsoids have condition `1e4`. At `1e6`, as in D2's comparison, `purecma`'s
+  eigensolver is not accurate enough for the smallest eigenvalue, and `p_σ` differs by
+  `1.6e-10`; with the Jacobi solver in its place the difference was `2.4e-15`.
+- Every cost is 0 at its minimum. With another minimum value the last costs differ by a few
+  units in the last place, rounding decides the ranking, and the generator refuses the case.
+- The probes' limit is `1e-12`, a margin to the Rust test's `1e-10`.
+- The fixture also holds the weights and rates of each case.
+
+**What the tolerance tests use** (D4 leaves it open). `ValueTolerance` takes the costs
+without the penalty and needs a full window of generations; the tests run in the order of
+D4's table; a spare normal number carries over to the next generation.
+
+**For step 3.** `serde_json` without its `float_roundtrip` feature reads about one number in
+eight of the draws one unit in the last place off. That is far below the tolerance, but a
+bitwise comparison with the file would fail.
+
+**Mutation checks (step 2).** 14 mutations of the reference (among them the negative
+weights, the factor of (46), `h_σ`, `δ(h_σ)`, the rank-one and rank-µ terms, the whitening
+in (43), the bound (51), the exponent's cap and the ranking) each fail the `purecma`
+comparison. Sampling by `B D z` fails the LAPACK probe. **Not covered by `purecma`:** the
+three formulas of D2 where it differs (read against the tutorial's Table 1 and Appendix C),
+the penalty of D3, the termination of D4 and the draws.
