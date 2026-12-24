@@ -1,18 +1,19 @@
 //! Optimizers for variational algorithms (`docs/optimizers.md`,
 //! `docs/optimizer-extensions.md`, `docs/natural-gradient-newton.md`): gradient descent
 //! with momentum, Adam, L-BFGS, SPSA, Nelder–Mead, COBYLA with inequality constraints
-//! (`docs/cobyla-constraints.md`), quantum natural gradient and damped Newton behind one
-//! [`Optimizer`] interface over a cost function.
+//! (`docs/cobyla-constraints.md`), CMA-ES (`docs/cma-es.md`), quantum natural gradient and
+//! damped Newton behind one [`Optimizer`] interface over a cost function.
 //!
 //! Every optimizer is single-threaded sequential `f64` arithmetic in a fixed order, so
-//! the same cost function, start and options give the same result bit for bit. SPSA's
-//! only randomness is its own [`SeededRng`].
+//! the same cost function, start and options give the same result bit for bit. The
+//! only randomness of SPSA and CMA-ES is their own [`SeededRng`].
 
 use crate::linalg;
 use crate::metric::MetricApprox;
 use qcore_sim::{Hessian, SeededRng};
 use std::fmt;
 
+mod cma_es;
 mod cobyla;
 mod dcsrch;
 mod icans;
@@ -21,6 +22,7 @@ mod newton_cg;
 mod qn_spsa;
 mod trust_ncg;
 
+pub use cma_es::CmaEs;
 pub use cobyla::{Cobyla, Constraints};
 pub use icans::Icans;
 pub use lbfgsb::LbfgsB;
@@ -234,17 +236,20 @@ impl From<Hessian> for Evaluation {
 pub enum StopReason {
     /// The optimizer's gradient test (see its `gradient_tolerance`).
     GradientTolerance,
-    /// `|f_k − f_{k−1}| ≤ value_tolerance · max(1, |f_k|)`.
+    /// `|f_k − f_{k−1}| ≤ value_tolerance · max(1, |f_k|)`. CMA-ES: the costs of the last
+    /// generations lie within `value_tolerance` (see [`CmaEs`]).
     ValueTolerance,
     /// The iteration limit, or (L-BFGS) a line search that found no acceptable step.
     MaxIterations,
     /// Nelder–Mead: the simplex is within `xatol` of its best vertex in every component
     /// and its values within `fatol` of the best value.
     SimplexTolerance,
-    /// Nelder–Mead and COBYLA: the next evaluation would pass `max_evaluations`.
+    /// Nelder–Mead and COBYLA: the next evaluation would pass `max_evaluations`. CMA-ES:
+    /// the next generation would.
     MaxEvaluations,
     /// Newton-CG: the step just taken has `‖Δx‖₁ ≤ P · step_tolerance` (SciPy's `xtol`
-    /// test, `docs/newton-cg-lbfgsb.md` D1).
+    /// test, `docs/newton-cg-lbfgsb.md` D1). CMA-ES: every parameter's standard deviation
+    /// is below `step_tolerance`.
     StepTolerance,
     /// The next iteration's requested shots would pass the optimizer's `shot_budget`
     /// (`docs/shot-aware-optimization.md` D6).
@@ -255,8 +260,13 @@ pub enum StopReason {
     /// COBYLA: the trust region reached `final_radius`, but no evaluated point is within
     /// the feasibility tolerance.
     Infeasible,
-    /// COBYLA: rounding errors damaged the simplex, or a step is NaN.
+    /// COBYLA: rounding errors damaged the simplex, or a step is NaN. CMA-ES: the
+    /// covariance is too ill-conditioned to go on.
     RoundingErrors,
+    /// CMA-ES: the standard deviation grew to `1e4` times `initial_step`
+    /// (`docs/cma-es.md` D4). The cost has no minimum, or `initial_step` was far too
+    /// small.
+    Diverged,
 }
 
 /// One entry of [`OptimizeResult::history`].
