@@ -18,6 +18,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   Godot extension for WebAssembly and `tools/export_dungeon_web.py` exports
   `examples/dungeon` as a web page. The same seed and inputs give the same run file as on the
   desktop (#508)
+- The browser dungeon as a release archive, with the command that serves it, a guide for
+  players and the licences of everything in it, and a guide page for the browser with a tested
+  JavaScript example (M32, `docs/webassembly.md` D6) (#510)
 
 ## [0.22.0] — 2026-12-24
 

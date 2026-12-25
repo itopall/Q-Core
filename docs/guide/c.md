@@ -283,4 +283,4 @@ proves is described in [Log and replay](director.md#log-and-replay).
 - The ABI may change between Q-Core versions; `QCORE_ABI_VERSION` tells when it did.
 - CI builds the library and runs the example on Linux x86-64 only.
 
-Next: [Rust](rust.md).
+Next: [In a web browser](web.md).

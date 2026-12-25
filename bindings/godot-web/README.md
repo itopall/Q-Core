@@ -41,6 +41,10 @@ python3 tools/export_dungeon_web.py --godot /path/to/Godot_v4.8-stable_linux.x86
 python3 -m http.server --bind 127.0.0.1 --directory bindings/godot-web/target/dungeon-web 8000
 ```
 
+The script also writes the release archive, `qcore-dungeon-web-<version>.zip`, and its SHA-256
+sum to `bindings/godot-web/target/`: the page, a `README.txt` for players and the licences of
+everything in the page.
+
 Then open <http://localhost:8000>. The script downloads one export template (11 MB) out of
 Godot's archive and checks its SHA-256 sum. It keeps the template and Godot's settings under
 `target/`, so the editor's own are not touched.

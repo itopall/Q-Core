@@ -38,6 +38,9 @@ stairs down heals 3 HP, up to the maximum of 10 ("You catch your breath"); other
 only a potion restores HP, and potions are easy to forget: the side panel counts them,
 and **P** drinks one. The project's README lists every tile, item and key.
 
+To play it in a browser instead, without building anything, see
+[In a web browser](web.md#play-the-dungeon).
+
 ## What the director decides
 
 Every decision has its own stream key, so adding a chest never changes an enemy's next
@@ -229,7 +232,8 @@ in the project's README.
 - Placeholder art: shapes and text.
 - No sound, no save games, no networking. The run file is the sync format a networked
   game would send.
-- Built and played on Linux only.
+- Built and played on Linux only, on the desktop and in Chromium and
+  Firefox.
 - The storm's decoherence (0.4) is the design's starting value; play drew no complaint
   about it, but no play-test judged it on its own.
 - A careful bot that waits while enemies are near still dies on floor 1 almost every

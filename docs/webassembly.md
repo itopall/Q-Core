@@ -252,6 +252,25 @@ The CI job for the binding comes with step 2 (owner decision 5).
   desktop build's run file.
 - No CI job builds the web export yet.
 
+**Step 4, the release archive and the guide page (#510).** The play-tests and the release are still
+open.
+
+- `tools/export_dungeon_web.py` also writes `qcore-dungeon-web-<version>.zip` (11 MB) and its
+  SHA-256 sum: the page, a `README.txt` for players with the server command, and the licences
+  of Godot, `gdext`, the Rust crates and the standard library, read from the sources the page
+  was built from. The release workflow does not build it; it is attached by hand.
+- The build replaces this machine's directories in the panic messages, and the script refuses
+  a module that still holds the home directory.
+- The guide page is `docs/guide/web.md`. Its example, `bindings/wasm/examples/director.mjs`,
+  runs in the binding's tests.
+- Unpacked and served with the command in its `README.txt`, the archive was played in Chromium
+  and in Firefox 153 (headless), on Linux: the winning run of seed 12 again equals the desktop
+  build's run file in both. In Firefox the replay check, the tamper demo and a saved run that
+  outlives a reload were checked too, and the page asked no other host for anything.
+- Firefox warns that the page uses WebAssembly's older exception instructions, which it calls
+  deprecated. They come with Godot's template and Emscripten's settings.
+- In a page 1024 pixels wide the side panel cuts its longest lines.
+
 ## Owner decisions (2026-12-25)
 
 The owner took the proposed answer to the first five points. The sixth followed the check in
