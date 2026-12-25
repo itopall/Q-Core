@@ -11,7 +11,7 @@ members = [
 ]
 # Bindings build from their own manifests: PyO3 links against Python, Godot needs gdext, and
 # the C ABI needs `unsafe`.
-exclude = ["bindings/python", "bindings/godot", "bindings/c"]
+exclude = ["bindings/python", "bindings/godot", "bindings/c", "bindings/wasm"]
 
 [workspace.package]
 version = "0.22.0"

@@ -7,6 +7,14 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
+  TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
+  `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.
+  Decisions, measurements and director logs equal the native ones on a test script that CI
+  runs in Node (#506)
+
 ## [0.22.0] — 2026-12-24
 
 Milestone M30 ships: CMA-ES, a derivative-free optimizer for costs that are noisy or have
