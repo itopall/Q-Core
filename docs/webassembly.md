@@ -68,8 +68,8 @@ From the source:
 `qcore-ir`, `qcore-sim`, `qcore-rt` and `qcore-director` directly.
 
 The JavaScript side comes from **`wasm-bindgen`** (owner decision 2). It generates the classes,
-the string and array copies and TypeScript types, and the crate itself can carry
-`#![forbid(unsafe_code)]` if the macro's output allows it (to check in step 2). The
+the string and array copies and TypeScript types, and the crate itself carries
+`#![forbid(unsafe_code)]`. The
 alternative, exported C-style functions with hand-written JavaScript, adds no dependency but
 needs a third exception for `unsafe` in `docs/DESIGN.md`.
 
@@ -93,6 +93,12 @@ Rules:
 - **Names, not codes,** for gates, events and intents, as in Godot. JavaScript has no
   constants checked at compile time, and the TypeScript types can list the names.
 - **At most 20 qubits**, as in the C binding.
+- **Nothing is converted.** With typed parameters JavaScript would turn `-1` into qubit
+  4294967295, `null` into a magnitude of 0 and `2n ** 64n` into the seed 0. Every argument
+  therefore arrives as a plain value and is checked: type, whole number, range.
+- **`generateWorld` returns a `Map`** from factor name to boolean, in the order given. An
+  object would lose a factor named `__proto__`. `rollLoot` takes weights and returns an
+  index, as in C; `measure` returns 0 or 1.
 - **Errors are thrown** as `Error` with a `code` property that uses the names of
   `docs/c-abi.md` D4, without the ones about pointers, buffers and panics. A refused call
   leaves the object as it was.
@@ -192,6 +198,24 @@ The existing workspace checks run unchanged.
 4. The page, the play-tests, the guide page and a minor release.
 
 The CI job for the binding comes with step 2 (owner decision 5).
+
+## Delivery record
+
+**Step 2, the binding (#506).**
+
+- The surface is that of D2, plus `version()`. The package is 1.1 MB of WebAssembly, 261 kB
+  with `gzip -9`, and 24 kB of JavaScript.
+- `wasm-bindgen` brings `js-sys` with it; both are dependencies of `bindings/wasm` only.
+- The parity script covers registers of 1, 3 and 17 qubits, 64 seeds of a Bell pair, and 12
+  floors of director calls. Refused calls run before every step of a second script, which
+  must end like an undisturbed one.
+- **Mutation checks.** 15 mutations of the binding each fail a test: the three named under
+  "Tests (implementation)" that concern it, and twelve more (the seed's range unchecked,
+  fractions accepted, an index that wraps at 2^32, 30 qubits allowed, real and imaginary
+  parts swapped, the ends of a link swapped, the replay line off by one, a refused `measure`
+  that draws, `null` links accepted, the luck negated, the pack strength and the decoherence
+  ignored).
+- A call on a freed object throws `wasm-bindgen`'s own error, which has no `code`.
 
 ## Owner decisions (2026-12-25)
 

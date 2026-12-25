@@ -148,6 +148,48 @@ jobs:
           "$RUNNER_TEMP/cbindgen" --config cbindgen.toml --crate qcore-c --lockfile Cargo.lock --output "$RUNNER_TEMP/qcore.h"
           diff -u include/qcore.h "$RUNNER_TEMP/qcore.h"
 
+  wasm:
+    name: WebAssembly module
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # The version of `wasm-bindgen` in bindings/wasm/Cargo.toml.
+      WASM_BINDGEN_NAME: wasm-bindgen-0.2.131-x86_64-unknown-linux-musl
+      WASM_BINDGEN_URL: https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131
+      WASM_BINDGEN_SHA256: 98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            bindings/wasm/target
+          key: wasm-${{ runner.os }}-${{ hashFiles('bindings/wasm/Cargo.lock') }}
+          restore-keys: wasm-${{ runner.os }}-
+      - name: wasm-bindgen (pinned)
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/wasm-bindgen.tar.gz" "$WASM_BINDGEN_URL/$WASM_BINDGEN_NAME.tar.gz"
+          echo "$WASM_BINDGEN_SHA256  $RUNNER_TEMP/wasm-bindgen.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/wasm-bindgen.tar.gz" -C "$RUNNER_TEMP"
+      - name: Format
+        run: cargo fmt --manifest-path bindings/wasm/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path bindings/wasm/Cargo.toml --all-targets --locked -- -D warnings
+      # Runs the module in the runner's own Node.
+      - name: Test
+        run: |
+          node --version
+          WASM_BINDGEN="$RUNNER_TEMP/$WASM_BINDGEN_NAME/wasm-bindgen" cargo test --manifest-path bindings/wasm/Cargo.toml --locked
+
   godot:
     name: Godot extension
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false

@@ -1,0 +1,24 @@
+[package]
+name = "qcore-wasm"
+description = "WebAssembly module for Q-Core's interactive session and quantum director (built with wasm-bindgen)."
+version = "0.22.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/itopall/Q-Core"
+
+# Standalone, like the other bindings: the root workspace needs no wasm-bindgen.
+[workspace]
+
+[lib]
+name = "qcore_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+js-sys = "0.3"
+qcore-director = { path = "../../crates/qcore-director" }
+qcore-ir = { path = "../../crates/qcore-ir" }
+qcore-rt = { path = "../../crates/qcore-rt" }
+qcore-sim = { path = "../../crates/qcore-sim" }
+# The `wasm-bindgen` command-line tool must have exactly this version.
+wasm-bindgen = "=0.2.131"

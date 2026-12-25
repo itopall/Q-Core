@@ -138,7 +138,7 @@ play-test skipped it, so whether the Noise chapter reads to a player is unchecke
 - One puzzle with twelve levels in four chapters, and only depolarizing noise per gate:
   no idle errors, no readout errors, no rotation gates (`docs/game-noise.md`).
 - Unplayed by a person; the headless check is the only evidence for the window.
-- No Unity or WebAssembly binding. Other engines can use the [C library](c.md), which has
+- No Unity binding. Other engines can use the [C library](c.md), which has
   no circuit puzzle.
 - Linux only has been built and loaded.
 

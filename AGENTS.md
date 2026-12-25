@@ -26,6 +26,7 @@ quantum advantage.
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
 | `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session` and `Director`; `unsafe` only in `raw` and the exported functions |
+| `bindings/wasm` | WebAssembly module (wasm-bindgen; own manifest, outside the workspace): JavaScript classes over `Session` and `Director`; every argument is checked in `input`; no `unsafe` |
 | `examples/c-director` | C program over `qcore.h`, run by `bindings/c/tests/c_program.rs` and shown in `docs/guide/c.md`; its output is in `director.expected.txt` |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
@@ -87,6 +88,15 @@ cargo fmt --manifest-path bindings/c/Cargo.toml --check
 (cd bindings/c && cbindgen --config cbindgen.toml --crate qcore-c --lockfile Cargo.lock --output include/qcore.h --verify)
 ```
 
+When `bindings/wasm` or anything it exposes changes, also run (setup in
+`bindings/wasm/README.md`):
+
+```bash
+cargo test --manifest-path bindings/wasm/Cargo.toml
+cargo clippy --manifest-path bindings/wasm/Cargo.toml --all-targets -- -D warnings
+cargo fmt --manifest-path bindings/wasm/Cargo.toml --check
+```
+
 When `bindings/godot`, the crates it exposes or its two example projects change, also run
 (the headless checks need Godot 4.8; steps in each project's `README.md`):
 
@@ -98,8 +108,8 @@ cargo fmt --manifest-path bindings/godot/Cargo.toml --check
 
 ## CI and Actions minutes
 
-`.github/workflows/ci.yml` runs the same checks (jobs `rust`, `python`, `c` and
-`godot`) on non-draft pull requests that touch code, examples, fixtures, tools, the user
+`.github/workflows/ci.yml` runs the same checks (jobs `rust`, `python`, `c`,
+`wasm` and `godot`) on non-draft pull requests that touch code, examples, fixtures, tools, the user
 guide or the workflow. The
 repository is public, so standard runners cost no Actions minutes, but every run
 takes about 12–23 minutes:
@@ -110,7 +120,7 @@ takes about 12–23 minutes:
 - Rerun a failed job only after a fix, or once for a documented flaky failure.
 - Triggers, `paths`, `concurrency` and `timeout-minutes` change only with the
   owner's approval. Actions stay pinned to commit SHAs and
-  downloaded tools (`cbindgen`, Godot) to SHA-256 sums.
+  downloaded tools (`cbindgen`, `wasm-bindgen`, Godot) to SHA-256 sums.
 
 Report both the local runs and the CI result in the PR.
 
