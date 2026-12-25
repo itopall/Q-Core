@@ -1,0 +1,16 @@
+# Cargo reads this file only when it runs inside bindings/godot-web.
+
+[build]
+target = "wasm32-unknown-emscripten"
+
+[target.wasm32-unknown-emscripten]
+rustflags = [
+    # Godot's main module loads the extension as a side module.
+    "-C", "link-args=-sSIDE_MODULE=2",
+    "-Z", "default-visibility=hidden",
+    "-Z", "link-native-libraries=no",
+]
+
+[unstable]
+# The standard library must be built with the flags above.
+build-std = ["std", "panic_abort"]

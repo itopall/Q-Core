@@ -22,6 +22,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `bindings/godot` | Godot 4 extension (GDExtension, gdext) for `Session`, the circuit puzzle and `QCoreDirector`, built with cargo (outside the Cargo workspace) |
 | `bindings/c` | C ABI: shared library and `qcore.h` for the interactive `Session` and the quantum `Director` (outside the Cargo workspace) |
 | `bindings/wasm` | WebAssembly module with JavaScript classes for the interactive `Session` and the quantum `Director`, made with wasm-bindgen (outside the Cargo workspace) |
+| `bindings/godot-web` | WebAssembly build of the Godot extension, for web exports of Godot projects (outside the Cargo workspace) |
 | `examples/godot-puzzle` | Godot 4 project: the circuit puzzle campaign on the extension, with a headless check |
 | `examples/dungeon` | Godot 4 project: a turn-based roguelike run by `QCoreDirector` (M20, rebalanced in M26), with a headless check |
 | `examples/c-director` | C program: one dungeon floor run by the director through `qcore.h`, with replay |

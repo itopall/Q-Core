@@ -27,6 +27,7 @@ quantum advantage.
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
 | `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session` and `Director`; `unsafe` only in `raw` and the exported functions |
 | `bindings/wasm` | WebAssembly module (wasm-bindgen; own manifest, outside the workspace): JavaScript classes over `Session` and `Director`; every argument is checked in `input`; no `unsafe` |
+| `bindings/godot-web` | WebAssembly build of `bindings/godot` for Godot web exports (own manifest, pinned nightly and gdext commit); no code of its own. `tools/export_dungeon_web.py` exports `examples/dungeon` with it |
 | `examples/c-director` | C program over `qcore.h`, run by `bindings/c/tests/c_program.rs` and shown in `docs/guide/c.md`; its output is in `director.expected.txt` |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
@@ -104,6 +105,13 @@ When `bindings/godot`, the crates it exposes or its two example projects change,
 cargo test --manifest-path bindings/godot/Cargo.toml
 cargo clippy --manifest-path bindings/godot/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path bindings/godot/Cargo.toml --check
+```
+
+When `bindings/godot-web`, `bindings/godot` or `examples/dungeon` changes, also export the
+dungeon and play a turn in a browser (setup in `bindings/godot-web/README.md`):
+
+```bash
+python3 tools/export_dungeon_web.py --godot <Godot 4.8 binary>
 ```
 
 ## CI and Actions minutes

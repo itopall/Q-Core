@@ -32,6 +32,10 @@ player never sees a qubit. Design: [`docs/dungeon.md`](../../docs/dungeon.md)
 2. Open `examples/dungeon/project.godot` in **Godot 4.8** (or later) and run the
    main scene (`scenes/main.tscn`).
 
+To play it in a browser instead, export it with `tools/export_dungeon_web.py`; the setup is in
+[`bindings/godot-web`](../../bindings/godot-web/README.md). Runs are then saved in the
+browser's own storage.
+
 ## How to play
 
 - Arrows or WASD move one tile. Each key press is one turn.

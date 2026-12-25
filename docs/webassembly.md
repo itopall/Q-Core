@@ -1,12 +1,13 @@
 # WebAssembly binding and a browser dungeon (M32): design record
 
 **Status:** approved by the owner (#504) with the proposed answer to each open point
-(recorded at the end).
+(recorded at the end). The check of the Godot web export succeeded, and the owner chose it
+for the game (decision 6). That replaces D4 and parts of D3, D5 and D6, as marked there.
 
 **Goal.** Q-Core runs in a browser, and a person can play a game built on it with
 nothing to install. M32 adds `bindings/wasm`, a JavaScript module over the `Session`
-and `Director` operations that the Godot and C bindings already offer, and
-`examples/web-dungeon`, a browser version of the dungeon (`docs/dungeon.md`).
+and `Director` operations that the Godot and C bindings already offer, and a browser version
+of the dungeon (`docs/dungeon.md`), exported from the Godot project.
 
 **Why now.** The games have been tried only on Linux, by one person, and each needs a Rust
 build and Godot. WebAssembly was kept out of M18, M26 and M31 as scope, not for a technical
@@ -14,9 +15,9 @@ reason on record.
 
 **Out of scope.** Threads and SIMD in WebAssembly; the circuit puzzle; OpenQASM input;
 `run` and `Counts`; noise models beyond the director's own decoherence, and the other
-engines; gradients and optimizers; an npm package; a web export of the Godot projects,
-apart from the short check in D3; Unity; touch controls; run files exchanged with the Godot dungeon (D4); any change to the
-IR, the backends, the director or the existing bindings.
+engines; gradients and optimizers; an npm package; a web export of the puzzle project;
+Unity; touch controls; any change to the IR, the backends, the director or the existing
+bindings.
 
 ## What was tried
 
@@ -115,14 +116,40 @@ Rules:
 | B. Circuit puzzle | a view only: the rules are in `qcore-game` | least work | the owner skipped it as a game nobody would play (`docs/game-noise.md`) |
 | C. Godot web export | no second copy of the rules | same game, same code | needs `gdext`'s WebAssembly support and an Emscripten toolchain; not tried |
 
-*Decided: A* (owner decision 1). The goal is a person who plays, which rules out B. C gets a
-short check before step 3 starts, because it would remove the duplicate; it was not tried here.
+*First decided: A*, after a short check of C (owner decision 1). The goal is a person who
+plays, which rules out B.
 
-The rules are plain JavaScript modules with no page access, split from the view as in
-`docs/dungeon.md` D2, so that Node can test them. The view is one page with a canvas. No
-framework and no asset files.
+*Decided after the check: C* (owner decision 6).
 
-## D4. The rules are the same, the maps are not
+**The check.** Godot 4.8, Emscripten 6.0.12, Rust nightly 2026-12-25 and `gdext` at
+`0d0db0a`, in Chromium on Linux:
+
+| Question | Result |
+|---|---|
+| Does the extension compile? | Not with `gdext` 0.5.6, which stops on an alignment assertion (godot-rust/gdext#1731). With the fix from its main branch, yes, with no change to Q-Core |
+| Does the game run? | Yes: a run of 116 turns from floor 1 to the win, saving, the replay check and the tamper demo |
+| Is it the same game? | Yes, on three runs of seed 12 (12, 96 and 116 turns): the run files equal the desktop build's byte for byte |
+| How large is the page? | 41 MB, 11 MB with `gzip -9`. Godot is 36 MB of it, the extension 1.3 MB (0.4 MB) |
+| Threads? | None. The export is single-threaded, so the server needs no special headers |
+
+Not tried: Firefox, Safari and phones.
+
+**The build.** `bindings/godot-web` links `bindings/godot` as a WebAssembly side module. It
+has its own lock file, a pinned nightly and the pinned `gdext` commit, so the desktop build
+keeps stable Rust and the released `gdext`. `tools/export_dungeon_web.py` builds it, fetches
+the export template and writes the page.
+
+**The price.** The page is about 40 times the size of `bindings/wasm`, and cannot be opened
+with a double click (D6). Its toolchain is experimental: `gdext` says so of its WebAssembly
+support, and past nightlies have broken it. Hence the pins.
+
+`bindings/wasm` stays as it is, for pages and Node programs without Godot.
+
+## D4. The rules are the same, the maps are not (withdrawn)
+
+*Withdrawn with owner decision 6.* The web game is the Godot game: the same seed gives the
+same map, and run files are interchangeable between builds of the same Godot and Q-Core
+versions. The text below describes the JavaScript version that was not built.
 
 - Enemies, items, events, magnitudes, factors and pack strengths take the values of dungeon
   rules 3. Stream keys are the same.
@@ -139,8 +166,7 @@ framework and no asset files.
 **Within one build of the module.** WebAssembly fixes the result of every `f64` operation
 except the bit pattern of NaN, and the mathematics functions are compiled into the module
 instead of coming from the browser. The same `.wasm` file should therefore give the same
-bits in every browser. The page must not use `Math.random`, the clock, or `Math.sin` and its
-relatives in the rules.
+bits in every browser.
 
 **Against the native build.** Equal bits are not promised. The mathematics functions come
 from the platform's library natively and from Rust's own port in WebAssembly, and they do
@@ -162,9 +188,10 @@ to the GitHub release as an archive (owner decision 4). GitHub Pages is decided 
 owner has played it locally. Pages makes the game public under the owner's account
 and needs a deployment workflow with write permissions beyond today's `contents: read`.
 
-Browsers refuse to load modules and `.wasm` files from a page opened from disk, so the
-archive holds one HTML file with the scripts and the module inside it. Step 4 checks that it
-opens with a double click; this was not tried.
+Browsers refuse to load modules and `.wasm` files from a page opened from disk. The first
+plan was one HTML file with everything inside it. With a Godot export of 41 MB (D3) the
+archive holds the exported files instead, with the one command that serves them locally
+(owner decision 6).
 
 The page loads nothing from other hosts, sends nothing and has no analytics.
 
@@ -176,14 +203,12 @@ The page loads nothing from other hosts, sends nothing and has no analytics.
 - **Refusals.** An unknown name, a wrong count, a qubit out of range, 21 qubits, a number
   where a `BigInt` belongs and a tampered log each give their code, and the object then
   continues as if the call had not been made.
-- **Game rules in Node.** The checks of `docs/dungeon.md` D7: the same seed and inputs give
-  the same log twice, another seed gives another log, a tampered log is refused at its line,
-  and scripted runs reach a win and a loss.
-- **Browser.** The page loads and plays one turn in Chromium and in Firefox. By hand unless
-  the owner wants a browser in CI.
-- **Mutation checks.** Each must fail a test: a seed passed through a number; two event names
-  swapped; enemies acting in another order; the map seed ignoring the floor; `probabilities`
-  reversed.
+- **Game rules.** They are the Godot project's, covered by its headless check.
+- **Browser.** The page loads and plays in Chromium and in Firefox, and a run saved in the
+  browser equals the desktop build's for the same seed and inputs. By hand unless the owner
+  wants a browser in CI.
+- **Mutation checks** of the binding. Each must fail a test: a seed passed through a number;
+  two event names swapped; `probabilities` reversed.
 - **Play-test.** The owner plays three runs, and one person who has not seen the project
   plays one from the archive.
 
@@ -194,8 +219,9 @@ The existing workspace checks run unchanged.
 1. This record and the M32 row in `docs/DESIGN.md`.
 2. `bindings/wasm` with the surface of D2 and the parity and refusal tests; layout and
    verification lines in `README.md` and `AGENTS.md`.
-3. The game rules and their Node tests, after the short check of option C.
-4. The page, the play-tests, the guide page and a minor release.
+3. The web build of the Godot extension and the script that exports the dungeon, after the
+   short check of option C.
+4. The release archive, Firefox, the play-tests, the guide page and a minor release.
 
 The CI job for the binding comes with step 2 (owner decision 5).
 
@@ -217,9 +243,19 @@ The CI job for the binding comes with step 2 (owner decision 5).
   ignored).
 - A call on a freed object throws `wasm-bindgen`'s own error, which has no `code`.
 
+**Step 3, the web export (#508).**
+
+- `bindings/godot-web` and `tools/export_dungeon_web.py`, as described in D3. The desktop
+  binding and the game's scripts are unchanged; the project gained the library's web paths and
+  an export preset.
+- The exported page was played in Chromium: the winning run of seed 12 again equals the
+  desktop build's run file.
+- No CI job builds the web export yet.
+
 ## Owner decisions (2026-12-25)
 
-The owner took the proposed answer to each point.
+The owner took the proposed answer to the first five points. The sixth followed the check in
+D3.
 
 1. **Game** (D3). (a) the dungeon in JavaScript; (b) the circuit puzzle; (c) the Godot web
    export, if a check shows that it works. *Decided: (a), after a short check of (c).*
@@ -231,3 +267,6 @@ The owner took the proposed answer to each point.
    Pages in this milestone. *Decided: (a).*
 5. **CI.** A `wasm` job in `ci.yml`, with the `wasm-bindgen` tool pinned to a SHA-256 sum.
    *Decided: yes,* with step 2.
+6. **Game, after the check** (D3). (a) the Godot web export, one copy of the rules, served from
+   a web server; (b) the rules rewritten in JavaScript, a small page. *Decided: (a).* It
+   replaces decision 1, and the single HTML file planned in D6.

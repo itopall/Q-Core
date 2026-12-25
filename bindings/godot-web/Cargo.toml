@@ -1,0 +1,33 @@
+[package]
+name = "qcore-godot-web"
+description = "WebAssembly build of the Q-Core Godot extension, for Godot web exports."
+version = "0.22.0"
+edition = "2021"
+rust-version = "1.94"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/itopall/Q-Core"
+
+# Standalone, and apart from bindings/godot: a web build needs a Rust nightly and a newer
+# gdext than the released one, and the desktop build keeps its own lock file.
+[workspace]
+
+[lib]
+# Godot loads this module as `qcore_godot.wasm`; tools/export_dungeon_web.py renames it.
+name = "qcore_godot_web"
+crate-type = ["cdylib"]
+
+[dependencies]
+qcore-godot = { path = "../godot" }
+# Used for its features only; they apply to the `godot` that qcore-godot builds against.
+godot = { version = "0.5", features = [
+    "api-custom",
+    "experimental-wasm",
+    "experimental-wasm-nothreads",
+    "lazy-function-tables",
+] }
+
+# gdext 0.5.6 does not compile for WebAssembly (godot-rust/gdext#1731). The fix (#1732) is on
+# its main branch only. Remove this section when a release has it.
+[patch.crates-io]
+godot = { git = "https://github.com/godot-rust/gdext", rev = "0d0db0ac0a22dd34a606241f76e3b1ffa64709e9" }

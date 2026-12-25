@@ -14,6 +14,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.
   Decisions, measurements and director logs equal the native ones on a test script that CI
   runs in Node (#506)
+- The dungeon in a browser (M32, `docs/webassembly.md` D3): `bindings/godot-web` builds the
+  Godot extension for WebAssembly and `tools/export_dungeon_web.py` exports
+  `examples/dungeon` as a web page. The same seed and inputs give the same run file as on the
+  desktop (#508)
 
 ## [0.22.0] — 2026-12-24
 
