@@ -267,6 +267,22 @@ fn results_and_logs_equal_the_rust_api() {
     assert_eq!(Director::replay(&own).unwrap(), report);
 }
 
+/// The example, copied beside the package as its import expects, prints what the guide shows.
+#[test]
+fn the_example_prints_its_expected_output() {
+    let root = Path::new(ROOT).join("examples");
+    let directory = Path::new(TMP).join("examples");
+    package();
+    std::fs::create_dir_all(&directory).unwrap();
+    let script = directory.join("director.mjs");
+    std::fs::copy(root.join("director.mjs"), &script).unwrap();
+    let expected = std::fs::read_to_string(root.join("director.expected.txt")).unwrap();
+    assert_eq!(
+        run_ok(Command::new(tool("NODE", "node")).arg(script)),
+        expected
+    );
+}
+
 #[test]
 fn refused_calls_have_their_code_and_change_nothing() {
     assert_eq!(run_ok(&mut node("refusals.mjs")), "refusals ok\n");

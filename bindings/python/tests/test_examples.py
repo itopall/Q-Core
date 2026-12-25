@@ -1,11 +1,12 @@
 """Runs the examples in `bindings/python/examples/` and checks the user guide shows them.
 
-Every Python, Rust or C block in `docs/guide/*.md`, `README.md` and
+Every Python, Rust, C or JavaScript block in `docs/guide/*.md`, `README.md` and
 `bindings/c/README.md` must be a verbatim copy of an example file, and every output
 shown must be what the example prints (the rules are in `tools/sync_guide.py`, which
 also rewrites the blocks). The Rust examples run in the crates' `tests/examples.rs`.
-The C ones run in `bindings/c/tests/c_program.rs`; here their output is only compared
-with their `.expected.txt` files.
+The C ones run in `bindings/c/tests/c_program.rs` and the JavaScript one in
+`bindings/wasm/tests/node.rs`; here their output is only compared with their
+`.expected.txt` files.
 """
 
 import importlib.util

@@ -1,7 +1,7 @@
 """Keeps the code in the user guide identical to the example files it shows.
 
 Guide pages (`docs/guide/*.md`, `README.md` and `bindings/c/README.md`) never hold
-hand-typed Python, Rust or C. Each such code block follows a marker naming its source,
+hand-typed Python, Rust, C or JavaScript. Each such code block follows a marker naming its source,
 and each shown output follows a marker naming the example that prints it:
 
     <!-- example: bindings/python/examples/first_circuit.py -->
@@ -14,12 +14,13 @@ and each shown output follows a marker naming the example that prints it:
     ...what the example prints...
     ```
 
-The output of a C example is read from the `.expected.txt` file beside it, because
-running it needs the C library; `bindings/c/tests/c_program.rs` checks that the program
+The output of a C or JavaScript example is read from the `.expected.txt` file beside it,
+because running it needs the C library or the WebAssembly package;
+`bindings/c/tests/c_program.rs` and `bindings/wasm/tests/node.rs` check that the program
 prints that text.
 
 `bindings/python/tests/test_examples.py` fails when a block differs from its file or
-output, when a page holds an unmarked Python, Rust or C block, or when an example is
+output, when a page holds an unmarked Python, Rust, C or JavaScript block, or when an example is
 shown on no page. To rewrite the blocks after changing an example (after
 `maturin develop`, see README.md):
 
@@ -38,9 +39,10 @@ RUST_EXAMPLES = [
     for name in ("qcore-rt", "qcore-qasm", "qcore-director")
 ]
 C_EXAMPLES = [ROOT / "examples" / "c-director", ROOT / "bindings" / "c" / "examples"]
+JS_EXAMPLES = ROOT / "bindings" / "wasm" / "examples"
 MARKER = re.compile(r"^<!-- (example|output): (\S+) -->$")
 FENCE = re.compile(r"^```(\w*)$")
-CHECKED_LANGUAGES = ("python", "rust", "c")
+CHECKED_LANGUAGES = ("python", "rust", "c", "js")
 
 
 def pages():
@@ -53,7 +55,8 @@ def examples():
     """Every example the guide must show."""
     rust = [path for folder in RUST_EXAMPLES for path in sorted(folder.glob("*.rs"))]
     c = [path for folder in C_EXAMPLES for path in sorted(folder.glob("*.c"))]
-    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust + c
+    js = sorted(JS_EXAMPLES.glob("*.mjs"))
+    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust + c + js
 
 
 def display(path):
@@ -65,16 +68,16 @@ def display(path):
 
 
 def expected_output(path):
-    """The file with the output of the C example `path`."""
+    """The file with the output of the C or JavaScript example `path`."""
     return path.with_suffix(".expected.txt")
 
 
 def run_example(path):
     """Runs a Python or Rust example as a user would and returns its standard output.
 
-    For a C example, returns its `.expected.txt` file instead.
+    For a C or JavaScript example, returns its `.expected.txt` file instead.
     """
-    if path.suffix == ".c":
+    if path.suffix in (".c", ".mjs"):
         return expected_output(path).read_text(encoding="utf-8")
     if path.suffix == ".py":
         cmd = [sys.executable, "-I", "-W", "error::DeprecationWarning", str(path)]
@@ -159,10 +162,10 @@ def problems(outputs=None):
                 continue
             if block["kind"] == "example":
                 shown.add(path)
-            elif path.suffix not in (".py", ".rs", ".c"):
-                found.append(f"{where}: only Python, Rust and C examples have checked output")
+            elif path.suffix not in (".py", ".rs", ".c", ".mjs"):
+                found.append(f"{where}: only Python, Rust, C and JavaScript examples have checked output")
                 continue
-            elif path.suffix == ".c" and not expected_output(path).is_file():
+            elif path.suffix in (".c", ".mjs") and not expected_output(path).is_file():
                 found.append(f"{where}: {display(expected_output(path))} does not exist")
                 continue
             body = "\n".join(lines[block["start"] : block["end"]])

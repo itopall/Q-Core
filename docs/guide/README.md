@@ -1,8 +1,8 @@
 # Q-Core user guide
 
 Q-Core is a classical quantum-circuit simulator with a Python module (`qcore`), a
-Rust library, and Godot and C bindings for games. This guide shows how to use it; the
-design decisions behind it are in [docs/DESIGN.md](../DESIGN.md).
+Rust library, Godot and C bindings for games, and a JavaScript module. This guide shows
+how to use it; the design decisions behind it are in [docs/DESIGN.md](../DESIGN.md).
 
 1. [Install](install.md) — the Python wheel, or a build from source
 2. [Circuits, counts and seeds](circuits.md) — build a circuit, sample it, read the
@@ -23,14 +23,17 @@ design decisions behind it are in [docs/DESIGN.md](../DESIGN.md).
 11. [A dungeon run by the director](dungeon.md) — a playable Godot roguelike whose
     enemies, floors and loot come from the director, with replay and cheat checks
 12. [Games through C](c.md) — the shared library and `qcore.h`, with a director example
-13. [Rust](rust.md) — the same features from the Rust crates
-14. [Limitations](limitations.md) — what Q-Core does not do
+13. [In a web browser](web.md) — the dungeon as a page to play, and the JavaScript module
+14. [Rust](rust.md) — the same features from the Rust crates
+15. [Limitations](limitations.md) — what Q-Core does not do
 
-Every Python, Rust and C block in this guide is a copy of a file in
+Every Python, Rust, C and JavaScript block in this guide is a copy of a file in
 [`bindings/python/examples/`](../../bindings/python/examples), a crate's `examples/`
-folder or [`examples/c-director/`](../../examples/c-director), and every output shown is
+folder, [`examples/c-director/`](../../examples/c-director) or
+[`bindings/wasm/examples/`](../../bindings/wasm/examples), and every output shown is
 what that file prints. `bindings/python/tests/test_examples.py`, the crates'
-`tests/examples.rs` and `bindings/c/tests/c_program.rs` run them, so the guide
+`tests/examples.rs`, `bindings/c/tests/c_program.rs` and `bindings/wasm/tests/node.rs` run
+them, so the guide
 cannot drift from the code. After changing an example, rewrite the blocks with
 `.venv-fixtures/bin/python -I tools/sync_guide.py`.
 

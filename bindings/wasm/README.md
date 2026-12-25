@@ -30,6 +30,9 @@ ignores it.
 
 ## Use
 
+[`examples/director.mjs`](examples/director.mjs) is a longer example for Node, shown in the
+[user guide](../../docs/guide/web.md).
+
 ```js
 import init, { Session, Director } from "./pkg/qcore_wasm.js";
 

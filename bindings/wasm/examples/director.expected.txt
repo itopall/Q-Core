@@ -1,0 +1,9 @@
+bell pair: equal
+storm: true
+fog: false
+riches: false
+chance to chase: 0.20
+after seeing the player: 0.58
+the rat's intent: Chase
+replay: ok
+changed log: QCORE_REPLAY_MISMATCH at line 7

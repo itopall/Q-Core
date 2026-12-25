@@ -27,8 +27,9 @@ quantum advantage.
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
 | `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session` and `Director`; `unsafe` only in `raw` and the exported functions |
 | `bindings/wasm` | WebAssembly module (wasm-bindgen; own manifest, outside the workspace): JavaScript classes over `Session` and `Director`; every argument is checked in `input`; no `unsafe` |
-| `bindings/godot-web` | WebAssembly build of `bindings/godot` for Godot web exports (own manifest, pinned nightly and gdext commit); no code of its own. `tools/export_dungeon_web.py` exports `examples/dungeon` with it |
+| `bindings/godot-web` | WebAssembly build of `bindings/godot` for Godot web exports (own manifest, pinned nightly and gdext commit); no code of its own. `tools/export_dungeon_web.py` exports `examples/dungeon` with it and writes the release archive |
 | `examples/c-director` | C program over `qcore.h`, run by `bindings/c/tests/c_program.rs` and shown in `docs/guide/c.md`; its output is in `director.expected.txt` |
+| `bindings/wasm/examples` | JavaScript example, run by `bindings/wasm/tests/node.rs` and shown in `docs/guide/web.md`; its output is in `director.expected.txt` |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`
