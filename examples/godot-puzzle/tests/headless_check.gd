@@ -32,6 +32,7 @@ func _run_all() -> void:
 	_check_bad_placements()
 	_check_interference_trap()
 	_check_session_hadamard()
+	_check_session_odds_and_fork()
 	_check_measure_determinism()
 	_check_chapters_and_level_info()
 	_check_noisy_losers()
@@ -225,6 +226,43 @@ func _check_interference_trap() -> void:
 		not r1.has("error") and not r2.has("error") and not bool(eval.get("solved", true)),
 		"interference trap: H H does not solve interference",
 		"r1=%s r2=%s eval=%s" % [str(r1), str(r2), str(eval)]
+	)
+
+
+## Odds, rotations, links and forks reach GDScript with the right types.
+func _check_session_odds_and_fork() -> void:
+	var session := QCoreSession.create(3, 7)
+	var prepared: Dictionary = session.prepare(PackedInt64Array([2, 0]), PackedFloat64Array([5, 3, 2]))
+	_assert_cond(
+		prepared.is_empty()
+		and absf(session.probability(2) - 0.3) < PROB_TOL
+		and absf(session.probability(0) - 0.2) < PROB_TOL,
+		"QCoreSession.prepare sets 50/30/20 odds",
+		"got %s, %s" % [prepared, session.probabilities()]
+	)
+	session = QCoreSession.create(2, 7)
+	session.rotate("RY", 0, 2.0 * asin(sqrt(0.3)))
+	session.apply_gate("CX", PackedInt64Array([0, 1]))
+	_assert_cond(
+		absf(session.probability(1) - 0.3) < PROB_TOL and absf(session.correlation(0, 1) - 1.0) < PROB_TOL,
+		"QCoreSession.rotate and correlation on a linked pair",
+		"p=%f c=%f" % [session.probability(1), session.correlation(0, 1)]
+	)
+	var fork := session.fork(8)
+	fork.measure(0)
+	var settled: float = fork.probability(1)
+	_assert_cond(
+		(settled == 0.0 or settled == 1.0) and absf(session.probability(1) - 0.3) < PROB_TOL,
+		"QCoreSession.fork leaves the original alone",
+		"fork %f, original %f" % [settled, session.probability(1)]
+	)
+	print("Expected engine errors follow: a used qubit, an unknown rotation and one qubit twice.")
+	_assert_cond(
+		fork.prepare(PackedInt64Array([0]), PackedFloat64Array([1, 1])).has("error") == (settled == 1.0)
+		and session.rotate("H", 0, 1.0).has("error")
+		and is_nan(session.correlation(1, 1)),
+		"QCoreSession refuses bad odds, rotations and pairs",
+		"a call was accepted"
 	)
 
 
