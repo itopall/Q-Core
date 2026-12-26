@@ -1,0 +1,185 @@
+# A Session for games in the Godot binding (M33): design record
+
+**Status:** approved by the owner (#512) with the proposed answer to each open point (recorded at
+the end).
+
+**Goal.** A Godot game can set the odds it wants, let a state fade, show how strongly two
+things are linked, save and continue, and run on Windows. The kernel can do most of this
+already; `QCoreSession` does not offer it.
+
+**Why now.** The owner's aim is a desktop game on Steam, and four small 3D prototypes are being
+built on the extension. Today it offers seven gates, `measure`, `reset` and three peeks.
+
+**Out of scope.** The same surface in the C, WebAssembly and Python bindings; the MPS and
+stabilizer engines in Godot; noise models per gate; macOS and consoles; Steam itself; a new
+puzzle gate set; any change to gate matrices, the generator or existing results per seed.
+
+## What was tried
+
+A throwaway crate outside the repository, over the crates of v0.22.0 (`6c4b0f4`), on Linux
+x86-64.
+
+| Question | Result |
+|---|---|
+| Which odds can one qubit get from today's gates? | With up to 8 of `H X Z S T`: 0, 7.3, 14.6, 25, 42.7, 50 % and their complements. Longer sequences give more, but no game can plan with them |
+| Which with `Ry(2·asin(√p))`? | Any: the largest error over p = 0, 0.001, …, 1 is 2.2e-16 |
+| Do weights land on chosen qubits of a wider session? | Yes: `prepare_distribution([5, 3, 2])` on qubits 1 and 3 of 4 gives 0.5, 0.3, 0.2, 0 within 1e-15 |
+| Does a peek change later results? | In rounding only. Peeking after each of 40 gates on 5 qubits changed amplitude bits in all 2000 seeds and a measured outcome in none |
+| What does a copy of a session measure? | The outcome the original would get next, in 1000 of 1000 seeds: it copies the generator too |
+| What does depolarizing one qubit of a linked pair do? | See the table below. It takes no random draw |
+
+A pair prepared with 30 % for `11` and 70 % for `00`, then one qubit depolarized:
+
+| Amount | Odds of that qubit | Odds of its partner | Correlation |
+|---:|---:|---:|---:|
+| 0 | 0.30 | 0.30 | 1.00 |
+| 0.25 | 0.35 | 0.30 | 0.72 |
+| 0.5 | 0.40 | 0.30 | 0.47 |
+| 1 | 0.50 | 0.30 | 0.00 |
+
+From the source:
+
+- `Session` has no save or restore, and neither `SeededRng` nor `StateVector` can be made from a
+  stored state.
+- Gates wait in a queue until a call needs the state, so a session has a pending part as well.
+- `Director::from_log` rebuilds a director from its log. The Godot class offers only `replay`,
+  which checks a log and returns no director. A log of another Q-Core version is refused
+  (`ReplayError::VersionMismatch`).
+- `qcore_game::Gate` is both the puzzle's gate set and the parser of `apply_gate`.
+
+## D1. Gates
+
+- `apply_gate` also takes `Y`, `SDG`, `TDG` and `SWAP`. The binding gets a gate table of its own,
+  so the puzzle's gate set and its levels stay as they are.
+- `rotate(name, qubit, angle)` applies `RX`, `RY`, `RZ` or `P`, in radians and with Qiskit's
+  conventions. An angle that is not finite is refused.
+
+## D2. Odds
+
+`prepare(qubits, weights)` gives a register of `k` qubits the odds `weights[i] / sum`, where bit
+`j` of `i` is `qubits[j]`. "This room 50 %, that one 30 %, the third 20 %" is one call. It uses
+`qcore_director::prepare_distribution`, which has the tests already.
+
+The circuit is right only on qubits in |0⟩. `prepare` therefore refuses a qubit whose probability
+of 1 exceeds 1e-12, and leaves the session as it was. A game calls `reset` first.
+
+## D3. Save and restore
+
+`save()` returns a `PackedByteArray`; `QCoreSession.restore(bytes)` returns a session or `null`.
+The work is in the kernel: `Session::save` and `Session::restore` in `qcore-rt`, over constructors
+from a stored state in `qcore-sim`.
+
+**The state is stored, not the calls.** A list of calls would be small, but it grows with play,
+takes longer to load the longer the game runs, and gives other bits when a later version changes a
+kernel. A stored state loads at once and survives an update of the game.
+
+- **Contents:** a tag, a format version, the engine, the number of qubits, the generator's four
+  words, the amplitudes (or ρ) as little-endian doubles, and a checksum.
+- **Size:** 16 · 2^n bytes for a pure state: 16 KiB at 10 qubits, 16 MiB at 20. For a mixed state
+  (D4) 16 · 4^n: 1 MiB at 8 qubits, 16 MiB at 10.
+- **Promise:** from a `save` on, the original and the restored session give the same bits for the
+  same calls, on one build. `save` runs the queued gates like a peek does, so it can change later
+  amplitudes by rounding, as measured above.
+- **The generator is stored**, so loading a save and repeating the same action gives the same
+  outcome. A player cannot reload until luck turns.
+- **Refused on `restore`:** a wrong tag, an unknown format version, a wrong length (checked before
+  anything is allocated), a wrong checksum, values that are not finite, a norm or trace that is not
+  1 within 1e-9, and a generator of all zeros. The checksum finds damage, not cheating.
+- **Refused on `save`:** sessions with a noise model or a shared classical state, and the MPS and
+  stabilizer engines. The Godot class makes none of them.
+
+`QCoreDirector.from_log(text)` is added too, so a game continues a director from the log it already
+has. The version rule stays: a director's log does not load in a game updated to another Q-Core
+version. The guide says so; a game that updates should save between runs, not inside one.
+
+## D4. States that fade
+
+`QCoreSession.create_mixed(num_qubits, seed)` makes a session on the density matrix, and
+`fade(qubit, amount)` depolarizes one qubit by `amount` in [0, 1]. A guard that was seen becomes
+uncertain again, and a link weakens with time. `amount` 1 forgets the qubit.
+
+- **Why a density matrix:** the odds shown are the average over everything that may have happened,
+  and `measure` draws from exactly those odds. On a pure state a fade would be a hidden random
+  event, and the odds shown afterwards would already know its result.
+- **Limit:** 10 qubits in the binding (16 MiB). The kernel's own limit of 14 needs 4 GiB.
+- `fade` on a session made with `create` is refused, and so is `amplitudes` on a mixed one, as the
+  kernel does (`SimError::MixedState`).
+- In the kernel this is `Session::depolarize`, run as an identity gate with a one-off error.
+
+## D5. Links
+
+`correlation(a, b)` returns the correlation of two qubits' measurement results, from −1 (always
+opposite) through 0 to 1 (always equal), without collapsing. It is 0 when one of them is already
+certain.
+
+It covers what a player can observe by measuring. Two qubits can be entangled and still show 0:
+`CZ` on two qubits in |+⟩ does. The documentation says this where the method is described.
+
+## D6. Looking ahead
+
+`fork(seed)` returns a copy with a generator of its own. A game can show "if you do this, the odds
+become …" by acting on the copy.
+
+The new seed is required. A plain copy would tell the original's next outcomes, as measured above.
+
+## D7. Windows
+
+Nobody has built the extension for Windows, and the owner has no Windows machine at hand. So a CI
+runner is the check:
+
+- a job on GitHub's Windows runner builds the extension with the MSVC toolchain, runs the binding's
+  tests and both headless checks in the pinned Godot 4.8 for Windows;
+- a parity check: one script with committed results gives the same outcomes and director logs on
+  Linux and Windows, and amplitudes within 1e-12. The bits of `sin` and `cos` may differ between
+  platforms (`docs/webassembly.md`), so equal bits are not promised;
+- a save written on Linux, committed as a file, loads on Windows and continues with the same
+  outcomes.
+
+The release gets an archive `qcore-godot-<version>.zip`: an `addons/qcore` folder with the release
+libraries for Linux and Windows, the `.gdextension` file and the licences, `gdext`'s MPL-2.0 notice
+included. A game copies the folder and needs no Rust.
+
+No person will have played on Windows after M33. That needs a player with a Windows machine.
+
+## Tests (implementation)
+
+- **Gates:** each new gate and rotation equals the kernel's bit for bit; `SDG` undoes `S` and `TDG`
+  undoes `T` within 1e-12.
+- **Odds:** `prepare` gives the weights within 1e-12, on qubits out of order too; a used qubit is
+  refused without a change.
+- **Save:** save, restore and continue equals the original bit for bit, at several points of random
+  scripts, with queued gates, for both engines. Every refusal has a test, with each header field
+  damaged once.
+- **Fade:** the table above within 1e-12; odds shown equal the measured frequencies over many seeds
+  within the standard error; no draw is used.
+- **Links:** −1, 0 and 1 on known pairs, 0 for a certain qubit, and the `CZ` case.
+- **Fork:** acting on a fork changes nothing in the original; two forks with one seed agree.
+- **Unchanged:** the existing parity tests, the puzzle's levels and the dungeon's headless check
+  pass as they are.
+- **Mutation checks.** Each must fail a test: the generator left out of a save; the queue not run
+  before a save; the bit order in `prepare` reversed; `fork` that keeps the original's generator;
+  `fade` on the wrong qubit.
+
+## Delivery
+
+1. This record and the M33 row in `docs/DESIGN.md`.
+2. Gates, `prepare`, `correlation` and `fork`.
+3. `save`, `restore` and `QCoreDirector.from_log`.
+4. `create_mixed` and `fade`, with their saves.
+5. The Windows job and the release archive.
+6. The guide page, the changes the prototypes asked for, and a minor release.
+
+Step 2 comes first because the prototypes can use it at once.
+
+## Owner decisions (2026-12-26)
+
+The owner took the proposed answer to every point.
+
+1. **Save** (D3). (a) the state itself; (b) the list of calls, replayed on load. *Decided: (a).*
+2. **Reloading** (D3). (a) the same action after a load gives the same outcome; (b) a fresh draw
+   after each load. *Decided: (a).*
+3. **Fading** (D4). (a) a density matrix, at most 10 qubits; (b) random events on a pure state, more
+   qubits, but odds that give the event away. *Decided: (a).*
+4. **CI** (D7). A Windows job in `ci.yml`, on the same triggers as the others. *Decided: yes.*
+5. **Release archive** (D7). (a) ready libraries for Linux and Windows attached to each release; (b)
+   games build the extension themselves. *Decided: (a).*
