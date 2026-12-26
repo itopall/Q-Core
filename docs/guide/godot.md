@@ -92,6 +92,14 @@ print(puzzle.level_info()["noise"])       # {"one_qubit": 0.1, "two_qubit": 0.1}
 var session := QCoreSession.create(2, 7)  # null (and an engine error) on failure
 session.apply_gate("H", PackedInt64Array([0]))
 print(session.probabilities())
+
+var rooms := QCoreSession.create(3, 7)    # where is the key? 50 %, 30 % or 20 %
+rooms.prepare(PackedInt64Array([0, 1]), PackedFloat64Array([5, 3, 2]))
+rooms.apply_gate("CX", PackedInt64Array([0, 2]))
+print(rooms.correlation(0, 2))            # 1.0: qubit 2 always agrees with qubit 0
+var preview := rooms.fork(1)              # look ahead; `rooms` stays as it is
+preview.measure(0)
+print(preview.probabilities())
 ```
 
 - `QCorePuzzle`: `level_count()`, `chapters()` (an `Array` of
@@ -101,9 +109,11 @@ print(session.probabilities())
   level, `{one_qubit, two_qubit}` on a noisy one), `place(column, qubit, gate, partner)`,
   `clear(column, qubit)`, `evaluate()` and `measure(seed)`.
 - `QCoreSession`: `create(num_qubits, seed)`, `apply_gate(name, qubits)`,
-  `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
+  `rotate(name, qubit, angle)`, `prepare(qubits, weights)` (odds for qubits in |0⟩;
+  `reset` them first), `correlation(a, b)`, `fork(seed)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
   `amplitudes()` (real and imaginary parts in pairs).
-- The gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`.
+- The puzzle's gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`. A session also takes `Y`,
+  `SDG`, `TDG` and `SWAP`, and the rotations `RX`, `RY`, `RZ` and `P` in radians.
 - A call that can fail returns a `Dictionary` with an `error` key (and the engine logs
   the message), or the documented empty value; nothing panics into the engine.
 - A seed is a 64-bit integer, and the same seed with the same placed circuit gives the

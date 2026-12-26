@@ -9,6 +9,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Added
 
+- `QCoreSession` in the Godot binding (M33, `docs/game-session.md`): the gates `Y`, `SDG`, `TDG`
+  and `SWAP`, rotations by an angle (`rotate`), odds set directly (`prepare`), the correlation
+  of two qubits (`correlation`) and a copy to look ahead with (`fork`). `Session::fork` in
+  `qcore-rt` gives the copy a generator of its own (#514)
 - `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
   TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.

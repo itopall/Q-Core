@@ -11,7 +11,7 @@ use qcore_game::{chapters, evaluate as game_evaluate, levels, LevelNoise};
 use qcore_godot::core::{
     seed_from_i64, seed_to_i64, DirectorCore, PuzzleCore, ReplayInfo, SessionCore,
 };
-use qcore_ir::Circuit;
+use qcore_ir::{Circuit, Gate, IrError};
 use qcore_rt::Session;
 use qcore_sim::{NoiseModel, PauliChannel, SimOptions};
 
@@ -458,6 +458,190 @@ fn puzzle_noisy_measure_runs_on_the_levels_density_matrix() {
     );
 }
 
+/// A three-qubit state with no symmetry, so a wrong qubit or sign shows.
+const TILT: [(usize, f64); 3] = [(0, 0.4), (1, 1.1), (2, 2.3)];
+
+#[test]
+fn session_parity_new_gates_and_rotations() {
+    type Push = fn(&mut Circuit) -> Result<&mut Circuit, IrError>;
+    let gates: [(&str, &[usize], Push); 5] = [
+        ("Y", &[1], |c| c.y(1)),
+        ("SDG", &[2], |c| c.gate(Gate::Sdg, 2)),
+        ("TDG", &[0], |c| c.gate(Gate::Tdg, 0)),
+        ("SWAP", &[0, 2], |c| c.swap(0, 2)),
+        ("CX", &[2, 1], |c| c.cx(2, 1)),
+    ];
+    let rotations: [(&str, usize, Push); 4] = [
+        ("RX", 0, |c| c.rx(0.7, 0)),
+        ("RY", 1, |c| c.ry(0.7, 1)),
+        ("RZ", 2, |c| c.rz(0.7, 2)),
+        ("P", 1, |c| c.p(0.7, 1)),
+    ];
+    let mut core = SessionCore::new(3, 5).unwrap();
+    let mut direct = Session::new(3, 5).unwrap();
+    let mut tilt = Circuit::new(3, 0);
+    for (q, angle) in TILT {
+        core.rotate("RY", q, angle).unwrap();
+        core.rotate("RZ", q, angle).unwrap();
+        tilt.ry(angle, q).unwrap().rz(angle, q).unwrap();
+    }
+    direct.apply(&tilt).unwrap();
+    // Both sessions run their queue after every step, so the bits can be compared.
+    assert_f64_slice_bitwise_eq(
+        &core.amplitudes().unwrap(),
+        &flatten_amplitudes(&mut direct),
+        "tilt",
+    );
+    let mut apply = |push: Push| {
+        let mut c = Circuit::new(3, 0);
+        push(&mut c).unwrap();
+        direct.apply(&c).unwrap();
+        flatten_amplitudes(&mut direct)
+    };
+    for (name, qubits, push) in gates {
+        core.apply_gate(name, qubits).unwrap();
+        assert_f64_slice_bitwise_eq(&core.amplitudes().unwrap(), &apply(push), name);
+    }
+    for (name, qubit, push) in rotations {
+        core.rotate(name, qubit, 0.7).unwrap();
+        assert_f64_slice_bitwise_eq(&core.amplitudes().unwrap(), &apply(push), name);
+    }
+}
+
+#[test]
+fn session_inverse_gates_undo() {
+    for (gate, inverse) in [("S", "SDG"), ("T", "TDG"), ("SDG", "S"), ("TDG", "T")] {
+        let mut core = SessionCore::new(1, 0).unwrap();
+        core.rotate("RY", 0, 1.1).unwrap();
+        core.rotate("RZ", 0, 0.3).unwrap();
+        let before = core.amplitudes().unwrap();
+        core.apply_gate(gate, &[0]).unwrap();
+        core.apply_gate(inverse, &[0]).unwrap();
+        for (a, b) in core.amplitudes().unwrap().iter().zip(&before) {
+            assert!((a - b).abs() < 1e-12, "{gate} then {inverse}");
+        }
+    }
+}
+
+#[test]
+fn session_prepare_sets_the_odds_and_leaves_the_rest() {
+    // Out of order: bit 0 of the outcome is qubit 3, bit 1 is qubit 1.
+    let mut core = SessionCore::new(4, 0).unwrap();
+    core.rotate("RY", 2, 0.9).unwrap();
+    let other = core.probability(2).unwrap();
+    core.prepare(&[3, 1], &[5.0, 3.0, 2.0]).unwrap();
+    let mut odds = [0.0; 4];
+    for (i, p) in core.probabilities().unwrap().iter().enumerate() {
+        odds[(i >> 3 & 1) | (i >> 1 & 1) << 1] += p;
+        assert!(i & 1 == 0 || *p == 0.0, "qubit 0 stays in |0⟩");
+    }
+    for (got, want) in odds.iter().zip([0.5, 0.3, 0.2, 0.0]) {
+        assert!((got - want).abs() < 1e-12, "{odds:?}");
+    }
+    assert!((core.probability(2).unwrap() - other).abs() < 1e-12);
+
+    // Fewer weights than outcomes: the higher qubits stay in |0⟩.
+    let mut core = SessionCore::new(3, 0).unwrap();
+    core.prepare(&[0, 1, 2], &[0.7, 0.3]).unwrap();
+    assert!((core.probability(0).unwrap() - 0.3).abs() < 1e-12);
+    assert_eq!(core.probability(1).unwrap(), 0.0);
+
+    // A measured qubit is refused until it is reset.
+    let mut core = SessionCore::new(1, 0).unwrap();
+    core.apply_gate("X", &[0]).unwrap();
+    assert!(core
+        .prepare(&[0], &[1.0, 1.0])
+        .unwrap_err()
+        .contains("reset"));
+    assert_eq!(core.probability(0).unwrap(), 1.0);
+    core.reset(0).unwrap();
+    core.prepare(&[0], &[1.0, 3.0]).unwrap();
+    assert!((core.probability(0).unwrap() - 0.75).abs() < 1e-12);
+}
+
+#[test]
+fn session_prepare_refusals_leave_the_session_as_it_was() {
+    let mut core = SessionCore::new(3, 0).unwrap();
+    core.rotate("RY", 2, 0.9).unwrap();
+    let before = core.amplitudes().unwrap();
+    let refused: [(&[usize], &[f64]); 9] = [
+        (&[0, 3], &[1.0, 1.0]),
+        (&[0, 0], &[1.0, 1.0, 1.0]),
+        (&[0], &[1.0, 1.0, 1.0]),
+        (&[], &[1.0]),
+        (&[0], &[]),
+        (&[0], &[0.0, 0.0]),
+        (&[0], &[1.0, -1.0]),
+        (&[0], &[1.0, f64::NAN]),
+        (&[0, 2], &[1.0, 1.0]),
+    ];
+    for (qubits, weights) in refused {
+        assert!(
+            core.prepare(qubits, weights).is_err(),
+            "{qubits:?} {weights:?}"
+        );
+        assert_f64_slice_bitwise_eq(&core.amplitudes().unwrap(), &before, "refused prepare");
+    }
+}
+
+#[test]
+fn session_correlation_of_known_pairs() {
+    let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    // A pair that always agrees, at even and at uneven odds, and one that always differs.
+    for p in [0.5, 0.3, 0.01] {
+        let mut core = SessionCore::new(3, 0).unwrap();
+        core.prepare(&[0], &[1.0 - p, p]).unwrap();
+        core.apply_gate("CX", &[0, 2]).unwrap();
+        close(core.correlation(0, 2).unwrap(), 1.0);
+        core.apply_gate("X", &[2]).unwrap();
+        close(core.correlation(2, 0).unwrap(), -1.0);
+        assert_eq!(core.correlation(0, 1).unwrap(), 0.0, "qubit 1 is certain");
+    }
+    // In between: neither qubit at 50 %, joint odds 0.5, 0.1, 0.2, 0.2 for (b, a) = 00, 01, 10, 11.
+    let mut core = SessionCore::new(2, 0).unwrap();
+    core.prepare(&[0, 1], &[0.5, 0.1, 0.2, 0.2]).unwrap();
+    close(
+        core.correlation(0, 1).unwrap(),
+        (0.2 - 0.3 * 0.4) / (0.21f64 * 0.24).sqrt(),
+    );
+    // Independent coins, then entangled by CZ: outcomes stay independent.
+    let mut core = SessionCore::new(2, 0).unwrap();
+    core.apply_gate("H", &[0]).unwrap();
+    core.apply_gate("H", &[1]).unwrap();
+    close(core.correlation(0, 1).unwrap(), 0.0);
+    core.apply_gate("CZ", &[0, 1]).unwrap();
+    close(core.correlation(0, 1).unwrap(), 0.0);
+    // Reading does not collapse; measuring does.
+    let mut core = SessionCore::new(2, 0).unwrap();
+    core.apply_gate("H", &[0]).unwrap();
+    core.apply_gate("CX", &[0, 1]).unwrap();
+    core.correlation(0, 1).unwrap();
+    close(core.probability(0).unwrap(), 0.5);
+    core.measure(0).unwrap();
+    assert_eq!(core.correlation(0, 1).unwrap(), 0.0);
+}
+
+#[test]
+fn session_fork_previews_without_touching_the_original() {
+    let mut same = 0;
+    for seed in 0..200 {
+        let mut core = SessionCore::new(1, seed).unwrap();
+        core.apply_gate("H", &[0]).unwrap();
+        let mut fork = core.fork(seed + 1000);
+        let preview = fork.measure(0).unwrap();
+        assert!((core.probability(0).unwrap() - 0.5).abs() < 1e-12);
+        let mut plain = SessionCore::new(1, seed).unwrap();
+        plain.apply_gate("H", &[0]).unwrap();
+        let outcome = core.measure(0).unwrap();
+        assert_eq!(outcome, plain.measure(0).unwrap());
+        same += u32::from(preview == outcome);
+    }
+    assert!(
+        (60..140).contains(&same),
+        "{same} of 200: a fork gives nothing away"
+    );
+}
+
 #[test]
 fn session_error_cases() {
     // Excessive qubit count fails without panicking.
@@ -466,7 +650,7 @@ fn session_error_cases() {
     let mut session = SessionCore::new(2, 7).expect("valid 2-qubit session");
 
     // Unknown gate names.
-    for bad_gate in ["RX", "Y", "h", "cx", ""] {
+    for bad_gate in ["RX", "I", "h", "cx", ""] {
         assert!(
             session.apply_gate(bad_gate, &[0]).is_err(),
             "gate {bad_gate:?} should be rejected"
@@ -478,6 +662,21 @@ fn session_error_cases() {
     assert!(session.apply_gate("H", &[0, 1]).is_err());
     assert!(session.apply_gate("CX", &[0]).is_err());
     assert!(session.apply_gate("CZ", &[0, 1, 2]).is_err());
+
+    assert!(session.apply_gate("SWAP", &[0]).is_err());
+
+    // Rotations: unknown names and angles that are not finite.
+    for bad in ["H", "rx", "R", ""] {
+        assert!(session.rotate(bad, 0, 0.1).is_err(), "rotation {bad:?}");
+    }
+    assert!(session.rotate("RX", 0, f64::NAN).is_err());
+    assert!(session.rotate("P", 0, f64::INFINITY).is_err());
+    assert!(session.rotate("RY", 2, 0.1).is_err());
+
+    // Correlation.
+    assert!(session.correlation(0, 0).is_err());
+    assert!(session.correlation(0, 2).is_err());
+    assert!(session.correlation(2, 0).is_err());
 
     // Qubit out of range.
     assert!(session.apply_gate("H", &[2]).is_err());

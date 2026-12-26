@@ -9,11 +9,11 @@
 use std::str::FromStr;
 
 use qcore_director::{
-    Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable, ReplayError,
-    WorldSpec,
+    distribution_qubits, prepare_distribution, Director, Disposition, Event, EventKind, Factor,
+    Link, LootItem, LootTable, ReplayError, WorldSpec,
 };
 use qcore_game::{chapters, evaluate, levels, Board, GameError, Gate, Level, Placement};
-use qcore_ir::Circuit;
+use qcore_ir::{Circuit, Gate as IrGate, IrError};
 use qcore_rt::Session;
 use qcore_sim::SimError;
 
@@ -31,8 +31,13 @@ pub const fn seed_to_i64(seed: u64) -> i64 {
     seed as i64
 }
 
-/// Godot-free wrapper over [`qcore_rt::Session`] exposing the puzzle gate set
-/// and single-session operations with `String` errors.
+/// Largest probability of `1` at which [`SessionCore::prepare`] takes a qubit to be in
+/// `|0⟩`, and smallest variance factor `p·(1 − p)` at which [`SessionCore::correlation`]
+/// takes an outcome to be uncertain.
+const CERTAIN: f64 = 1e-12;
+
+/// Godot-free wrapper over [`qcore_rt::Session`] exposing gates by name, odds,
+/// measurements and peeks with `String` errors.
 #[derive(Clone, Debug)]
 pub struct SessionCore {
     inner: Session,
@@ -51,47 +56,133 @@ impl SessionCore {
         self.inner.num_qubits()
     }
 
-    /// Applies one gate from the puzzle gate set (`H`, `X`, `Z`, `S`, `T`,
-    /// `CX`, `CZ`) to `qubits`.
+    /// A copy whose later measurements draw from a generator of its own, started
+    /// at `seed`; nothing done to one session affects the other.
+    pub fn fork(&self, seed: u64) -> Self {
+        Self {
+            inner: self.inner.fork(seed),
+        }
+    }
+
+    /// Applies one gate without an angle (`H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`,
+    /// `TDG`, `CX`, `CZ`, `SWAP`) to `qubits`.
     pub fn apply_gate(&mut self, name: &str, qubits: &[usize]) -> Result<(), String> {
-        let gate: Gate = name.parse().map_err(|e: GameError| e.to_string())?;
-        let expected = gate.arity();
+        let expected = match name {
+            "H" | "X" | "Y" | "Z" | "S" | "SDG" | "T" | "TDG" => 1,
+            "CX" | "CZ" | "SWAP" => 2,
+            _ => {
+                return Err(format!(
+                    "unknown gate {name:?}: expected H, X, Y, Z, S, SDG, T, TDG, CX, CZ or SWAP"
+                ))
+            }
+        };
         if qubits.len() != expected {
             return Err(format!(
-                "gate {gate} expects {expected} qubit(s), got {}",
+                "gate {name} expects {expected} qubit(s), got {}",
                 qubits.len()
             ));
         }
+        self.apply_one(|c| match name {
+            "H" => c.h(qubits[0]),
+            "X" => c.x(qubits[0]),
+            "Y" => c.y(qubits[0]),
+            "Z" => c.z(qubits[0]),
+            "S" => c.s(qubits[0]),
+            "SDG" => c.gate(IrGate::Sdg, qubits[0]),
+            "T" => c.t(qubits[0]),
+            "TDG" => c.gate(IrGate::Tdg, qubits[0]),
+            "CX" => c.cx(qubits[0], qubits[1]),
+            "CZ" => c.cz(qubits[0], qubits[1]),
+            "SWAP" => c.swap(qubits[0], qubits[1]),
+            _ => unreachable!("the name was checked above"),
+        })
+    }
 
-        let mut circuit = Circuit::new(self.inner.num_qubits(), 0);
-        match gate {
-            Gate::H => {
-                circuit.h(qubits[0]).map_err(|e| e.to_string())?;
+    /// Applies a gate with an angle in radians (`RX`, `RY`, `RZ`, `P`) to `qubit`,
+    /// with Qiskit's conventions.
+    pub fn rotate(&mut self, name: &str, qubit: usize, angle: f64) -> Result<(), String> {
+        if !matches!(name, "RX" | "RY" | "RZ" | "P") {
+            return Err(format!(
+                "unknown rotation {name:?}: expected RX, RY, RZ or P"
+            ));
+        }
+        self.apply_one(|c| match name {
+            "RX" => c.rx(angle, qubit),
+            "RY" => c.ry(angle, qubit),
+            "RZ" => c.rz(angle, qubit),
+            "P" => c.p(angle, qubit),
+            _ => unreachable!("the name was checked above"),
+        })
+    }
+
+    /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`
+    /// for outcome `i`, where bit `j` of `i` is `qubits[j]`. Weights left out are zero.
+    ///
+    /// On an error the odds of every outcome stay as they were.
+    pub fn prepare(&mut self, qubits: &[usize], weights: &[f64]) -> Result<(), String> {
+        for (i, &q) in qubits.iter().enumerate() {
+            if q >= self.num_qubits() {
+                return Err(format!(
+                    "qubit {q} is out of range for {} qubit(s)",
+                    self.num_qubits()
+                ));
             }
-            Gate::X => {
-                circuit.x(qubits[0]).map_err(|e| e.to_string())?;
-            }
-            Gate::Z => {
-                circuit.z(qubits[0]).map_err(|e| e.to_string())?;
-            }
-            Gate::S => {
-                circuit.s(qubits[0]).map_err(|e| e.to_string())?;
-            }
-            Gate::T => {
-                circuit.t(qubits[0]).map_err(|e| e.to_string())?;
-            }
-            Gate::CX => {
-                circuit
-                    .cx(qubits[0], qubits[1])
-                    .map_err(|e| e.to_string())?;
-            }
-            Gate::CZ => {
-                circuit
-                    .cz(qubits[0], qubits[1])
-                    .map_err(|e| e.to_string())?;
+            if qubits[..i].contains(&q) {
+                return Err(format!("qubit {q} is listed twice"));
             }
         }
+        let circuit = prepare_distribution(weights).map_err(|e| e.to_string())?;
+        let used = distribution_qubits(weights.len());
+        if used > qubits.len() {
+            return Err(format!(
+                "{} weights need {used} qubit(s), got {}",
+                weights.len(),
+                qubits.len()
+            ));
+        }
+        for &q in qubits {
+            let p = self.probability(q)?;
+            if p > CERTAIN {
+                return Err(format!(
+                    "qubit {q} is not in |0⟩ (its probability of 1 is {p}): reset it first"
+                ));
+            }
+        }
+        self.inner
+            .apply_on(&circuit, &qubits[..used])
+            .map_err(|e: SimError| e.to_string())?;
+        Ok(())
+    }
 
+    /// Correlation of the outcomes of measuring `a` and `b`, without collapsing the
+    /// state: `1` if they always agree, `-1` if they always differ, `0` if one tells
+    /// nothing about the other or either is already certain.
+    pub fn correlation(&mut self, a: usize, b: usize) -> Result<f64, String> {
+        if a == b {
+            return Err(format!(
+                "correlation needs two different qubits, got {a} twice"
+            ));
+        }
+        let (pa, pb) = (self.probability(a)?, self.probability(b)?);
+        let (va, vb) = (pa * (1.0 - pa), pb * (1.0 - pb));
+        if va <= CERTAIN || vb <= CERTAIN {
+            return Ok(0.0);
+        }
+        let zz = self
+            .inner
+            .expectation_sparse(&[("ZZ", &[a, b], 1.0)])
+            .map_err(|e: SimError| e.to_string())?;
+        let covariance = zz - (1.0 - 2.0 * pa) * (1.0 - 2.0 * pb);
+        Ok((covariance / (4.0 * (va * vb).sqrt())).clamp(-1.0, 1.0))
+    }
+
+    /// Applies the one gate that `push` adds to an empty circuit of this width.
+    fn apply_one(
+        &mut self,
+        push: impl FnOnce(&mut Circuit) -> Result<&mut Circuit, IrError>,
+    ) -> Result<(), String> {
+        let mut circuit = Circuit::new(self.inner.num_qubits(), 0);
+        push(&mut circuit).map_err(|e| e.to_string())?;
         self.inner
             .apply(&circuit)
             .map_err(|e: SimError| e.to_string())?;

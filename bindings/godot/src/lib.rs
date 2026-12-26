@@ -176,7 +176,18 @@ impl QCoreSession {
         i64::try_from(self.core.num_qubits()).expect("session qubit count fits in i64")
     }
 
-    /// Applies a gate (`H`, `X`, `Z`, `S`, `T`, `CX`, `CZ`) to `qubits`.
+    /// A copy of the session to look ahead with: acting on it changes nothing here.
+    ///
+    /// The copy draws from a generator of its own, started at `seed`, so measuring it
+    /// does not give away what this session will measure.
+    #[func]
+    pub fn fork(&self, seed: i64) -> Gd<Self> {
+        let core = self.core.fork(seed_from_i64(seed));
+        Gd::from_init_fn(|base| Self { base, core })
+    }
+
+    /// Applies a gate (`H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`, `TDG`, `CX`, `CZ`,
+    /// `SWAP`) to `qubits`.
     ///
     /// Returns `{}` on success, or `{"error": "..."}` on failure.
     #[func]
@@ -189,6 +200,57 @@ impl QCoreSession {
         match self.core.apply_gate(&name_str, &qubits) {
             Ok(()) => ok_dict(),
             Err(err) => error_dict("QCoreSession.apply_gate", &err),
+        }
+    }
+
+    /// Applies `RX`, `RY`, `RZ` or `P` to `qubit`, with `angle` in radians.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn rotate(&mut self, name: GString, qubit: i64, angle: f64) -> VarDictionary {
+        let result = non_negative_usize("qubit", qubit)
+            .and_then(|q| self.core.rotate(&name.to_string(), q, angle));
+        match result {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreSession.rotate", &err),
+        }
+    }
+
+    /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`
+    /// for outcome `i`, where bit `j` of `i` is `qubits[j]`. Weights left out are zero.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn prepare(
+        &mut self,
+        qubits: PackedInt64Array,
+        weights: PackedFloat64Array,
+    ) -> VarDictionary {
+        let result =
+            qubits_from_packed(&qubits).and_then(|qs| self.core.prepare(&qs, weights.as_slice()));
+        match result {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreSession.prepare", &err),
+        }
+    }
+
+    /// Correlation of the outcomes of measuring `a` and `b`, without collapsing the
+    /// state: `1` if they always agree, `-1` if they always differ, `0` if one tells
+    /// nothing about the other or either is already certain. Entangled qubits can show
+    /// `0` too, for example after `CZ` on two qubits that got `H`.
+    ///
+    /// Returns `NAN` and logs an error on failure.
+    #[func]
+    pub fn correlation(&mut self, a: i64, b: i64) -> f64 {
+        let result = non_negative_usize("a", a)
+            .and_then(|a| Ok((a, non_negative_usize("b", b)?)))
+            .and_then(|(a, b)| self.core.correlation(a, b));
+        match result {
+            Ok(value) => value,
+            Err(err) => {
+                godot_error!("QCoreSession.correlation: {err}");
+                f64::NAN
+            }
         }
     }
 
