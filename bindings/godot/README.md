@@ -37,7 +37,7 @@ method panics across the FFI boundary:
   and `{"error": "<message>"}` on failure, and also log the error via
   `godot_error!`.
 - Other methods log via `godot_error!` and return their documented empty or
-  sentinel value (`null`, `false`, `-1.0`, `-1`, `""`, or an empty
+  sentinel value (`null`, `false`, `-1.0`, `-1`, `NAN`, `""`, or an empty
   `Packed*Array`).
 - GDScript `int` values are 64-bit signed; seeds are converted to Q-Core's
   `u64` by preserving their exact bit pattern (`seed as u64`). The same seed,
@@ -50,12 +50,16 @@ Thin wrapper around `qcore_rt::Session`.
 | Method | Returns | Description |
 |---|---|---|
 | `QCoreSession.create(num_qubits: int, seed: int = 0)` | `QCoreSession` or `null` | Static constructor. Initializes `num_qubits` qubits in `\|0...0⟩`. Returns `null` on failure. |
+| `fork(seed: int)` | `QCoreSession` | A copy to look ahead with: acting on it changes nothing in the original. It draws from a generator of its own, started at `seed`, so its measurements do not give away the original's. |
 | `num_qubits()` | `int` | Number of qubits in the session. |
-| `apply_gate(name: String, qubits: PackedInt64Array)` | `Dictionary` | Applies one of `H`, `X`, `Z`, `S`, `T`, `CX`, `CZ`. Returns `{}` or `{"error": ...}`. |
+| `apply_gate(name: String, qubits: PackedInt64Array)` | `Dictionary` | Applies one of `H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`, `TDG`, `CX`, `CZ`, `SWAP`. Returns `{}` or `{"error": ...}`. |
+| `rotate(name: String, qubit: int, angle: float)` | `Dictionary` | Applies `RX`, `RY`, `RZ` or `P` with `angle` in radians. Returns `{}` or `{"error": ...}`. |
+| `prepare(qubits: PackedInt64Array, weights: PackedFloat64Array)` | `Dictionary` | Gives `qubits` the odds `weights[i] / sum` for outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero. The qubits must be in `\|0⟩`: `reset` them first. Returns `{}` or `{"error": ...}`. |
 | `measure(qubit: int)` | `bool` | Measures `qubit` in the Z basis, collapsing the state. Returns `false` on error. |
 | `reset(qubit: int)` | `Dictionary` | Resets `qubit` to `\|0⟩`. Returns `{}` or `{"error": ...}`. |
 | `probabilities()` | `PackedFloat64Array` | Exact probabilities of all `2^n` basis states without collapsing; empty array on error. |
 | `probability(qubit: int)` | `float` | Exact probability that measuring `qubit` gives `1` without collapsing; `-1.0` on error. |
+| `correlation(a: int, b: int)` | `float` | Correlation of the outcomes of `a` and `b` without collapsing: `1` if they always agree, `-1` if they always differ, `0` if one tells nothing about the other or either is certain. Entangled qubits can show `0` too, for example after `CZ` on two qubits that got `H`. `NAN` on error. |
 | `amplitudes()` | `PackedFloat64Array` | State amplitudes as `2 * 2^n` interleaved `(re, im)` pairs without collapsing; empty array on error. |
 
 ### `QCorePuzzle`

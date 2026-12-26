@@ -231,6 +231,19 @@ impl Session {
         Ok(session)
     }
 
+    /// A copy of the session whose later draws come from a generator of its own,
+    /// started at `seed`: the state, queued gates, noise model and shared classical
+    /// state are copied, and nothing done to one affects the other.
+    ///
+    /// Use it to look ahead ("what would the odds be if …"). A plain `clone` copies the
+    /// generator too, so its next measurement gives away the original's.
+    pub fn fork(&self, seed: u64) -> Self {
+        Session {
+            rng: SeededRng::new(seed),
+            ..self.clone()
+        }
+    }
+
     pub fn num_qubits(&self) -> usize {
         match &self.state {
             Engine::StateVector(sv) => sv.num_qubits(),
