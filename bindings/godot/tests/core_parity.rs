@@ -9,7 +9,7 @@ use qcore_director::{
 };
 use qcore_game::{chapters, evaluate as game_evaluate, levels, LevelNoise};
 use qcore_godot::core::{
-    seed_from_i64, seed_to_i64, DirectorCore, PuzzleCore, ReplayInfo, SessionCore,
+    seed_from_i64, seed_to_i64, DirectorCore, PuzzleCore, ReplayInfo, SessionCore, MAX_MIXED_QUBITS,
 };
 use qcore_ir::{Circuit, Gate, IrError};
 use qcore_rt::Session;
@@ -696,6 +696,60 @@ fn director_from_log_continues_the_run() {
     let other_version = log.replacen("version ", "version 9", 1);
     assert_ne!(other_version, log);
     assert!(DirectorCore::from_log(&other_version).is_err());
+}
+
+/// The table of `docs/game-session.md`: a pair that agrees, with 30 % for `11`, after one
+/// of them fades.
+#[test]
+fn session_fade_matches_the_table_of_the_design() {
+    let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    for (amount, odds) in [(0.0, 0.3), (0.25, 0.35), (0.5, 0.4), (1.0, 0.5)] {
+        let mut core = SessionCore::new_mixed(3, 0).unwrap();
+        core.prepare(&[0], &[7.0, 3.0]).unwrap();
+        core.apply_gate("CX", &[0, 2]).unwrap();
+        core.fade(0, amount).unwrap();
+        close(core.probability(0).unwrap(), odds);
+        close(core.probability(2).unwrap(), 0.3);
+        close(core.probability(1).unwrap(), 0.0);
+        let link = (1.0 - amount) * 0.21 / (odds * (1.0 - odds) * 0.21f64).sqrt();
+        close(core.correlation(0, 2).unwrap(), link);
+    }
+}
+
+#[test]
+fn mixed_session_agrees_with_a_pure_one_until_it_fades() {
+    for seed in 0..50 {
+        let mut pure = SessionCore::new(3, seed).unwrap();
+        let mut mixed = SessionCore::new_mixed(3, seed).unwrap();
+        for core in [&mut pure, &mut mixed] {
+            core.prepare(&[2, 0], &[5.0, 3.0, 2.0]).unwrap();
+            core.apply_gate("CX", &[0, 1]).unwrap();
+            core.rotate("RY", 1, 0.8).unwrap();
+        }
+        let odds = pure.probabilities().unwrap();
+        for (a, b) in odds.iter().zip(mixed.probabilities().unwrap()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        for q in 0..3 {
+            assert_eq!(pure.measure(q).unwrap(), mixed.measure(q).unwrap());
+        }
+    }
+}
+
+#[test]
+fn session_fade_refusals_leave_the_session_as_it_was() {
+    assert!(SessionCore::new_mixed(MAX_MIXED_QUBITS, 0).is_ok());
+    assert!(SessionCore::new_mixed(MAX_MIXED_QUBITS + 1, 0).is_err());
+    let mut pure = SessionCore::new(1, 0).unwrap();
+    assert!(pure.fade(0, 0.5).unwrap_err().contains("create_mixed"));
+    let mut core = SessionCore::new_mixed(2, 0).unwrap();
+    core.apply_gate("H", &[0]).unwrap();
+    let before = core.save().unwrap();
+    for (q, amount) in [(2, 0.5), (0, -0.1), (0, 1.1), (0, f64::NAN)] {
+        assert!(core.fade(q, amount).is_err(), "{q} {amount}");
+    }
+    assert!(core.amplitudes().is_err());
+    assert_eq!(core.save().unwrap(), before);
 }
 
 #[test]

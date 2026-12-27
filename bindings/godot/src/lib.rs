@@ -170,6 +170,23 @@ impl QCoreSession {
         Some(Gd::from_init_fn(|base| Self { base, core }))
     }
 
+    /// Creates a session whose qubits can `fade`, on at most 10 qubits in `|0...0⟩`,
+    /// with RNG `seed`. It keeps a density matrix, so `amplitudes` is refused.
+    ///
+    /// Returns `null` and logs an error on failure.
+    #[func]
+    pub fn create_mixed(num_qubits: i64, #[opt(default = 0)] seed: i64) -> Option<Gd<Self>> {
+        let result = non_negative_usize("num_qubits", num_qubits)
+            .and_then(|n| SessionCore::new_mixed(n, seed_from_i64(seed)));
+        match result {
+            Ok(core) => Some(Gd::from_init_fn(|base| Self { base, core })),
+            Err(err) => {
+                godot_error!("QCoreSession.create_mixed: {err}");
+                None
+            }
+        }
+    }
+
     /// The session as bytes, for `QCoreSession.restore`: its state and its generator,
     /// so repeating an action after a restore gives the same outcome.
     ///
@@ -316,6 +333,20 @@ impl QCoreSession {
         match self.core.reset(qubit) {
             Ok(()) => ok_dict(),
             Err(err) => error_dict("QCoreSession.reset", &err),
+        }
+    }
+
+    /// Makes `qubit` less certain by `amount` in `[0, 1]`: its odds move towards 50 %
+    /// and its links to other qubits weaken; `1` forgets it. The odds of the other
+    /// qubits stay, and no random draw is used. Needs a session made with `create_mixed`.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn fade(&mut self, qubit: i64, amount: f64) -> VarDictionary {
+        let result = non_negative_usize("qubit", qubit).and_then(|q| self.core.fade(q, amount));
+        match result {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreSession.fade", &err),
         }
     }
 

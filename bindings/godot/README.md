@@ -50,8 +50,9 @@ Thin wrapper around `qcore_rt::Session`.
 | Method | Returns | Description |
 |---|---|---|
 | `QCoreSession.create(num_qubits: int, seed: int = 0)` | `QCoreSession` or `null` | Static constructor. Initializes `num_qubits` qubits in `\|0...0⟩`. Returns `null` on failure. |
+| `QCoreSession.create_mixed(num_qubits: int, seed: int = 0)` | `QCoreSession` or `null` | A session whose qubits can `fade`, on at most 10 qubits. It keeps a density matrix, so `amplitudes()` is refused; everything else works as on `create`. Returns `null` on failure. |
 | `fork(seed: int)` | `QCoreSession` | A copy to look ahead with: acting on it changes nothing in the original. It draws from a generator of its own, started at `seed`, so its measurements do not give away the original's. |
-| `save()` | `PackedByteArray` | The session's state and generator as bytes, `16 * 2^n + 52` of them, to write to a file. Repeating an action after `restore` gives the same outcome. Empty array on error. |
+| `save()` | `PackedByteArray` | The session's state and generator as bytes, `16 * 2^n + 52` of them (`16 * 4^n + 52` for a mixed session), to write to a file. Repeating an action after `restore` gives the same outcome. Empty array on error. |
 | `QCoreSession.restore(bytes: PackedByteArray)` | `QCoreSession` or `null` | A session continued from `save`. Loads in later Q-Core versions too. Returns `null` for damaged bytes. |
 | `num_qubits()` | `int` | Number of qubits in the session. |
 | `apply_gate(name: String, qubits: PackedInt64Array)` | `Dictionary` | Applies one of `H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`, `TDG`, `CX`, `CZ`, `SWAP`. Returns `{}` or `{"error": ...}`. |
@@ -59,6 +60,7 @@ Thin wrapper around `qcore_rt::Session`.
 | `prepare(qubits: PackedInt64Array, weights: PackedFloat64Array)` | `Dictionary` | Gives `qubits` the odds `weights[i] / sum` for outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero. The qubits must be in `\|0⟩`: `reset` them first. Returns `{}` or `{"error": ...}`. |
 | `measure(qubit: int)` | `bool` | Measures `qubit` in the Z basis, collapsing the state. Returns `false` on error. |
 | `reset(qubit: int)` | `Dictionary` | Resets `qubit` to `\|0⟩`. Returns `{}` or `{"error": ...}`. |
+| `fade(qubit: int, amount: float)` | `Dictionary` | Makes `qubit` less certain by `amount` in `[0, 1]`: its odds move towards 50 % and its links weaken; `1` forgets it. The odds of the other qubits stay, and no random draw is used. Needs `create_mixed`. Returns `{}` or `{"error": ...}`. |
 | `probabilities()` | `PackedFloat64Array` | Exact probabilities of all `2^n` basis states without collapsing; empty array on error. |
 | `probability(qubit: int)` | `float` | Exact probability that measuring `qubit` gives `1` without collapsing; `-1.0` on error. |
 | `correlation(a: int, b: int)` | `float` | Correlation of the outcomes of `a` and `b` without collapsing: `1` if they always agree, `-1` if they always differ, `0` if one tells nothing about the other or either is certain. Entangled qubits can show `0` too, for example after `CZ` on two qubits that got `H`. `NAN` on error. |

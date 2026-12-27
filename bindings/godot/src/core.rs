@@ -15,7 +15,7 @@ use qcore_director::{
 use qcore_game::{chapters, evaluate, levels, Board, GameError, Gate, Level, Placement};
 use qcore_ir::{Circuit, Gate as IrGate, IrError};
 use qcore_rt::Session;
-use qcore_sim::SimError;
+use qcore_sim::{SimError, SimOptions};
 
 pub use qcore_game::{Evaluation, LevelNoise};
 
@@ -36,6 +36,10 @@ pub const fn seed_to_i64(seed: u64) -> i64 {
 /// takes an outcome to be uncertain.
 const CERTAIN: f64 = 1e-12;
 
+/// Largest session [`SessionCore::new_mixed`] makes: 16 MiB. The kernel's own limit of 14
+/// qubits needs 4 GiB.
+pub const MAX_MIXED_QUBITS: usize = 10;
+
 /// Godot-free wrapper over [`qcore_rt::Session`] exposing gates by name, odds,
 /// measurements and peeks with `String` errors.
 #[derive(Clone, Debug)]
@@ -48,6 +52,19 @@ impl SessionCore {
     /// with the given RNG `seed`.
     pub fn new(num_qubits: usize, seed: u64) -> Result<Self, String> {
         let inner = Session::new(num_qubits, seed).map_err(|e: SimError| e.to_string())?;
+        Ok(Self { inner })
+    }
+
+    /// Creates a density-matrix session in `|0...0⟩`, on which [`SessionCore::fade`]
+    /// works, on at most [`MAX_MIXED_QUBITS`] qubits.
+    pub fn new_mixed(num_qubits: usize, seed: u64) -> Result<Self, String> {
+        if num_qubits > MAX_MIXED_QUBITS {
+            return Err(format!(
+                "{num_qubits} qubits requested, a mixed session has at most {MAX_MIXED_QUBITS}"
+            ));
+        }
+        let inner = Session::with_density_matrix(num_qubits, seed, SimOptions::default(), None)
+            .map_err(|e: SimError| e.to_string())?;
         Ok(Self { inner })
     }
 
@@ -210,6 +227,17 @@ impl SessionCore {
     /// Resets `qubit` to `|0⟩`.
     pub fn reset(&mut self, qubit: usize) -> Result<(), String> {
         self.inner.reset(qubit).map_err(|e: SimError| e.to_string())
+    }
+
+    /// Depolarizes `qubit` by `amount` in `[0, 1]`: its odds move towards 50 % and its
+    /// links weaken, and 1 forgets it. Takes no random draw. Needs a session made with
+    /// [`SessionCore::new_mixed`].
+    pub fn fade(&mut self, qubit: usize, amount: f64) -> Result<(), String> {
+        self.inner.depolarize(qubit, amount).map_err(|e| match e {
+            SimError::NeedsDensityMatrix => "only a session made with create_mixed fades".into(),
+            SimError::InvalidProbability => format!("amount must be in [0, 1], got {amount}"),
+            e => e.to_string(),
+        })
     }
 
     /// Exact probability of each computational basis state (qubit `q` is bit

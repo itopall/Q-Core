@@ -34,6 +34,7 @@ func _run_all() -> void:
 	_check_session_hadamard()
 	_check_session_odds_and_fork()
 	_check_session_save()
+	_check_session_fade()
 	_check_measure_determinism()
 	_check_chapters_and_level_info()
 	_check_noisy_losers()
@@ -301,6 +302,41 @@ func _check_session_save() -> void:
 		QCoreSession.restore(bytes) == null and QCoreDirector.from_log("") == null,
 		"a damaged save and an empty log give null",
 		"one was accepted"
+	)
+
+
+## A faded qubit loses its odds and its link, its partner keeps its odds, and a save holds it.
+func _check_session_fade() -> void:
+	var session := QCoreSession.create_mixed(2, 7)
+	session.prepare(PackedInt64Array([0]), PackedFloat64Array([7, 3]))
+	session.apply_gate("CX", PackedInt64Array([0, 1]))
+	var faded: Dictionary = session.fade(0, 0.5)
+	var link: float = session.correlation(0, 1)
+	_assert_cond(
+		faded.is_empty()
+		and absf(session.probability(0) - 0.4) < PROB_TOL
+		and absf(session.probability(1) - 0.3) < PROB_TOL
+		and absf(link - 0.105 / sqrt(0.24 * 0.21)) < PROB_TOL,
+		"QCoreSession.fade moves one qubit's odds and weakens its link",
+		"got %s, %s, link %f" % [faded, session.probabilities(), link]
+	)
+	var restored := QCoreSession.restore(session.save())
+	_assert_cond(
+		restored != null
+		and restored.probabilities() == session.probabilities()
+		and restored.fade(1, 1.0).is_empty()
+		and restored.measure(0) == session.measure(0),
+		"a mixed session is saved and restored",
+		"the restored session differs"
+	)
+	print("Expected engine errors follow: a fade on a pure session, an amount of 2, 11 qubits and amplitudes.")
+	_assert_cond(
+		QCoreSession.create(1, 0).fade(0, 0.5).has("error")
+		and session.fade(0, 2.0).has("error")
+		and QCoreSession.create_mixed(11, 0) == null
+		and session.amplitudes().is_empty(),
+		"QCoreSession refuses bad fades and mixed amplitudes",
+		"a call was accepted"
 	)
 
 

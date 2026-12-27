@@ -186,6 +186,10 @@ Step 2 comes first because the prototypes can use it at once.
   40 000 gates on 5 qubits the drift is below 1e-9 in both engines.
 - `restore` in Godot already reads a density-matrix save; making such a session comes with step 4.
 
+**Step 4, states that fade (#518).** As in D4. `Session::depolarize` refuses a session on another engine
+with `SimError::NeedsDensityMatrix`. It leaves out the session's own noise model: the identity gate
+it runs is not a gate of the game.
+
 ## Owner decisions (2026-12-26)
 
 The owner took the proposed answer to every point.
