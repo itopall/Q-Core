@@ -267,7 +267,8 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location --retry 3 --output godot.zip "$GODOT_URL"
           echo "$GODOT_SHA256  godot.zip" | sha256sum --check --strict
-          unzip -q godot.zip -d godot
+          python -I -m zipfile -e godot.zip godot  # The Windows runner's bash has no unzip.
+          chmod +x "godot/$GODOT_BINARY"
       - name: Headless check with the addon
         run: python tools/check_godot_addon.py --godot "$RUNNER_TEMP/godot/$GODOT_BINARY" addon/qcore-godot-*.zip
 

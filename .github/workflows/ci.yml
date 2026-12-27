@@ -289,7 +289,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location --retry 3 --output godot.zip "$GODOT_URL"
           echo "$GODOT_SHA256  godot.zip" | sha256sum --check --strict
-          unzip -q godot.zip -d godot
+          python -I -m zipfile -e godot.zip godot  # The runner's bash has no unzip.
       # The console binary waits for Godot and passes its output and exit code on.
       - name: Headless check, puzzle
         run: |
