@@ -21,6 +21,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   one qubit of a density-matrix session less certain without a random draw.
   `QCoreSession.create_mixed` and `QCoreSession.fade` in the Godot binding, on at most 10
   qubits (#518)
+- The Godot extension on Windows (M33, `docs/game-session.md` D7): CI builds it, runs its tests
+  and both headless checks there, and compares outcomes, director logs and saves with Linux.
+  Each release gets `qcore-godot-<version>.zip`, an `addons/qcore` folder with ready libraries
+  for Linux and Windows, so a game needs no Rust (#520)
 - `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
   TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.

@@ -3,6 +3,8 @@
 # - Tag push `v*`: manylinux_2_28 x86_64 wheels for CPython 3.9-3.14 and the sdist,
 #   a smoke test per wheel, the full Python suite on 3.12, then the files and their
 #   SHA-256 sums are attached to the GitHub release of that tag (create it first).
+#   With them goes `qcore-godot-<version>.zip`, the Godot addon with the Linux and
+#   Windows libraries, after Godot has loaded it on both.
 # - Manual run on a tag with `publish: true`: the same build and tests, then upload
 #   to PyPI through trusted publishing (no token secret). The `pypi` environment
 #   has no required reviewers set up, so this manual run is the human gate.
@@ -149,10 +151,130 @@ jobs:
           python -m pip install -r tools/requirements-fixtures.txt
           python -I -m unittest discover -s bindings/python/tests -v
 
+  godot-linux:
+    name: Godot library (Linux, glibc 2.28)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # quay.io/pypa/manylinux_2_28_x86_64:2026.12.26-1
+      IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      # The runner's Rust with the image's linker and its older C library.
+      - name: Build
+        run: >
+          docker run --rm --user "$(id -u):$(id -g)"
+          --volume "$HOME:$HOME" --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
+          --env HOME --env CARGO_TERM_COLOR=always "$IMAGE"
+          bash -c 'PATH="$HOME/.cargo/bin:$PATH" cargo build --release --locked --manifest-path bindings/godot/Cargo.toml'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: godot-lib-linux
+          path: bindings/godot/target/release/libqcore_godot.so
+          if-no-files-found: error
+
+  godot-windows:
+    name: Godot library (Windows)
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      # A player's machine may lack the Visual C++ runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build
+        run: cargo build --release --locked --manifest-path bindings/godot/Cargo.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: godot-lib-windows
+          path: bindings/godot/target/release/qcore_godot.dll
+          if-no-files-found: error
+
+  godot-addon:
+    name: Godot addon
+    needs: [godot-linux, godot-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: godot-lib-*
+          path: libraries
+          merge-multiple: true
+      - name: Pack
+        run: python3 tools/package_godot_addon.py --linux libraries/libqcore_godot.so --windows libraries/qcore_godot.dll
+      # Not named dist-*: those files also go to PyPI.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: godot-addon
+          path: bindings/godot/target/qcore-godot-*.zip
+          if-no-files-found: error
+
+  godot-addon-test:
+    name: Test Godot addon (${{ matrix.os }})
+    needs: godot-addon
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: Godot_v4.8-stable_linux.x86_64.zip
+            sha256: df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+            binary: Godot_v4.8-stable_linux.x86_64
+          - os: windows-2025
+            archive: Godot_v4.8-stable_win64.exe.zip
+            sha256: a7e86c1dcbf8a1846f5f26c3d35a2bdd222459b5fc74c52f13f4422941e38001
+            binary: Godot_v4.8-stable_win64_console.exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      GODOT_URL: https://github.com/godotengine/godot/releases/download/4.8-stable/${{ matrix.archive }}
+      GODOT_SHA256: ${{ matrix.sha256 }}
+      GODOT_BINARY: ${{ matrix.binary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: godot-addon
+          path: addon
+      - name: Godot (pinned)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output godot.zip "$GODOT_URL"
+          echo "$GODOT_SHA256  godot.zip" | sha256sum --check --strict
+          unzip -q godot.zip -d godot
+      - name: Headless check with the addon
+        run: python tools/check_godot_addon.py --godot "$RUNNER_TEMP/godot/$GODOT_BINARY" addon/qcore-godot-*.zip
+
   github-release:
     name: Attach to GitHub release
     if: github.event_name == 'push'
-    needs: [sdist, test]
+    needs: [sdist, test, godot-addon-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -163,6 +285,10 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: godot-addon
+          path: dist
       - name: Upload files and checksums
         env:
           GH_TOKEN: ${{ github.token }}
