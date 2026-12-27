@@ -121,9 +121,14 @@ python3 tools/export_dungeon_web.py --godot <Godot 4.8 binary>
 `.github/workflows/ci.yml` runs the same checks (jobs `rust`, `python`, `c`,
 `wasm`, `godot` and `godot-windows`) on non-draft pull requests that touch code, examples, fixtures, tools, the user
 guide or the workflow. The
-repository is public, so standard runners cost no Actions minutes, but every run
-takes about 12–23 minutes:
+repository is private, so every run spends the account's Actions minutes: each job is
+rounded up to a whole minute, about 23 Linux and 3 Windows minutes for a full run (the
+v0.23.0 release PR), and it takes about 12–23 minutes to finish:
 
+- Before marking a code PR ready or releasing, tell the owner the expected minutes. A
+  job that fails within seconds without starting points to billing, not to the code:
+  read the run's annotations and report it instead of rerunning. Only the owner decides
+  to change the repository's visibility.
 - Run the checks above locally first; CI confirms, it does not debug.
 - Keep PRs as drafts while working (drafts skip CI) and push once; mark the PR
   ready when local verification passes.
