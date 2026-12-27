@@ -104,6 +104,13 @@ print(preview.probabilities())
 var bytes := rooms.save()                 # a PackedByteArray, to store in a file
 var later := QCoreSession.restore(bytes)  # null (and an engine error) if damaged
 print(later.measure(0) == rooms.measure(0))  # true: the save holds the generator
+
+var guards := QCoreSession.create_mixed(2, 7)  # at most 10 qubits
+guards.prepare(PackedInt64Array([0]), PackedFloat64Array([7, 3]))
+guards.apply_gate("CX", PackedInt64Array([0, 1]))
+guards.fade(0, 0.5)                       # time passes: guard 0 is less certain
+print(guards.probability(0))              # 0.4, on its way from 0.3 to 0.5
+print(guards.probability(1), guards.correlation(0, 1))  # still 0.3; the link is 0.47
 ```
 
 - `QCorePuzzle`: `level_count()`, `chapters()` (an `Array` of
@@ -112,13 +119,19 @@ print(later.measure(0) == rooms.measure(0))  # true: the save holds the generato
   allowed gates, target, budget, tolerance, `chapter`, and `noise`: `{}` on a noiseless
   level, `{one_qubit, two_qubit}` on a noisy one), `place(column, qubit, gate, partner)`,
   `clear(column, qubit)`, `evaluate()` and `measure(seed)`.
-- `QCoreSession`: `create(num_qubits, seed)`, `apply_gate(name, qubits)`,
+- `QCoreSession`: `create(num_qubits, seed)`, `create_mixed(num_qubits, seed)` and
+  `fade(qubit, amount)`, `apply_gate(name, qubits)`,
   `rotate(name, qubit, angle)`, `prepare(qubits, weights)` (odds for qubits in |0⟩;
   `reset` them first), `correlation(a, b)`, `fork(seed)`, `save()` and
   `QCoreSession.restore(bytes)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
   `amplitudes()` (real and imaginary parts in pairs).
 - The puzzle's gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`. A session also takes `Y`,
   `SDG`, `TDG` and `SWAP`, and the rotations `RX`, `RY`, `RZ` and `P` in radians.
+- `fade` moves a qubit's odds towards 50 % and weakens its links; an `amount` of 1 forgets
+  the qubit. It uses no random draw: the odds shown are the average over everything that
+  may have happened, and `measure` draws from exactly those odds. Fading needs a session
+  made with `create_mixed`, which keeps a density matrix: at most 10 qubits, no
+  `amplitudes()`, and a save of 16 MiB at 10 qubits.
 - A saved session holds its state and its generator, so repeating an action after a load
   gives the same outcome, and a save still loads after the game moves to a later Q-Core
   version. A `QCoreDirector` continues from its own `log()` with

@@ -17,6 +17,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `qcore-rt`, `QCoreSession.save` and `QCoreSession.restore` in the Godot binding. A restored
   session continues bit for bit on one build, and damaged bytes are refused.
   `QCoreDirector.from_log` continues a director from its log (#516)
+- States that fade (M33, `docs/game-session.md` D4): `Session::depolarize` in `qcore-rt` makes
+  one qubit of a density-matrix session less certain without a random draw.
+  `QCoreSession.create_mixed` and `QCoreSession.fade` in the Godot binding, on at most 10
+  qubits (#518)
 - `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
   TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.

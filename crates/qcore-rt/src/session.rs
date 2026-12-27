@@ -1,9 +1,9 @@
 //! Interactive sessions: apply gates, measure and peek step by step on one state.
 
 use num_complex::Complex64;
-use qcore_ir::{Case, Circuit, Observable, Op, Var, VarDecl};
+use qcore_ir::{Case, Circuit, Gate, Observable, Op, Var, VarDecl};
 use qcore_sim::{
-    DensityMatrix, MpsOptions, MpsState, NoiseModel, SeededRng, SimError, SimOptions,
+    DensityMatrix, MpsOptions, MpsState, NoiseModel, PauliChannel, SeededRng, SimError, SimOptions,
     StabilizerBackend, StabilizerState, StateVector, TruncationReport,
 };
 
@@ -56,7 +56,8 @@ pub use save::SaveError;
 ///   [`Session::reset`] is a channel and draws nothing;
 /// - peeks show ρ: `probabilities` is its diagonal, `expectation` is `Tr(ρO)`,
 ///   [`Session::density_matrix`] returns it, and [`Session::amplitudes`] returns
-///   [`SimError::MixedState`] (a mixed state has no amplitude vector).
+///   [`SimError::MixedState`] (a mixed state has no amplitude vector);
+/// - [`Session::depolarize`] makes one qubit less certain between gates.
 ///
 /// A session made with [`Session::with_stabilizer`] keeps a stabilizer tableau (at
 /// most 10 000 qubits) and runs Clifford gates only:
@@ -546,6 +547,38 @@ impl Session {
                     .expect("the qubit was checked against the session's register");
                 st.run_circuit(&reset, &mut self.rng)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Depolarizes `qubit` by `amount` in [0, 1]: `ρ → (1 − amount) ρ + amount · I/2` on
+    /// that qubit, Qiskit's convention. Its odds move towards 50 % and its links to other
+    /// qubits weaken; the odds of the others stay. `amount` 1 forgets the qubit.
+    ///
+    /// Takes no draw, and the session's noise model does not act on it. Needs a
+    /// density-matrix session ([`SimError::NeedsDensityMatrix`] otherwise); any other
+    /// `amount` returns [`SimError::InvalidProbability`]. A refused call leaves the
+    /// session as it was.
+    pub fn depolarize(&mut self, qubit: usize, amount: f64) -> Result<(), SimError> {
+        self.check(qubit)?;
+        if !matches!(self.state, Engine::DensityMatrix(_)) {
+            return Err(SimError::NeedsDensityMatrix);
+        }
+        if !(0.0..=1.0).contains(&amount) {
+            return Err(SimError::InvalidProbability);
+        }
+        self.flush()?;
+        // An identity gate with a one-off error.
+        let error = PauliChannel::depolarizing(1, amount).expect("the amount was checked");
+        let error = NoiseModel::new()
+            .with_gate_error(error, &["id"], Some(&[qubit]))
+            .expect("a one-qubit error fits the one-qubit gate `id`");
+        let mut identity = Circuit::new(self.num_qubits(), 0);
+        identity
+            .gate(Gate::I, qubit)
+            .expect("the qubit was checked against the session's register");
+        if let Engine::DensityMatrix(dm) = &mut self.state {
+            dm.run_circuit_with_noise(&identity, &error, &mut self.rng)?;
         }
         Ok(())
     }

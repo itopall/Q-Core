@@ -95,6 +95,10 @@ pub enum SimError {
     },
     /// A mixed state (density matrix) has no amplitude vector.
     MixedState,
+    /// The operation makes a pure state mixed, so it needs a density matrix.
+    NeedsDensityMatrix,
+    /// A probability is not a finite number in [0, 1].
+    InvalidProbability,
     /// Values given as a state are none: the wrong number of them, one that is not
     /// finite, a norm or trace that is not 1, or a density matrix that is not Hermitian.
     InvalidState,
@@ -233,6 +237,12 @@ impl fmt::Display for SimError {
                 f,
                 "op {index} is not a Clifford operation; use the state-vector backend"
             ),
+            SimError::NeedsDensityMatrix => {
+                write!(f, "this operation needs a density-matrix session")
+            }
+            SimError::InvalidProbability => {
+                write!(f, "a probability must be a finite number in [0, 1]")
+            }
             SimError::InvalidState => write!(f, "the values do not form a normalised state"),
             SimError::InvalidMpsOptions => write!(
                 f,
