@@ -332,6 +332,46 @@ impl StateVector {
         })
     }
 
+    /// How far a state given as values may be from norm (or trace) 1. Rounding moves a
+    /// state that a long session keeps, so this is far wider than one gate's error.
+    pub(crate) const NORM_TOLERANCE: f64 = 1e-6;
+
+    /// The state with the given amplitudes, kept bit for bit. Returns
+    /// [`SimError::InvalidState`] unless there are 2^n of them, all finite, with
+    /// `Σ|amplitude|²` within 1e-6 of 1.
+    pub fn from_amplitudes_with(
+        amplitudes: Vec<Complex64>,
+        options: SimOptions,
+    ) -> Result<Self, SimError> {
+        let sv = Self::from_values(amplitudes, options)?;
+        // Not finite if any amplitude is not, and then the comparison is false.
+        if (sv.norm_sqr() - 1.0).abs() <= Self::NORM_TOLERANCE {
+            Ok(sv)
+        } else {
+            Err(SimError::InvalidState)
+        }
+    }
+
+    /// A register over `amps` with the size checked but not the norm.
+    pub(crate) fn from_values(amps: Vec<Complex64>, options: SimOptions) -> Result<Self, SimError> {
+        if !amps.len().is_power_of_two() {
+            return Err(SimError::InvalidState);
+        }
+        let num_qubits = amps.len().trailing_zeros() as usize;
+        if num_qubits > Self::HARD_MAX_QUBITS {
+            return Err(SimError::TooManyQubits {
+                requested: num_qubits,
+                max: Self::HARD_MAX_QUBITS,
+            });
+        }
+        Ok(Self {
+            num_qubits,
+            amps,
+            options,
+            run: Vec::new(),
+        })
+    }
+
     /// Final state of a bound circuit that holds only unitary operations.
     pub fn from_circuit(circuit: &Circuit) -> Result<Self, SimError> {
         Self::from_circuit_with(circuit, SimOptions::default())

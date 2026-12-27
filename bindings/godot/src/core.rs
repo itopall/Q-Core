@@ -64,6 +64,17 @@ impl SessionCore {
         }
     }
 
+    /// The session as bytes, for [`SessionCore::restore`].
+    pub fn save(&mut self) -> Result<Vec<u8>, String> {
+        self.inner.save().map_err(|e| e.to_string())
+    }
+
+    /// A session continued from the bytes of [`SessionCore::save`].
+    pub fn restore(bytes: &[u8]) -> Result<Self, String> {
+        let inner = Session::restore(bytes).map_err(|e| e.to_string())?;
+        Ok(Self { inner })
+    }
+
     /// Applies one gate without an angle (`H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`,
     /// `TDG`, `CX`, `CZ`, `SWAP`) to `qubits`.
     pub fn apply_gate(&mut self, name: &str, qubits: &[usize]) -> Result<(), String> {
@@ -472,6 +483,14 @@ impl DirectorCore {
         }
     }
 
+    /// A director continued from a log, once every counter and outcome in it is
+    /// verified; its [`log`](Self::log) goes on from there.
+    pub fn from_log(text: &str) -> Result<Self, ReplayFailure> {
+        Director::from_log(text)
+            .map(|(inner, _)| Self { inner })
+            .map_err(ReplayFailure::from)
+    }
+
     /// Returns the run seed this director was created with.
     pub fn run_seed(&self) -> u64 {
         self.inner.run_seed()
@@ -632,20 +651,24 @@ impl DirectorCore {
                 lines: report.lines,
                 decisions: report.decisions,
             })
-            .map_err(|err| {
-                let line = match &err {
-                    ReplayError::MissingHeader
-                    | ReplayError::UnsupportedFormat { .. }
-                    | ReplayError::VersionMismatch { .. } => None,
-                    ReplayError::Malformed { line, .. }
-                    | ReplayError::CounterMismatch { line, .. }
-                    | ReplayError::Mismatch { line, .. }
-                    | ReplayError::Director { line, .. } => Some(*line),
-                };
-                ReplayFailure {
-                    line,
-                    message: err.to_string(),
-                }
-            })
+            .map_err(ReplayFailure::from)
+    }
+}
+
+impl From<ReplayError> for ReplayFailure {
+    fn from(err: ReplayError) -> Self {
+        let line = match &err {
+            ReplayError::MissingHeader
+            | ReplayError::UnsupportedFormat { .. }
+            | ReplayError::VersionMismatch { .. } => None,
+            ReplayError::Malformed { line, .. }
+            | ReplayError::CounterMismatch { line, .. }
+            | ReplayError::Mismatch { line, .. }
+            | ReplayError::Director { line, .. } => Some(*line),
+        };
+        ReplayFailure {
+            line,
+            message: err.to_string(),
+        }
     }
 }

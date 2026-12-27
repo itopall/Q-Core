@@ -86,6 +86,30 @@ impl DensityMatrix {
         })
     }
 
+    /// The density matrix with the given entries in row-major order, as
+    /// [`DensityMatrix::matrix`] returns them, kept bit for bit. Returns
+    /// [`SimError::InvalidState`] unless there are 4^n of them, all finite, Hermitian and
+    /// of trace 1 within 1e-6. Negative eigenvalues are not looked for.
+    pub fn from_matrix_with(matrix: Vec<Complex64>, options: SimOptions) -> Result<Self, SimError> {
+        let tolerance = StateVector::NORM_TOLERANCE;
+        let rho = StateVector::from_values(matrix, options)?;
+        let num_qubits = rho.num_qubits() / 2;
+        if rho.num_qubits() % 2 == 1 {
+            return Err(SimError::InvalidState);
+        }
+        let (dim, entries) = (1usize << num_qubits, rho.amplitudes());
+        // A value that is not finite fails its comparison.
+        let hermitian = (0..dim).all(|r| {
+            (0..=r)
+                .all(|c| (entries[r * dim + c] - entries[c * dim + r].conj()).norm() <= tolerance)
+        });
+        let trace: f64 = (0..dim).map(|i| entries[i * (dim + 1)].re).sum();
+        if !hermitian || (trace - 1.0).abs() > tolerance {
+            return Err(SimError::InvalidState);
+        }
+        Ok(Self { num_qubits, rho })
+    }
+
     /// ρ after a bound circuit without measurements (resets are channels), noiseless.
     pub fn from_circuit(circuit: &Circuit) -> Result<Self, SimError> {
         Self::from_circuit_with(circuit, None, SimOptions::default())

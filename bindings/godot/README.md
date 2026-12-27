@@ -51,6 +51,8 @@ Thin wrapper around `qcore_rt::Session`.
 |---|---|---|
 | `QCoreSession.create(num_qubits: int, seed: int = 0)` | `QCoreSession` or `null` | Static constructor. Initializes `num_qubits` qubits in `\|0...0⟩`. Returns `null` on failure. |
 | `fork(seed: int)` | `QCoreSession` | A copy to look ahead with: acting on it changes nothing in the original. It draws from a generator of its own, started at `seed`, so its measurements do not give away the original's. |
+| `save()` | `PackedByteArray` | The session's state and generator as bytes, `16 * 2^n + 52` of them, to write to a file. Repeating an action after `restore` gives the same outcome. Empty array on error. |
+| `QCoreSession.restore(bytes: PackedByteArray)` | `QCoreSession` or `null` | A session continued from `save`. Loads in later Q-Core versions too. Returns `null` for damaged bytes. |
 | `num_qubits()` | `int` | Number of qubits in the session. |
 | `apply_gate(name: String, qubits: PackedInt64Array)` | `Dictionary` | Applies one of `H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`, `TDG`, `CX`, `CZ`, `SWAP`. Returns `{}` or `{"error": ...}`. |
 | `rotate(name: String, qubit: int, angle: float)` | `Dictionary` | Applies `RX`, `RY`, `RZ` or `P` with `angle` in radians. Returns `{}` or `{"error": ...}`. |
@@ -90,6 +92,7 @@ with `QCoreDirector.create(seed)`.
 | Method | Returns | Description |
 |---|---|---|
 | `QCoreDirector.create(seed: int = 0)` | `QCoreDirector` or `null` | Static constructor for `seed` (converted to `u64` by bit pattern). |
+| `QCoreDirector.from_log(text: String)` | `QCoreDirector` or `null` | A director continued from the text of `log()`, after checking it as `replay` does. A log of another Q-Core version is refused. |
 | `run_seed()` | `int` | Run seed this director was created with (exact 64-bit pattern). |
 | `log()` | `String` | Versioned replay log as `\n`-terminated lines. |
 | `stream_seed(key: String)` | `int` | Seed of stream `key` for this run (exact 64-bit pattern), from `qcore_director::stream_seed`; writes no log line. Seeds game-side generators such as a map. |

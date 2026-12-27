@@ -95,6 +95,9 @@ pub enum SimError {
     },
     /// A mixed state (density matrix) has no amplitude vector.
     MixedState,
+    /// Values given as a state are none: the wrong number of them, one that is not
+    /// finite, a norm or trace that is not 1, or a density matrix that is not Hermitian.
+    InvalidState,
     /// A delay measured in `dt` met a relaxation rule of a noise model without
     /// `NoiseModel::with_dt`.
     MissingDt,
@@ -230,6 +233,7 @@ impl fmt::Display for SimError {
                 f,
                 "op {index} is not a Clifford operation; use the state-vector backend"
             ),
+            SimError::InvalidState => write!(f, "the values do not form a normalised state"),
             SimError::InvalidMpsOptions => write!(
                 f,
                 "MPS truncation threshold must be in [0, 1) and the bond cap at least 1"

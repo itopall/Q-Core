@@ -30,6 +30,17 @@ impl SeededRng {
         }
     }
 
+    /// The generator's words, for [`SeededRng::from_state`].
+    pub fn state(&self) -> [u64; 4] {
+        self.s
+    }
+
+    /// A generator that continues from [`SeededRng::state`], or `None` for four zeros,
+    /// from which it would only ever draw zeros.
+    pub fn from_state(state: [u64; 4]) -> Option<Self> {
+        (state != [0; 4]).then_some(Self { s: state })
+    }
+
     pub fn next_u64(&mut self) -> u64 {
         let result = self.s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
         let t = self.s[1] << 17;
@@ -61,6 +72,20 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(a.next_u64(), b.next_u64());
         }
+    }
+
+    #[test]
+    fn a_generator_continues_from_its_state() {
+        let mut a = SeededRng::new(42);
+        for _ in 0..10 {
+            a.next_u64();
+        }
+        let mut b = SeededRng::from_state(a.state()).unwrap();
+        for _ in 0..100 {
+            assert_eq!(a.next_u64(), b.next_u64());
+        }
+        assert!(SeededRng::from_state([0; 4]).is_none());
+        assert!(SeededRng::from_state([0, 0, 0, 1]).is_some());
     }
 
     #[test]

@@ -84,7 +84,9 @@ kernel. A stored state loads at once and survives an update of the game.
   outcome. A player cannot reload until luck turns.
 - **Refused on `restore`:** a wrong tag, an unknown format version, a wrong length (checked before
   anything is allocated), a wrong checksum, values that are not finite, a norm or trace that is not
-  1 within 1e-9, and a generator of all zeros. The checksum finds damage, not cheating.
+  1 within 1e-6, a density matrix that is not Hermitian, and a generator of all zeros. The
+  tolerance is wide so that the rounding of a long game never makes its own save unloadable. The
+  checksum finds damage, not cheating.
 - **Refused on `save`:** sessions with a noise model or a shared classical state, and the MPS and
   stabilizer engines. The Godot class makes none of them.
 
@@ -170,6 +172,19 @@ No person will have played on Windows after M33. That needs a player with a Wind
 6. The guide page, the changes the prototypes asked for, and a minor release.
 
 Step 2 comes first because the prototypes can use it at once.
+
+## Delivery record
+
+**Step 2, gates, odds, links and forks (#514).** As in D1, D2, D5 and D6. `correlation` returns
+`NAN` on an error, since every number from −1 to 1 is a valid answer.
+
+**Step 3, save and restore (#516).** As in D3.
+
+- The format is described in `crates/qcore-rt/src/session/save.rs`; a save has 52 bytes besides the
+  state. A test compares one with the bytes a separate Python script wrote from that description.
+- `restore` tolerates a norm or trace up to 1e-6 from 1, where this record first said 1e-9. After
+  40 000 gates on 5 qubits the drift is below 1e-9 in both engines.
+- `restore` in Godot already reads a density-matrix save; making such a session comes with step 4.
 
 ## Owner decisions (2026-12-26)
 

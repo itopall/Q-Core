@@ -20,7 +20,7 @@ pub use gradient::{
     ShiftGradient, ShiftHessian,
 };
 pub use metric::{metric_tensor_approx, metric_tensor_shots, MetricApprox, MetricEstimate};
-pub use session::Session;
+pub use session::{SaveError, Session};
 
 use qcore_ir::{Circuit, Observable};
 pub use qcore_sim::auto::Method;
