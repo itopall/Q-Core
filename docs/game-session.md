@@ -203,6 +203,22 @@ it runs is not a gate of the game.
 - The addon asks for Godot 4.6, the version of the API the extension is compiled against. The
   example projects still say 4.1.
 
+**Step 6, the guide page and what the prototypes needed (#522).** The release is still open. The
+rules of the four prototypes, built on the seven gates of v0.22.0, were read for what they had
+to work around:
+
+| Worked around by hand | Prototypes | Now |
+|---|---|---|
+| Odds and turns from chains of `H`, `T` and `S`, seven fixed odds in one table | all but one | `prepare`, `rotate` (step 2) |
+| A second session that repeats every move to preview the next one | one | `fork` (step 2) |
+| A sum over all basis states to find what is linked | one | `correlation` (step 2) |
+| A sum over all basis states for the odds of one enemy on two qubits | one | **new:** `odds` |
+
+- `odds(qubits)` is the reading side of `prepare`, with the same order. It is the only addition.
+- The prototypes still run on the v0.22.0 library; they were read, not moved to the new calls.
+- `docs/guide/godot-games.md` shows one rule file, `examples/godot-puzzle/guide/two_guards.gd`.
+  The puzzle's headless check runs it and compares the lines the guide shows.
+
 ## Owner decisions (2026-12-26)
 
 The owner took the proposed answer to every point.

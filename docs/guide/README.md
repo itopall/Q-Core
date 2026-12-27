@@ -18,14 +18,16 @@ how to use it; the design decisions behind it are in [docs/DESIGN.md](../DESIGN.
    Trotter circuits and phase estimation
 9. [Games in Godot](godot.md) — the Godot 4 extension and a circuit-puzzle campaign
    with noisy levels
-10. [Quantum director](director.md) — enemy intent, packs, decoherence, world
+10. [Making a game with QCoreSession](godot-games.md) — add the extension to your own Godot
+    project, and which call does what
+11. [Quantum director](director.md) — enemy intent, packs, decoherence, world
     generation, loot and replay logs in Rust and Godot
-11. [A dungeon run by the director](dungeon.md) — a playable Godot roguelike whose
+12. [A dungeon run by the director](dungeon.md) — a playable Godot roguelike whose
     enemies, floors and loot come from the director, with replay and cheat checks
-12. [Games through C](c.md) — the shared library and `qcore.h`, with a director example
-13. [In a web browser](web.md) — the dungeon as a page to play, and the JavaScript module
-14. [Rust](rust.md) — the same features from the Rust crates
-15. [Limitations](limitations.md) — what Q-Core does not do
+13. [Games through C](c.md) — the shared library and `qcore.h`, with a director example
+14. [In a web browser](web.md) — the dungeon as a page to play, and the JavaScript module
+15. [Rust](rust.md) — the same features from the Rust crates
+16. [Limitations](limitations.md) — what Q-Core does not do
 
 Every Python, Rust, C and JavaScript block in this guide is a copy of a file in
 [`bindings/python/examples/`](../../bindings/python/examples), a crate's `examples/`
@@ -34,7 +36,9 @@ folder, [`examples/c-director/`](../../examples/c-director) or
 what that file prints. `bindings/python/tests/test_examples.py`, the crates'
 `tests/examples.rs`, `bindings/c/tests/c_program.rs` and `bindings/wasm/tests/node.rs` run
 them, so the guide
-cannot drift from the code. After changing an example, rewrite the blocks with
+cannot drift from the code. The GDScript example in
+[`examples/godot-puzzle/guide/`](../../examples/godot-puzzle/guide) is checked the same way by
+that project's headless check; other GDScript snippets are not run. After changing an example, rewrite the blocks with
 `.venv-fixtures/bin/python -I tools/sync_guide.py`.
 
 Run an example from the repository root:

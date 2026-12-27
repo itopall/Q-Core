@@ -25,6 +25,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   and both headless checks there, and compares outcomes, director logs and saves with Linux.
   Each release gets `qcore-godot-<version>.zip`, an `addons/qcore` folder with ready libraries
   for Linux and Windows, so a game needs no Rust (#520)
+- `QCoreSession.odds` in the Godot binding reads the exact odds of chosen qubits, in the order
+  `prepare` sets them, and a guide page shows how to make a game with sessions
+  (`docs/guide/godot-games.md`), with an example that the headless check runs (M33) (#522)
 - `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
   TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.

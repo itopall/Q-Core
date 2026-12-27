@@ -4,7 +4,8 @@ Q-Core ships a Godot 4 extension, [`bindings/godot`](../../bindings/godot), and 
 playable puzzle on top of it, [`examples/godot-puzzle`](../../examples/godot-puzzle).
 The extension exposes `QCoreSession`, a live [session](sessions.md), `QCorePuzzle`,
 the rules of a circuit puzzle, and `QCoreDirector` for game-side enemy intent, packs,
-worlds, loot and replay logs (see [Quantum director](director.md)). Use it when
+worlds, loot and replay logs (see [Quantum director](director.md)). To put sessions into a
+game of your own, start with [Making a game with QCoreSession](godot-games.md). Use it when
 the quantum behaviour is the game: superposition that collapses when measured,
 interference that the player has to arrange, the same seed giving the same outcome on
 every machine. It does not speed up rendering or frame rates, and a game that needs no
@@ -12,7 +13,9 @@ quantum mechanics gains nothing from it.
 
 ## Build and open the project
 
-The extension is a Rust crate with its own manifest, outside the Cargo workspace. It
+Releases after 0.22.0 carry ready libraries for Linux and Windows
+([how to add them](godot-games.md#add-the-extension)); the example projects here build
+their own. The extension is a Rust crate with its own manifest, outside the Cargo workspace. It
 needs Rust 1.94 or newer and Godot 4.6 or newer (it is compiled against the 4.6 API, and an
 older Godot refuses it; CI runs it in 4.8).
 
@@ -122,7 +125,7 @@ print(guards.probability(1), guards.correlation(0, 1))  # still 0.3; the link is
 - `QCoreSession`: `create(num_qubits, seed)`, `create_mixed(num_qubits, seed)` and
   `fade(qubit, amount)`, `apply_gate(name, qubits)`,
   `rotate(name, qubit, angle)`, `prepare(qubits, weights)` (odds for qubits in |0⟩;
-  `reset` them first), `correlation(a, b)`, `fork(seed)`, `save()` and
+  `reset` them first), `odds(qubits)` (read them back in the same order), `correlation(a, b)`, `fork(seed)`, `save()` and
   `QCoreSession.restore(bytes)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
   `amplitudes()` (real and imaginary parts in pairs).
 - The puzzle's gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`. A session also takes `Y`,
@@ -176,4 +179,4 @@ play-test skipped it, so whether the Noise chapter reads to a player is unchecke
 - Linux and Windows only, both x86-64. On Windows only CI has run it: no person has played
   there yet.
 
-Next: [Quantum director](director.md).
+Next: [Making a game with QCoreSession](godot-games.md).

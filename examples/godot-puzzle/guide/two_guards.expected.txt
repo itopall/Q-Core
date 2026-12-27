@@ -1,0 +1,7 @@
+guard 1: hall 40%, vault 30%, cellar 20%, roof 10%
+link 1.00, after a turn 0.79
+two turns later, guard 1: hall 35%, vault 28%, cellar 22%, roof 15%
+link 0.63
+guard 0 is in the cellar
+so guard 1: hall 15%, vault 3%, cellar 67%, roof 15%
+loaded, and looked again: the cellar

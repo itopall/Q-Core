@@ -143,22 +143,28 @@ impl SessionCore {
         })
     }
 
-    /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`
-    /// for outcome `i`, where bit `j` of `i` is `qubits[j]`. Weights left out are zero.
-    ///
-    /// On an error the odds of every outcome stay as they were.
-    pub fn prepare(&mut self, qubits: &[usize], weights: &[f64]) -> Result<(), String> {
+    /// Checks that every qubit in `qubits` is in range and listed at most once.
+    fn check_qubits(&self, qubits: &[usize]) -> Result<(), String> {
+        let num_qubits = self.num_qubits();
         for (i, &q) in qubits.iter().enumerate() {
-            if q >= self.num_qubits() {
+            if q >= num_qubits {
                 return Err(format!(
-                    "qubit {q} is out of range for {} qubit(s)",
-                    self.num_qubits()
+                    "qubit {q} is out of range for {num_qubits} qubit(s)"
                 ));
             }
             if qubits[..i].contains(&q) {
                 return Err(format!("qubit {q} is listed twice"));
             }
         }
+        Ok(())
+    }
+
+    /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`
+    /// for outcome `i`, where bit `j` of `i` is `qubits[j]`. Weights left out are zero.
+    ///
+    /// On an error the odds of every outcome stay as they were.
+    pub fn prepare(&mut self, qubits: &[usize], weights: &[f64]) -> Result<(), String> {
+        self.check_qubits(qubits)?;
         let circuit = prepare_distribution(weights).map_err(|e| e.to_string())?;
         let used = distribution_qubits(weights.len());
         if used > qubits.len() {
@@ -254,6 +260,27 @@ impl SessionCore {
         self.inner
             .probability(qubit)
             .map_err(|e: SimError| e.to_string())
+    }
+
+    /// Exact probabilities of the `2^k` outcomes on `qubits`, without
+    /// collapsing the state: entry `i` is the probability of outcome `i`,
+    /// where bit `j` of `i` is `qubits[j]` (the same order as
+    /// [`SessionCore::prepare`]).
+    pub fn odds(&mut self, qubits: &[usize]) -> Result<Vec<f64>, String> {
+        if qubits.is_empty() {
+            return Err("odds needs at least one qubit".into());
+        }
+        self.check_qubits(qubits)?;
+        let probs = self.probabilities()?;
+        let mut out = vec![0.0; 1usize << qubits.len()];
+        for (basis, p) in probs.into_iter().enumerate() {
+            let mut outcome = 0usize;
+            for (bit, &q) in qubits.iter().enumerate() {
+                outcome |= ((basis >> q) & 1) << bit;
+            }
+            out[outcome] += p;
+        }
+        Ok(out)
     }
 
     /// State amplitudes as interleaved `(re, im)` pairs, indexed with qubit
