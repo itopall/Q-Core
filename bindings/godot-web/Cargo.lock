@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-director"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "qcore-ir",
  "qcore-rt",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-game"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "qcore-ir",
  "qcore-rt",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-godot"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "godot",
  "qcore-director",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-godot-web"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "godot",
  "qcore-godot",
@@ -228,11 +228,11 @@ dependencies = [
 
 [[package]]
 name = "qcore-ir"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "qcore-rt"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-sim"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "num-complex",
  "qcore-ir",

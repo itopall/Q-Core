@@ -1,7 +1,7 @@
 [package]
 name = "qcore-godot-web"
 description = "WebAssembly build of the Q-Core Godot extension, for Godot web exports."
-version = "0.22.0"
+version = "0.23.0"
 edition = "2021"
 rust-version = "1.94"
 publish = false
