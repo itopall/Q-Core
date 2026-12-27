@@ -190,6 +190,19 @@ Step 2 comes first because the prototypes can use it at once.
 with `SimError::NeedsDensityMatrix`. It leaves out the session's own noise model: the identity gate
 it runs is not a gate of the game.
 
+**Step 5, Windows and the release archive (#520).** As in D7.
+
+- The parity script is `bindings/godot/tests/platform_parity.rs`. The two Linux saves, one of each
+  engine, lie beside the puzzle's headless check, which loads them in Godot too.
+- The Windows library links the C runtime statically, since a player's machine may lack the
+  Visual C++ runtime. The Linux library is linked in the `manylinux_2_28` image, as the wheels
+  are: one built on Ubuntu 22.04 needs glibc 2.35 and would not load on older systems.
+- `tools/package_godot_addon.py` refuses a library that breaks either rule.
+  `tools/check_godot_addon.py` runs the puzzle's headless check on the finished archive; the
+  release workflow does so on both platforms before it attaches the file.
+- The addon asks for Godot 4.6, the version of the API the extension is compiled against. The
+  example projects still say 4.1.
+
 ## Owner decisions (2026-12-26)
 
 The owner took the proposed answer to every point.

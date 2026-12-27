@@ -28,6 +28,22 @@ cargo fmt --manifest-path bindings/godot/Cargo.toml --check
 The compiled dynamic library is written under
 `bindings/godot/target/release/`.
 
+`tests/platform_parity.rs` compares one script and two saves with results committed from Linux;
+its header says how to rewrite them.
+
+## Ready libraries
+
+Each release has `qcore-godot-<version>.zip`: an `addons/qcore` folder with the release libraries
+for Linux (glibc 2.28 or newer) and Windows, both x86-64, and the licences. Copy it into a
+project; no Rust is needed. The release workflow builds it. To build it by hand, set
+`RUSTFLAGS="-C target-feature=+crt-static"` on Windows, so that players need no Visual C++
+runtime, build on Linux in the `manylinux_2_28` image, then:
+
+```bash
+python3 tools/package_godot_addon.py --linux libqcore_godot.so --windows qcore_godot.dll
+python3 tools/check_godot_addon.py --godot <Godot 4.8 binary> bindings/godot/target/qcore-godot-<version>.zip
+```
+
 ## Exposed GDScript classes
 
 All three classes inherit from `RefCounted`, so Godot manages their lifetime. No

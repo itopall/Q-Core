@@ -1,0 +1,35 @@
+Q-Core for Godot
+================
+
+A Godot 4 extension with the classes QCoreSession, QCorePuzzle and QCoreDirector, for
+64-bit Linux (glibc 2.28 or newer) and Windows. It needs Godot 4.6 or newer and no Rust.
+
+Install
+-------
+
+1. Copy the folder addons/qcore into your project, so that res://addons/qcore/qcore.gdextension
+   exists. Keep the folder's name and place: the paths in that file depend on them.
+2. Godot 4.8 can abort when it first imports a project with a new extension. If it does, close
+   the editor and create the text file .godot/extension_list.cfg in your project with this line:
+
+       res://addons/qcore/qcore.gdextension
+
+   Then open the project again.
+
+An export for Linux or Windows takes the right library along by itself.
+
+Use
+---
+
+    var session := QCoreSession.create(2, 7)
+    session.apply_gate("H", PackedInt64Array([0]))
+    print(session.probability(0))
+
+Guide: https://github.com/itopall/Q-Core/blob/main/docs/guide/godot.md
+
+Licences
+--------
+
+Q-Core is under MIT or Apache-2.0, at your choice. The libraries also contain other
+components, among them godot-rust under the Mozilla Public License 2.0. The folder licenses
+holds the texts and the address of the godot-rust source; ship it with your game.

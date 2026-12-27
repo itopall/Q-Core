@@ -1,0 +1,9 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.6
+
+[libraries]
+linux.debug.x86_64 = "res://addons/qcore/bin/libqcore_godot.so"
+linux.release.x86_64 = "res://addons/qcore/bin/libqcore_godot.so"
+windows.debug.x86_64 = "res://addons/qcore/bin/qcore_godot.dll"
+windows.release.x86_64 = "res://addons/qcore/bin/qcore_godot.dll"

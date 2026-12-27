@@ -30,6 +30,7 @@ quantum advantage.
 | `bindings/godot-web` | WebAssembly build of `bindings/godot` for Godot web exports (own manifest, pinned nightly and gdext commit); no code of its own. `tools/export_dungeon_web.py` exports `examples/dungeon` with it and writes the release archive |
 | `examples/c-director` | C program over `qcore.h`, run by `bindings/c/tests/c_program.rs` and shown in `docs/guide/c.md`; its output is in `director.expected.txt` |
 | `bindings/wasm/examples` | JavaScript example, run by `bindings/wasm/tests/node.rs` and shown in `docs/guide/web.md`; its output is in `director.expected.txt` |
+| `bindings/godot/addon` | Readme and `.gdextension` file of the release archive `qcore-godot-<version>.zip`; `tools/package_godot_addon.py` packs it and `tools/check_godot_addon.py` loads it in Godot |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`
@@ -118,7 +119,7 @@ python3 tools/export_dungeon_web.py --godot <Godot 4.8 binary>
 ## CI and Actions minutes
 
 `.github/workflows/ci.yml` runs the same checks (jobs `rust`, `python`, `c`,
-`wasm` and `godot`) on non-draft pull requests that touch code, examples, fixtures, tools, the user
+`wasm`, `godot` and `godot-windows`) on non-draft pull requests that touch code, examples, fixtures, tools, the user
 guide or the workflow. The
 repository is public, so standard runners cost no Actions minutes, but every run
 takes about 12–23 minutes:

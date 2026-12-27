@@ -16,6 +16,11 @@ const FRAGILE_GHZ_LOSER: Array = [
 	[0, 0, "H", -1], [0, 1, "H", -1], [1, 0, "CZ", 1], [2, 1, "H", -1], [3, 1, "CX", 2],
 ]
 
+# What the saves of `_check_linux_saves` give on Linux ("outcomes" in
+# bindings/godot/tests/data/platform_parity.expected.txt).
+const LINUX_PURE_OUTCOMES: String = "011000000101000010110101"
+const LINUX_MIXED_OUTCOMES: String = "111001101101111011011011"
+
 var _failures: int = 0
 # Set at the very end of each guarded check. A script error inside a function or coroutine
 # aborts it before the flag is set, so the flag proves the check ran to the end.
@@ -35,6 +40,7 @@ func _run_all() -> void:
 	_check_session_odds_and_fork()
 	_check_session_save()
 	_check_session_fade()
+	_check_linux_saves()
 	_check_measure_determinism()
 	_check_chapters_and_level_info()
 	_check_noisy_losers()
@@ -338,6 +344,28 @@ func _check_session_fade() -> void:
 		"QCoreSession refuses bad fades and mixed amplitudes",
 		"a call was accepted"
 	)
+
+
+## Saves written on Linux continue with the same outcomes on every platform. The files and
+## the outcomes come from bindings/godot/tests/platform_parity.rs, which plays on the same way.
+func _check_linux_saves() -> void:
+	for spec in [["linux-pure", LINUX_PURE_OUTCOMES], ["linux-mixed", LINUX_MIXED_OUTCOMES]]:
+		var session := QCoreSession.restore(FileAccess.get_file_as_bytes("res://tests/%s.save" % spec[0]))
+		if session == null:
+			_fail("%s.save continues with the pinned outcomes" % spec[0], "restore returned null")
+			continue
+		var outcomes := ""
+		for step in range(8):
+			for qubit in range(3):
+				session.rotate("RY", qubit, 0.6 + 0.3 * (step + qubit))
+				session.apply_gate("CX", PackedInt64Array([qubit, (qubit + 1) % 3]))
+			for qubit in range(3):
+				outcomes += "1" if session.measure(qubit) else "0"
+		_assert_cond(
+			outcomes == spec[1],
+			"%s.save continues with the pinned outcomes" % spec[0],
+			"got %s" % outcomes
+		)
 
 
 func _check_session_hadamard() -> void:
