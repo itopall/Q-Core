@@ -7,39 +7,60 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-27
+
+Milestone M33 ships: `QCoreSession` in the Godot binding now sets and reads odds directly,
+turns by an angle, looks ahead on a copy, saves and restores, and lets states fade. The Godot
+extension also runs on Windows, and `qcore-godot-0.23.0.zip` holds ready libraries for Linux
+and Windows, so a game needs no Rust (see
+[docs/guide/godot-games.md](docs/guide/godot-games.md)). M32 brings Q-Core to the browser: a
+JavaScript module (`bindings/wasm`) and the dungeon as a web page,
+`qcore-dungeon-web-0.23.0.zip` (see [docs/guide/web.md](docs/guide/web.md)); a play-test by
+a new player is still open. Counts per seed of existing circuits are unchanged. The prebuilt
+wheels, the sdist and both archives are attached to the GitHub release; nothing is published
+to crates.io, PyPI or npm. The C library (`bindings/c`) and the JavaScript module are built
+from the tag (see [docs/guide/c.md](docs/guide/c.md) and
+[bindings/wasm/README.md](bindings/wasm/README.md)).
+
+**Breaking change** (allowed before 1.0): `SimError` gains `NeedsDensityMatrix`,
+`InvalidProbability` and `InvalidState`, so an exhaustive `match` on it needs new arms.
+
+A director's replay log is checked only by the version that wrote it: logs of 0.22.0 are
+refused, as with every new version.
+
 ### Added
 
 - `QCoreSession` in the Godot binding (M33, `docs/game-session.md`): the gates `Y`, `SDG`, `TDG`
   and `SWAP`, rotations by an angle (`rotate`), odds set directly (`prepare`), the correlation
   of two qubits (`correlation`) and a copy to look ahead with (`fork`). `Session::fork` in
-  `qcore-rt` gives the copy a generator of its own (#514)
+  `qcore-rt` gives the copy a generator of its own ([#514](https://github.com/itopall/Q-Core/issues/514))
 - Saving a session (M33, `docs/game-session.md` D3): `Session::save` and `Session::restore` in
   `qcore-rt`, `QCoreSession.save` and `QCoreSession.restore` in the Godot binding. A restored
   session continues bit for bit on one build, and damaged bytes are refused.
-  `QCoreDirector.from_log` continues a director from its log (#516)
+  `QCoreDirector.from_log` continues a director from its log ([#516](https://github.com/itopall/Q-Core/issues/516))
 - States that fade (M33, `docs/game-session.md` D4): `Session::depolarize` in `qcore-rt` makes
   one qubit of a density-matrix session less certain without a random draw.
   `QCoreSession.create_mixed` and `QCoreSession.fade` in the Godot binding, on at most 10
-  qubits (#518)
+  qubits ([#518](https://github.com/itopall/Q-Core/issues/518))
 - The Godot extension on Windows (M33, `docs/game-session.md` D7): CI builds it, runs its tests
   and both headless checks there, and compares outcomes, director logs and saves with Linux.
   Each release gets `qcore-godot-<version>.zip`, an `addons/qcore` folder with ready libraries
-  for Linux and Windows, so a game needs no Rust (#520)
+  for Linux and Windows, so a game needs no Rust ([#520](https://github.com/itopall/Q-Core/issues/520))
 - `QCoreSession.odds` in the Godot binding reads the exact odds of chosen qubits, in the order
   `prepare` sets them, and a guide page shows how to make a game with sessions
-  (`docs/guide/godot-games.md`), with an example that the headless check runs (M33) (#522)
+  (`docs/guide/godot-games.md`), with an example that the headless check runs (M33) ([#522](https://github.com/itopall/Q-Core/issues/522))
 - `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
   TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.
   Decisions, measurements and director logs equal the native ones on a test script that CI
-  runs in Node (#506)
+  runs in Node ([#506](https://github.com/itopall/Q-Core/issues/506))
 - The dungeon in a browser (M32, `docs/webassembly.md` D3): `bindings/godot-web` builds the
   Godot extension for WebAssembly and `tools/export_dungeon_web.py` exports
   `examples/dungeon` as a web page. The same seed and inputs give the same run file as on the
-  desktop (#508)
+  desktop ([#508](https://github.com/itopall/Q-Core/issues/508))
 - The browser dungeon as a release archive, with the command that serves it, a guide for
   players and the licences of everything in it, and a guide page for the browser with a tested
-  JavaScript example (M32, `docs/webassembly.md` D6) (#510)
+  JavaScript example (M32, `docs/webassembly.md` D6) ([#510](https://github.com/itopall/Q-Core/issues/510))
 
 ## [0.22.0] — 2026-12-24
 
@@ -1986,7 +2007,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/itopall/Q-Core/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/itopall/Q-Core/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/itopall/Q-Core/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/itopall/Q-Core/compare/v0.19.0...v0.20.0

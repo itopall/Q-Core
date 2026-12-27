@@ -203,7 +203,7 @@ it runs is not a gate of the game.
 - The addon asks for Godot 4.6, the version of the API the extension is compiled against. The
   example projects still say 4.1.
 
-**Step 6, the guide page and what the prototypes needed (#522).** The release is still open. The
+**Step 6, the guide page and what the prototypes needed (#522).** Released as v0.23.0 (#524). The
 rules of the four prototypes, built on the seven gates of v0.22.0, were read for what they had
 to work around:
 

@@ -252,8 +252,8 @@ The CI job for the binding comes with step 2 (owner decision 5).
   desktop build's run file.
 - No CI job builds the web export yet.
 
-**Step 4, the release archive and the guide page (#510).** The play-tests and the release are still
-open.
+**Step 4, the release archive and the guide page (#510).** Released as v0.23.0 (#524). The
+owner has played the page; a play-test by a new player is still open.
 
 - `tools/export_dungeon_web.py` also writes `qcore-dungeon-web-<version>.zip` (11 MB) and its
   SHA-256 sum: the page, a `README.txt` for players with the server command, and the licences
