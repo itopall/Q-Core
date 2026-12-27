@@ -14,10 +14,11 @@ and each shown output follows a marker naming the example that prints it:
     ...what the example prints...
     ```
 
-The output of a C or JavaScript example is read from the `.expected.txt` file beside it,
-because running it needs the C library or the WebAssembly package;
-`bindings/c/tests/c_program.rs` and `bindings/wasm/tests/node.rs` check that the program
-prints that text.
+The output of a C, JavaScript or GDScript example is read from the `.expected.txt` file
+beside it, because running it needs the C library, the WebAssembly package or Godot;
+`bindings/c/tests/c_program.rs`, `bindings/wasm/tests/node.rs` and
+`examples/godot-puzzle/tests/headless_check.gd` check that the program prints that text.
+A GDScript block needs no marker, because short snippets are common there.
 
 `bindings/python/tests/test_examples.py` fails when a block differs from its file or
 output, when a page holds an unmarked Python, Rust, C or JavaScript block, or when an example is
@@ -40,6 +41,9 @@ RUST_EXAMPLES = [
 ]
 C_EXAMPLES = [ROOT / "examples" / "c-director", ROOT / "bindings" / "c" / "examples"]
 JS_EXAMPLES = ROOT / "bindings" / "wasm" / "examples"
+GD_EXAMPLES = ROOT / "examples" / "godot-puzzle" / "guide"
+# Examples whose output is read from the `.expected.txt` file beside them.
+STORED_OUTPUT = (".c", ".mjs", ".gd")
 MARKER = re.compile(r"^<!-- (example|output): (\S+) -->$")
 FENCE = re.compile(r"^```(\w*)$")
 CHECKED_LANGUAGES = ("python", "rust", "c", "js")
@@ -56,7 +60,8 @@ def examples():
     rust = [path for folder in RUST_EXAMPLES for path in sorted(folder.glob("*.rs"))]
     c = [path for folder in C_EXAMPLES for path in sorted(folder.glob("*.c"))]
     js = sorted(JS_EXAMPLES.glob("*.mjs"))
-    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust + c + js
+    gd = sorted(GD_EXAMPLES.glob("*.gd"))
+    return sorted(PYTHON_EXAMPLES.glob("*.py")) + rust + c + js + gd
 
 
 def display(path):
@@ -68,16 +73,16 @@ def display(path):
 
 
 def expected_output(path):
-    """The file with the output of the C or JavaScript example `path`."""
+    """The file with the output of the C, JavaScript or GDScript example `path`."""
     return path.with_suffix(".expected.txt")
 
 
 def run_example(path):
     """Runs a Python or Rust example as a user would and returns its standard output.
 
-    For a C or JavaScript example, returns its `.expected.txt` file instead.
+    For a C, JavaScript or GDScript example, returns its `.expected.txt` file instead.
     """
-    if path.suffix in (".c", ".mjs"):
+    if path.suffix in STORED_OUTPUT:
         return expected_output(path).read_text(encoding="utf-8")
     if path.suffix == ".py":
         cmd = [sys.executable, "-I", "-W", "error::DeprecationWarning", str(path)]
@@ -162,10 +167,10 @@ def problems(outputs=None):
                 continue
             if block["kind"] == "example":
                 shown.add(path)
-            elif path.suffix not in (".py", ".rs", ".c", ".mjs"):
-                found.append(f"{where}: only Python, Rust, C and JavaScript examples have checked output")
+            elif path.suffix not in (".py", ".rs", *STORED_OUTPUT):
+                found.append(f"{where}: no checked output for {path.suffix or path.name} examples")
                 continue
-            elif path.suffix in (".c", ".mjs") and not expected_output(path).is_file():
+            elif path.suffix in STORED_OUTPUT and not expected_output(path).is_file():
                 found.append(f"{where}: {display(expected_output(path))} does not exist")
                 continue
             body = "\n".join(lines[block["start"] : block["end"]])

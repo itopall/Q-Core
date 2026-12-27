@@ -585,6 +585,81 @@ fn session_prepare_refusals_leave_the_session_as_it_was() {
 }
 
 #[test]
+fn session_odds_matches_prepared_marginals_and_full_probabilities() {
+    let assert_close = |got: &[f64], want: &[f64], label: &str| {
+        assert_eq!(got.len(), want.len(), "{label}: {got:?} vs {want:?}");
+        for (a, b) in got.iter().zip(want) {
+            assert!((a - b).abs() < 1e-12, "{label}: {got:?} vs {want:?}");
+        }
+    };
+
+    for mut core in [
+        SessionCore::new(4, 0).unwrap(),
+        SessionCore::new_mixed(4, 0).unwrap(),
+    ] {
+        core.rotate("RY", 2, 0.9).unwrap();
+        core.prepare(&[3, 1], &[5.0, 3.0, 2.0]).unwrap();
+
+        assert_close(
+            &core.odds(&[3, 1]).unwrap(),
+            &[0.5, 0.3, 0.2, 0.0],
+            "[3, 1]",
+        );
+        assert_close(
+            &core.odds(&[1, 3]).unwrap(),
+            &[0.5, 0.2, 0.3, 0.0],
+            "[1, 3]",
+        );
+
+        for q in 0..4 {
+            let p = core.probability(q).unwrap();
+            assert_close(&core.odds(&[q]).unwrap(), &[1.0 - p, p], "single qubit");
+        }
+
+        assert_f64_slice_bitwise_eq(
+            &core.odds(&[0, 1, 2, 3]).unwrap(),
+            &core.probabilities().unwrap(),
+            "all qubits in order",
+        );
+    }
+}
+
+#[test]
+fn session_odds_refusals_leave_the_session_as_it_was() {
+    let mut core = SessionCore::new(3, 0).unwrap();
+    core.rotate("RY", 2, 0.9).unwrap();
+    let before = core.amplitudes().unwrap();
+    let refused: [&[usize]; 5] = [&[], &[3], &[0, 3], &[0, 0], &[1, 2, 1]];
+    for qubits in refused {
+        assert!(core.odds(qubits).is_err(), "{qubits:?}");
+        assert_f64_slice_bitwise_eq(&core.amplitudes().unwrap(), &before, "refused odds");
+    }
+}
+
+#[test]
+fn session_odds_does_not_change_later_measurements() {
+    for seed in 0..50 {
+        let mut with_reads = SessionCore::new(4, seed).unwrap();
+        let mut plain = SessionCore::new(4, seed).unwrap();
+        for core in [&mut with_reads, &mut plain] {
+            core.rotate("RY", 2, 0.9).unwrap();
+            core.prepare(&[3, 1], &[5.0, 3.0, 2.0]).unwrap();
+            core.apply_gate("CX", &[2, 0]).unwrap();
+        }
+        with_reads.odds(&[3, 1]).unwrap();
+        with_reads.odds(&[0, 2]).unwrap();
+        with_reads.odds(&[1]).unwrap();
+        for q in 0..4 {
+            assert_eq!(
+                with_reads.measure(q).unwrap(),
+                plain.measure(q).unwrap(),
+                "seed {seed}, qubit {q}"
+            );
+        }
+    }
+}
+
+#[test]
 fn session_correlation_of_known_pairs() {
     let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} vs {want}");
     // A pair that always agrees, at even and at uneven odds, and one that always differs.

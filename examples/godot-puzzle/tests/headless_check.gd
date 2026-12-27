@@ -40,6 +40,7 @@ func _run_all() -> void:
 	_check_session_odds_and_fork()
 	_check_session_save()
 	_check_session_fade()
+	_check_guide_example()
 	_check_linux_saves()
 	_check_measure_determinism()
 	_check_chapters_and_level_info()
@@ -343,6 +344,31 @@ func _check_session_fade() -> void:
 		and session.amplitudes().is_empty(),
 		"QCoreSession refuses bad fades and mixed amplitudes",
 		"a call was accepted"
+	)
+
+
+## The example of docs/guide/godot-games.md prints what the guide shows.
+func _check_guide_example() -> void:
+	var played: String = "\n".join(load("res://guide/two_guards.gd").play(7)) + "\n"
+	var expected := FileAccess.get_file_as_string("res://guide/two_guards.expected.txt")
+	_assert_cond(
+		played == expected.replace("\r\n", "\n") and not expected.is_empty(),
+		"the guide's two guards print the expected lines",
+		"got\n%s" % played
+	)
+	var session := QCoreSession.create(3, 7)
+	session.prepare(PackedInt64Array([2, 0]), PackedFloat64Array([5, 3, 2]))
+	var odds := session.odds(PackedInt64Array([2, 0]))
+	print("Expected engine errors follow: odds of no qubit and of one qubit twice.")
+	_assert_cond(
+		odds.size() == 4
+		and absf(odds[0] - 0.5) < PROB_TOL
+		and absf(odds[1] - 0.3) < PROB_TOL
+		and absf(odds[2] - 0.2) < PROB_TOL
+		and session.odds(PackedInt64Array()).is_empty()
+		and session.odds(PackedInt64Array([1, 1])).is_empty(),
+		"QCoreSession.odds reads what prepare set and refuses bad lists",
+		"got %s" % odds
 	)
 
 

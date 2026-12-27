@@ -117,6 +117,8 @@ Expected exit code: `0`, with one `PASS:` line per check. The script verifies:
 - `H H` does not solve `interference`.
 - `QCoreSession.create(1, 1)` + `H` yields `[0.5, 0.5]` within `1e-12`.
 - `QCorePuzzle.measure(seed)` is deterministic for the same seed.
+- `guide/two_guards.gd`, the example of `docs/guide/godot-games.md`, prints the lines in
+  `guide/two_guards.expected.txt`.
 - `scenes/main.tscn` loads, instantiates, and runs a frame without script errors;
   the noise line is hidden on *Bell* and shown on *Fragile Bell*, where `H` and
   `CX` give the fidelity floor `at least 81%` and the level is solved.

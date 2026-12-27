@@ -387,6 +387,23 @@ impl QCoreSession {
         }
     }
 
+    /// Exact probabilities of the `2^k` outcomes on `qubits`, without
+    /// collapsing the state: entry `i` is the probability of outcome `i`,
+    /// where bit `j` of `i` is `qubits[j]` (the same order as `prepare`).
+    ///
+    /// Returns an empty `PackedFloat64Array` and logs an error on failure.
+    #[func]
+    pub fn odds(&mut self, qubits: PackedInt64Array) -> PackedFloat64Array {
+        let result = qubits_from_packed(&qubits).and_then(|qs| self.core.odds(&qs));
+        match result {
+            Ok(probs) => PackedFloat64Array::from(probs.as_slice()),
+            Err(err) => {
+                godot_error!("QCoreSession.odds: {err}");
+                PackedFloat64Array::new()
+            }
+        }
+    }
+
     /// Current state amplitudes as interleaved `(re, im)` pairs, indexed with
     /// qubit `q` as bit `q`, without collapsing the state.
     ///

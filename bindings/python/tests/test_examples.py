@@ -4,8 +4,9 @@ Every Python, Rust, C or JavaScript block in `docs/guide/*.md`, `README.md` and
 `bindings/c/README.md` must be a verbatim copy of an example file, and every output
 shown must be what the example prints (the rules are in `tools/sync_guide.py`, which
 also rewrites the blocks). The Rust examples run in the crates' `tests/examples.rs`.
-The C ones run in `bindings/c/tests/c_program.rs` and the JavaScript one in
-`bindings/wasm/tests/node.rs`; here their output is only compared with their
+The C ones run in `bindings/c/tests/c_program.rs`, the JavaScript one in
+`bindings/wasm/tests/node.rs` and the GDScript one in
+`examples/godot-puzzle/tests/headless_check.gd`; here their output is only compared with their
 `.expected.txt` files.
 """
 
@@ -64,6 +65,27 @@ class GuideExamplesTest(unittest.TestCase):
                         found = [
                             p for p in sync_guide.problems(dict(outputs)) if "page.md" in p
                         ]
+                        self.assertEqual(len(found), expected, found)
+
+    def test_check_catches_stale_gdscript_blocks(self):
+        source = "examples/godot-puzzle/guide/two_guards.gd"
+        good = (ROOT / source).read_text(encoding="utf-8").rstrip("\n")
+        printed = (ROOT / source).with_suffix(".expected.txt").read_text(encoding="utf-8")
+        printed = printed.rstrip("\n")
+        cases = {
+            "fresh": (f"<!-- example: {source} -->\n```gdscript\n{good}\n```\n", 0),
+            "stale": (f"<!-- example: {source} -->\n```gdscript\n{good} # edited\n```\n", 1),
+            "unmarked snippet": ("```gdscript\nvar x := 1\n```\n", 0),
+            "fresh output": (f"<!-- output: {source} -->\n```text\n{printed}\n```\n", 0),
+            "wrong output": (f"<!-- output: {source} -->\n```text\n{printed}!\n```\n", 1),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "page.md"
+            with mock.patch.object(sync_guide, "pages", lambda: [page]):
+                for name, (text, expected) in cases.items():
+                    with self.subTest(case=name):
+                        page.write_text(text, encoding="utf-8")
+                        found = [p for p in sync_guide.problems() if "page.md" in p]
                         self.assertEqual(len(found), expected, found)
 
     def test_check_catches_stale_and_unmarked_c_blocks(self):

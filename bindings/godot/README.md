@@ -79,6 +79,7 @@ Thin wrapper around `qcore_rt::Session`.
 | `fade(qubit: int, amount: float)` | `Dictionary` | Makes `qubit` less certain by `amount` in `[0, 1]`: its odds move towards 50 % and its links weaken; `1` forgets it. The odds of the other qubits stay, and no random draw is used. Needs `create_mixed`. Returns `{}` or `{"error": ...}`. |
 | `probabilities()` | `PackedFloat64Array` | Exact probabilities of all `2^n` basis states without collapsing; empty array on error. |
 | `probability(qubit: int)` | `float` | Exact probability that measuring `qubit` gives `1` without collapsing; `-1.0` on error. |
+| `odds(qubits: PackedInt64Array)` | `PackedFloat64Array` | Exact probabilities of the `2^k` outcomes on `qubits` without collapsing: entry `i` has bit `j` on `qubits[j]` (same order as `prepare`); empty array on error. |
 | `correlation(a: int, b: int)` | `float` | Correlation of the outcomes of `a` and `b` without collapsing: `1` if they always agree, `-1` if they always differ, `0` if one tells nothing about the other or either is certain. Entangled qubits can show `0` too, for example after `CZ` on two qubits that got `H`. `NAN` on error. |
 | `amplitudes()` | `PackedFloat64Array` | State amplitudes as `2 * 2^n` interleaved `(re, im)` pairs without collapsing; empty array on error. |
 
