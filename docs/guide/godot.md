@@ -100,6 +100,10 @@ print(rooms.correlation(0, 2))            # 1.0: qubit 2 always agrees with qubi
 var preview := rooms.fork(1)              # look ahead; `rooms` stays as it is
 preview.measure(0)
 print(preview.probabilities())
+
+var bytes := rooms.save()                 # a PackedByteArray, to store in a file
+var later := QCoreSession.restore(bytes)  # null (and an engine error) if damaged
+print(later.measure(0) == rooms.measure(0))  # true: the save holds the generator
 ```
 
 - `QCorePuzzle`: `level_count()`, `chapters()` (an `Array` of
@@ -110,10 +114,16 @@ print(preview.probabilities())
   `clear(column, qubit)`, `evaluate()` and `measure(seed)`.
 - `QCoreSession`: `create(num_qubits, seed)`, `apply_gate(name, qubits)`,
   `rotate(name, qubit, angle)`, `prepare(qubits, weights)` (odds for qubits in |0⟩;
-  `reset` them first), `correlation(a, b)`, `fork(seed)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
+  `reset` them first), `correlation(a, b)`, `fork(seed)`, `save()` and
+  `QCoreSession.restore(bytes)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
   `amplitudes()` (real and imaginary parts in pairs).
 - The puzzle's gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`. A session also takes `Y`,
   `SDG`, `TDG` and `SWAP`, and the rotations `RX`, `RY`, `RZ` and `P` in radians.
+- A saved session holds its state and its generator, so repeating an action after a load
+  gives the same outcome, and a save still loads after the game moves to a later Q-Core
+  version. A `QCoreDirector` continues from its own `log()` with
+  `QCoreDirector.from_log(text)`, but a log of another Q-Core version is refused: a game
+  that uses the director should save between runs, or keep its Q-Core version.
 - A call that can fail returns a `Dictionary` with an `error` key (and the engine logs
   the message), or the documented empty value; nothing panics into the engine.
 - A seed is a 64-bit integer, and the same seed with the same placed circuit gives the

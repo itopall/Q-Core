@@ -33,6 +33,7 @@ func _run_all() -> void:
 	_check_interference_trap()
 	_check_session_hadamard()
 	_check_session_odds_and_fork()
+	_check_session_save()
 	_check_measure_determinism()
 	_check_chapters_and_level_info()
 	_check_noisy_losers()
@@ -263,6 +264,43 @@ func _check_session_odds_and_fork() -> void:
 		and is_nan(session.correlation(1, 1)),
 		"QCoreSession refuses bad odds, rotations and pairs",
 		"a call was accepted"
+	)
+
+
+## A save goes through a file and continues; a damaged one gives null.
+func _check_session_save() -> void:
+	var session := QCoreSession.create(2, 7)
+	session.prepare(PackedInt64Array([0, 1]), PackedFloat64Array([1, 2, 3, 4]))
+	var path := "user://headless_check.save"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_buffer(session.save())
+	file.close()
+	var bytes := FileAccess.get_file_as_bytes(path)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var restored := QCoreSession.restore(bytes)
+	_assert_cond(
+		restored != null
+		and restored.amplitudes() == session.amplitudes()
+		and restored.measure(0) == session.measure(0)
+		and restored.measure(1) == session.measure(1),
+		"QCoreSession.restore continues a session saved to a file",
+		"%d bytes" % bytes.size()
+	)
+	var director := QCoreDirector.create(5)
+	director.decide("rat")
+	var continued := QCoreDirector.from_log(director.log())
+	_assert_cond(
+		continued != null and continued.decide("rat") == director.decide("rat")
+		and continued.log() == director.log(),
+		"QCoreDirector.from_log continues a run",
+		"logs differ"
+	)
+	print("Expected engine errors follow: a damaged save and an empty log.")
+	bytes[50] ^= 1
+	_assert_cond(
+		QCoreSession.restore(bytes) == null and QCoreDirector.from_log("") == null,
+		"a damaged save and an empty log give null",
+		"one was accepted"
 	)
 
 

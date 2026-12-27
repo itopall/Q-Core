@@ -170,6 +170,35 @@ impl QCoreSession {
         Some(Gd::from_init_fn(|base| Self { base, core }))
     }
 
+    /// The session as bytes, for `QCoreSession.restore`: its state and its generator,
+    /// so repeating an action after a restore gives the same outcome.
+    ///
+    /// Returns an empty `PackedByteArray` and logs an error on failure.
+    #[func]
+    pub fn save(&mut self) -> PackedByteArray {
+        match self.core.save() {
+            Ok(bytes) => PackedByteArray::from(bytes.as_slice()),
+            Err(err) => {
+                godot_error!("QCoreSession.save: {err}");
+                PackedByteArray::new()
+            }
+        }
+    }
+
+    /// A session continued from the bytes of `save`.
+    ///
+    /// Returns `null` and logs an error if the bytes are damaged or are no save.
+    #[func]
+    pub fn restore(bytes: PackedByteArray) -> Option<Gd<Self>> {
+        match SessionCore::restore(bytes.as_slice()) {
+            Ok(core) => Some(Gd::from_init_fn(|base| Self { base, core })),
+            Err(err) => {
+                godot_error!("QCoreSession.restore: {err}");
+                None
+            }
+        }
+    }
+
     /// Number of qubits in this session.
     #[func]
     pub fn num_qubits(&self) -> i64 {
@@ -597,6 +626,21 @@ impl QCoreDirector {
     pub fn create(#[opt(default = 0)] seed: i64) -> Option<Gd<Self>> {
         let core = DirectorCore::new(seed_from_i64(seed));
         Some(Gd::from_init_fn(|base| Self { base, core }))
+    }
+
+    /// A director continued from the text of `log`, once every counter and outcome in
+    /// it is verified. A log of another Q-Core version is refused.
+    ///
+    /// Returns `null` and logs an error on failure; `replay` reports the line.
+    #[func]
+    pub fn from_log(text: GString) -> Option<Gd<Self>> {
+        match DirectorCore::from_log(&text.to_string()) {
+            Ok(core) => Some(Gd::from_init_fn(|base| Self { base, core })),
+            Err(failure) => {
+                godot_error!("QCoreDirector.from_log: {}", failure.message);
+                None
+            }
+        }
     }
 
     /// Run seed this director was created with (the exact 64-bit pattern

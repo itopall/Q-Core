@@ -13,6 +13,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   and `SWAP`, rotations by an angle (`rotate`), odds set directly (`prepare`), the correlation
   of two qubits (`correlation`) and a copy to look ahead with (`fork`). `Session::fork` in
   `qcore-rt` gives the copy a generator of its own (#514)
+- Saving a session (M33, `docs/game-session.md` D3): `Session::save` and `Session::restore` in
+  `qcore-rt`, `QCoreSession.save` and `QCoreSession.restore` in the Godot binding. A restored
+  session continues bit for bit on one build, and damaged bytes are refused.
+  `QCoreDirector.from_log` continues a director from its log (#516)
 - `bindings/wasm` (M32, `docs/webassembly.md` D1, D2 and D5): a JavaScript module with
   TypeScript types over `Session` and `Director`, made with `wasm-bindgen`. Seeds are
   `BigInt`s, registers stop at 20 qubits, and refused calls throw an `Error` with a `code`.

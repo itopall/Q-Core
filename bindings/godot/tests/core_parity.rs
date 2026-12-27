@@ -643,6 +643,62 @@ fn session_fork_previews_without_touching_the_original() {
 }
 
 #[test]
+fn session_save_and_restore_continue_the_same_run() {
+    for seed in 0..50 {
+        let mut core = SessionCore::new(3, seed).unwrap();
+        core.prepare(&[0, 1], &[5.0, 3.0, 2.0]).unwrap();
+        core.measure(0).unwrap();
+        core.apply_gate("H", &[2]).unwrap();
+        let bytes = core.save().unwrap();
+        let mut restored = SessionCore::restore(&bytes).unwrap();
+        for session in [&mut core, &mut restored] {
+            session.rotate("RY", 1, 0.8).unwrap();
+        }
+        for q in 0..3 {
+            assert_eq!(core.measure(q).unwrap(), restored.measure(q).unwrap());
+        }
+        assert_f64_slice_bitwise_eq(
+            &core.amplitudes().unwrap(),
+            &restored.amplitudes().unwrap(),
+            "restored amplitudes",
+        );
+        assert!(SessionCore::restore(&bytes[1..]).is_err());
+        assert!(SessionCore::restore(&[]).is_err());
+    }
+}
+
+#[test]
+fn director_from_log_continues_the_run() {
+    let mut director = DirectorCore::new(12);
+    let play = |d: &mut DirectorCore, floor: usize| {
+        d.push_event("rat", "Damaged", 0.5).unwrap();
+        let names = ["potion".to_owned(), "gold".to_owned()];
+        (
+            d.decide("rat").unwrap(),
+            d.roll_loot(&format!("chest/{floor}"), &names, &[1.0, 3.0], 0.2)
+                .unwrap(),
+        )
+    };
+    for floor in 0..5 {
+        play(&mut director, floor);
+    }
+    // An event that no decision has used yet is part of the log too.
+    director.push_event("rat", "NoiseHeard", 1.0).unwrap();
+    let mut continued = DirectorCore::from_log(&director.log()).unwrap();
+    assert_eq!(continued.run_seed(), 12);
+    for floor in 5..15 {
+        assert_eq!(play(&mut director, floor), play(&mut continued, floor));
+    }
+    assert_eq!(director.log(), continued.log());
+
+    assert!(DirectorCore::from_log("").is_err());
+    let log = director.log();
+    let other_version = log.replacen("version ", "version 9", 1);
+    assert_ne!(other_version, log);
+    assert!(DirectorCore::from_log(&other_version).is_err());
+}
+
+#[test]
 fn session_error_cases() {
     // Excessive qubit count fails without panicking.
     assert!(SessionCore::new(100, 0).is_err());

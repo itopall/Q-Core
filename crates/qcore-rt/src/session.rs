@@ -7,6 +7,10 @@ use qcore_sim::{
     StabilizerBackend, StabilizerState, StateVector, TruncationReport,
 };
 
+mod save;
+
+pub use save::SaveError;
+
 /// A live quantum state that a program drives step by step, e.g. a game.
 ///
 /// Unitary gates passed to [`Session::apply`] are queued and run together at the next
