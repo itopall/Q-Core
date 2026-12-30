@@ -113,7 +113,9 @@ fn a_save_holds_the_queued_gates() {
         let mut c = Circuit::new(N, 0);
         c.x(2).unwrap();
         s.apply(&c).unwrap(); // queued: nothing has read the state yet
+        let len = s.save_len().unwrap();
         let bytes = s.save().unwrap();
+        assert_eq!(bytes.len(), len);
         assert_eq!(
             Session::restore(&bytes).unwrap().probability(2).unwrap(),
             1.0
@@ -257,7 +259,9 @@ fn sessions_the_format_cannot_hold_are_refused_and_stay() {
     for mut s in sessions {
         s.apply(&c).unwrap();
         let mut twin = s.clone();
-        assert!(matches!(s.save(), Err(SaveError::Unsupported { .. })));
+        let refused = s.save().unwrap_err();
+        assert!(matches!(refused, SaveError::Unsupported { .. }));
+        assert_eq!(s.save_len(), Err(refused));
         assert_eq!(s.measure(0).unwrap(), twin.measure(0).unwrap());
     }
 }

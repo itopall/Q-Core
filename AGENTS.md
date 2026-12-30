@@ -22,14 +22,14 @@ quantum advantage.
 | `crates/qcore-algo` | Reference algorithms; `tests/aer_*.rs` cross-check Aer |
 | `crates/qcore-qasm` | OpenQASM 3 subset `parse` / `to_qasm3`; `tests/qiskit_exports.rs` parses real Qiskit output |
 | `crates/qcore-game` | Circuit-puzzle rules for games: `Gate`, `Board`, `Level`, `evaluate` (exact-probability win check), twelve built-in levels in four chapters, two of them noisy |
-| `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot, and the `Director` with a replay log |
+| `crates/qcore-director` | Quantum director for games: keyed seed streams, `prepare_distribution`, enemy intent and packs, world model and loot, the `Director` with a replay log, and `register`: odds, links and waves of a game's session, shared by the Godot, C and WebAssembly bindings |
 | `bindings/python` | PyO3 module `qcore` (own manifest, outside the workspace) |
 | `bindings/godot` | Godot 4 extension (gdext; own manifest, outside the workspace): Godot-free `core` over `Session`, `qcore-game` and `qcore-director`, plus the `QCoreSession`, `QCorePuzzle` and `QCoreDirector` classes |
 | `bindings/c` | C ABI (own manifest, outside the workspace): shared library `qcore_c` and the generated `include/qcore.h` over `Session` and `Director`; `unsafe` only in `raw` and the exported functions |
 | `bindings/wasm` | WebAssembly module (wasm-bindgen; own manifest, outside the workspace): JavaScript classes over `Session` and `Director`; every argument is checked in `input`; no `unsafe` |
 | `bindings/godot-web` | WebAssembly build of `bindings/godot` for Godot web exports (own manifest, pinned nightly and gdext commit); no code of its own. `tools/export_dungeon_web.py` exports `examples/dungeon` with it and writes the release archive |
 | `examples/c-director` | C program over `qcore.h`, run by `bindings/c/tests/c_program.rs` and shown in `docs/guide/c.md`; its output is in `director.expected.txt` |
-| `bindings/wasm/examples` | JavaScript example, run by `bindings/wasm/tests/node.rs` and shown in `docs/guide/web.md`; its output is in `director.expected.txt` |
+| `bindings/wasm/examples` | JavaScript examples, run by `bindings/wasm/tests/node.rs` and shown in `docs/guide/web.md`; their output is in the `.expected.txt` files |
 | `bindings/godot/addon` | Readme and `.gdextension` file of the release archive `qcore-godot-<version>.zip`; `tools/package_godot_addon.py` packs it and `tools/check_godot_addon.py` loads it in Godot |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 

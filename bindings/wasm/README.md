@@ -30,8 +30,8 @@ ignores it.
 
 ## Use
 
-[`examples/director.mjs`](examples/director.mjs) is a longer example for Node, shown in the
-[user guide](../../docs/guide/web.md).
+[`examples/director.mjs`](examples/director.mjs) and [`examples/session.mjs`](examples/session.mjs)
+are longer examples for Node, shown in the [user guide](../../docs/guide/web.md).
 
 ```js
 import init, { Session, Director } from "./pkg/qcore_wasm.js";
@@ -56,11 +56,14 @@ Browsers load modules and `.wasm` files only from a server, not from a page open
 disk.
 
 - **Seeds are `BigInt`s** (`7n`), because a JavaScript number cannot hold every 64-bit seed.
-- **At most 20 qubits.** Qubit `q` is bit `q` of an index into `probabilities()`.
+- **At most 20 qubits**, and 10 in a session made with `Session.mixed`. Qubit `q` is bit `q` of an index into `probabilities()`.
 - **Nothing is converted.** An argument of the wrong type is refused, even `"1"` for `1`.
 - **A refused call throws** an `Error` with a `code`, such as `"QCORE_INVALID_ARGUMENT"`, and
-  leaves the object as it was. The type `QcoreError` lists the codes. A replay error also has
+  leaves the object as it was. A `prepare` or `link` refused because a qubit is in use has read
+  the state, which can change later amplitudes by rounding, as `probability` can. The type `QcoreError` lists the codes. A replay error also has
   a `line` when the log has a bad one.
+- **`save()`** returns a `Uint8Array` for `Session.restore`. Repeating a call after a restore
+  gives the same outcome.
 - **`free()`** releases an object's memory. A call after it throws an error without a `code`.
 - **A `RuntimeError`** means that the module trapped, which is a bug in Q-Core. Do not use
   the module again before reloading it, and keep the seed or the log outside it.

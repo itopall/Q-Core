@@ -28,7 +28,7 @@ header = """
  * - A handle may move between threads but is used by one thread at a time.
  * - Qubit q is bit q of a basis-state index.
  * - The same Q-Core version, seed and calls give the same bits. Reading probabilities
- *   or amplitudes counts as a call; asking only for a size does not.
+ *   or amplitudes, or saving, counts as a call; asking only for a size does not.
  * - After QCORE_PANIC a handle accepts only `free`.
  * - Do not unload the library: its worker threads live until the process ends.
  */"""

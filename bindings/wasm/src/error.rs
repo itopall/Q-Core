@@ -1,8 +1,10 @@
 //! Failures and the JavaScript `Error` they become.
 
 use js_sys::Reflect;
+use qcore_director::register::RegisterError;
 use qcore_director::{DirectorError, ReplayError};
 use qcore_ir::IrError;
+use qcore_rt::SaveError;
 use qcore_sim::SimError;
 use wasm_bindgen::JsValue;
 
@@ -15,6 +17,7 @@ pub enum Code {
     ReplayFormat,
     ReplayVersion,
     ReplayMismatch,
+    SaveFormat,
 }
 
 impl Code {
@@ -26,6 +29,7 @@ impl Code {
             Code::ReplayFormat => "QCORE_REPLAY_FORMAT",
             Code::ReplayVersion => "QCORE_REPLAY_VERSION",
             Code::ReplayMismatch => "QCORE_REPLAY_MISMATCH",
+            Code::SaveFormat => "QCORE_SAVE_FORMAT",
         }
     }
 }
@@ -69,7 +73,9 @@ impl From<SimError> for Failure {
     fn from(error: SimError) -> Self {
         let code = match error {
             SimError::TooManyQubits { .. } => Code::TooManyQubits,
-            SimError::QubitOutOfRange { .. } => Code::InvalidArgument,
+            SimError::QubitOutOfRange { .. } | SimError::InvalidProbability => {
+                Code::InvalidArgument
+            }
             _ => Code::EngineError,
         };
         Failure::new(code, error.to_string())
@@ -79,9 +85,9 @@ impl From<SimError> for Failure {
 impl From<IrError> for Failure {
     fn from(error: IrError) -> Self {
         let code = match error {
-            IrError::QubitOutOfRange { .. } | IrError::DuplicateQubit { .. } => {
-                Code::InvalidArgument
-            }
+            IrError::QubitOutOfRange { .. }
+            | IrError::DuplicateQubit { .. }
+            | IrError::NonFiniteAngle => Code::InvalidArgument,
             _ => Code::EngineError,
         };
         Failure::new(code, error.to_string())
@@ -97,6 +103,29 @@ impl From<DirectorError> for Failure {
             | DirectorError::Ir(_)
             | DirectorError::Sim(_) => Code::EngineError,
             _ => Code::InvalidArgument,
+        };
+        Failure::new(code, error.to_string())
+    }
+}
+
+impl From<RegisterError> for Failure {
+    fn from(error: RegisterError) -> Self {
+        match error {
+            RegisterError::Weights(error) => error.into(),
+            RegisterError::Sim(error) => error.into(),
+            // Every other variant describes an argument.
+            error => Failure::argument(error.to_string()),
+        }
+    }
+}
+
+impl From<SaveError> for Failure {
+    fn from(error: SaveError) -> Self {
+        let code = match error {
+            SaveError::Sim(error) => return error.into(),
+            // No session of this module has a part that cannot be saved.
+            SaveError::Unsupported { .. } => Code::EngineError,
+            _ => Code::SaveFormat,
         };
         Failure::new(code, error.to_string())
     }

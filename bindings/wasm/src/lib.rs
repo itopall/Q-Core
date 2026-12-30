@@ -19,7 +19,9 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
-export type Gate = "H" | "X" | "Z" | "S" | "T" | "CX" | "CZ";
+export type Gate = "H" | "X" | "Y" | "Z" | "S" | "SDG" | "T" | "TDG" | "CX" | "CZ" | "SWAP";
+export type Rotation = "RX" | "RY" | "RZ" | "P";
+export interface Wave { x: number; y: number; }
 export type EventKind = "NoiseHeard" | "PlayerNear" | "Damaged" | "AllyDown" | "PlayerGone";
 export type Intent = "Patrol" | "Chase" | "Flee" | "Ambush";
 export interface Factor { name: string; prior: number; }
@@ -28,7 +30,8 @@ export interface ReplayReport { lines: number; decisions: number; }
 /** What a refused call throws. `line` (from 1) is set when a replay log has a bad line. */
 export interface QcoreError extends Error {
     code: "QCORE_INVALID_ARGUMENT" | "QCORE_TOO_MANY_QUBITS" | "QCORE_ENGINE_ERROR"
-        | "QCORE_REPLAY_FORMAT" | "QCORE_REPLAY_VERSION" | "QCORE_REPLAY_MISMATCH";
+        | "QCORE_REPLAY_FORMAT" | "QCORE_REPLAY_VERSION" | "QCORE_REPLAY_MISMATCH"
+        | "QCORE_SAVE_FORMAT";
     line?: number;
 }
 "#;

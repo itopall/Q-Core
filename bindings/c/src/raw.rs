@@ -103,6 +103,21 @@ pub(crate) unsafe fn optional_input<'a, T>(
     unsafe { input(pointer, len, max, name) }
 }
 
+/// Bytes from the caller; `len` may be 0.
+///
+/// # Safety
+///
+/// `pointer` must be valid for `len` reads and unchanged for as long as the result lives.
+pub(crate) unsafe fn bytes<'a>(
+    pointer: *const u8,
+    len: usize,
+    name: &str,
+) -> Result<&'a [u8], Failure> {
+    check(pointer, name)?;
+    // SAFETY: this function's contract is `optional_input`'s.
+    unsafe { optional_input(pointer, len, isize::MAX as usize, name) }
+}
+
 /// Text from the caller, not yet checked for UTF-8.
 pub(crate) struct Text<'a> {
     bytes: &'a [u8],
@@ -139,11 +154,9 @@ impl<'a> Text<'a> {
         len: usize,
         name: &str,
     ) -> Result<Self, Failure> {
-        check(pointer, name)?;
-        // SAFETY: this function's contract is `optional_input`'s; `c_char` and `u8` have
-        // the same size and alignment.
-        let bytes =
-            unsafe { optional_input(pointer.cast::<u8>(), len, isize::MAX as usize, name) }?;
+        // SAFETY: this function's contract is `bytes`'s; `c_char` and `u8` have the same size
+        // and alignment.
+        let bytes = unsafe { bytes(pointer.cast::<u8>(), len, name) }?;
         Ok(Text {
             bytes,
             name: name.to_owned(),

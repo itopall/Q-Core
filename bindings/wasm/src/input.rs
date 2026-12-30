@@ -1,9 +1,9 @@
 //! Checks for arguments from JavaScript. Nothing here converts one type to another.
 
-use js_sys::{Array, Float64Array, Reflect};
+use js_sys::{Array, Float64Array, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::error::Failure;
+use crate::error::{Code, Failure};
 
 /// Largest integer a JavaScript number holds exactly, 2^53 - 1.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -58,6 +58,29 @@ pub(crate) fn numbers(value: &JsValue, name: &str) -> Result<Vec<f64>, Failure> 
         .enumerate()
         .map(|(i, x)| number(x, &format!("{name}[{i}]")))
         .collect()
+}
+
+/// Qubit numbers in an array.
+pub(crate) fn qubits(value: &JsValue, name: &str) -> Result<Vec<usize>, Failure> {
+    array(value, name)?
+        .iter()
+        .map(|q| index(q, "qubit"))
+        .collect()
+}
+
+/// A `Uint8Array` of at most `max` bytes, checked before they are copied.
+pub(crate) fn bytes(value: &JsValue, max: usize, name: &str) -> Result<Vec<u8>, Failure> {
+    let typed = value
+        .dyn_ref::<Uint8Array>()
+        .ok_or_else(|| Failure::argument(format!("{name} must be a Uint8Array")))?;
+    let len = typed.length() as usize;
+    if len > max {
+        return Err(Failure::new(
+            Code::TooManyQubits,
+            format!("a save has at most {max} bytes here, got {len}"),
+        ));
+    }
+    Ok(typed.to_vec())
 }
 
 /// The property `field` of an object.

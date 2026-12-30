@@ -1,0 +1,3 @@
+camera 50%: left 100%, met 100%
+camera 80%: left 90%, met 90%
+camera 100%: left 50%, met 50%

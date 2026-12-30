@@ -271,6 +271,19 @@ owner has played the page; a play-test by a new player is still open.
   deprecated. They come with Godot's template and Emscripten's settings.
 - In a page 1024 pixels wide the side panel cuts its longest lines.
 
+## After M33: the session a game needs (#530)
+
+`Session` follows the Godot class of M33 (`docs/game-session.md`): `rotate`, `prepare`, `link`, `fade`,
+`odds`, `correlation`, `wave`, `fork`, `save`, the static `mixed` and `restore`, and four more gates.
+`Director.fromLog` continues a director. The logic is `qcore_director::register`, shared with the
+other bindings.
+
+- `wave` returns `{ x, y }`. `save` returns a `Uint8Array`, and `restore` takes nothing else.
+- `QCORE_SAVE_FORMAT` is the code for damaged bytes, as in C. A save longer than one of 20 qubits is
+  refused before it is copied into the module, since a failed allocation traps.
+- The parity script covers pure and mixed sessions, and a native save goes through the module and back
+  bit for bit.
+
 ## Owner decisions (2026-12-25)
 
 The owner took the proposed answer to the first five points. The sixth followed the check in

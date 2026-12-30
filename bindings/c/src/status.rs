@@ -3,8 +3,10 @@
 
 use std::cell::RefCell;
 
+use qcore_director::register::RegisterError;
 use qcore_director::{DirectorError, ReplayError};
 use qcore_ir::IrError;
+use qcore_rt::SaveError;
 use qcore_sim::SimError;
 
 /// The call succeeded.
@@ -32,6 +34,8 @@ pub const QCORE_REPLAY_MISMATCH: i32 = 9;
 pub const QCORE_PANIC: i32 = 10;
 /// An earlier call on this handle panicked.
 pub const QCORE_POISONED: i32 = 11;
+/// The bytes are not a saved session, or they were damaged.
+pub const QCORE_SAVE_FORMAT: i32 = 12;
 
 /// A refused call: its status code and its message.
 #[derive(Debug)]
@@ -53,7 +57,9 @@ impl From<SimError> for Failure {
     fn from(error: SimError) -> Self {
         let status = match error {
             SimError::TooManyQubits { .. } => QCORE_TOO_MANY_QUBITS,
-            SimError::QubitOutOfRange { .. } => QCORE_INVALID_ARGUMENT,
+            SimError::QubitOutOfRange { .. } | SimError::InvalidProbability => {
+                QCORE_INVALID_ARGUMENT
+            }
             _ => QCORE_ENGINE_ERROR,
         };
         Failure::new(status, error.to_string())
@@ -63,9 +69,9 @@ impl From<SimError> for Failure {
 impl From<IrError> for Failure {
     fn from(error: IrError) -> Self {
         let status = match error {
-            IrError::QubitOutOfRange { .. } | IrError::DuplicateQubit { .. } => {
-                QCORE_INVALID_ARGUMENT
-            }
+            IrError::QubitOutOfRange { .. }
+            | IrError::DuplicateQubit { .. }
+            | IrError::NonFiniteAngle => QCORE_INVALID_ARGUMENT,
             _ => QCORE_ENGINE_ERROR,
         };
         Failure::new(status, error.to_string())
@@ -105,6 +111,40 @@ impl From<DirectorError> for Failure {
             // The caller passes no circuit, so a circuit or simulator error is not about
             // an argument.
             E::CounterOverflow { .. } | E::Ir(_) | E::Sim(_) => QCORE_ENGINE_ERROR,
+        };
+        Failure::new(status, error.to_string())
+    }
+}
+
+impl From<RegisterError> for Failure {
+    fn from(error: RegisterError) -> Self {
+        use RegisterError as E;
+        match error {
+            E::Weights(error) => error.into(),
+            E::Sim(error) => error.into(),
+            E::NoQubits
+            | E::QubitOutOfRange { .. }
+            | E::RepeatedQubit { .. }
+            | E::QubitInUse { .. }
+            | E::TooFewQubits { .. }
+            | E::InvalidAgreement { .. } => Failure::new(QCORE_INVALID_ARGUMENT, error.to_string()),
+        }
+    }
+}
+
+impl From<SaveError> for Failure {
+    fn from(error: SaveError) -> Self {
+        use SaveError as E;
+        let status = match error {
+            E::Sim(error) => return error.into(),
+            // No session of this library has a part that cannot be saved.
+            E::Unsupported { .. } => QCORE_ENGINE_ERROR,
+            E::NotASave
+            | E::UnknownVersion { .. }
+            | E::UnknownEngine { .. }
+            | E::WrongLength { .. }
+            | E::Damaged
+            | E::InvalidState => QCORE_SAVE_FORMAT,
         };
         Failure::new(status, error.to_string())
     }

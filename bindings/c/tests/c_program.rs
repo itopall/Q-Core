@@ -10,12 +10,14 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use qcore_c::*;
+use qcore_director::register;
 use qcore_director::{
     stream_seed, Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable,
     ReplayError, WorldSpec,
 };
-use qcore_ir::Circuit;
+use qcore_ir::{Circuit, Gate};
 use qcore_rt::Session;
+use qcore_sim::SimOptions;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const TMP: &str = env!("CARGO_TARGET_TMPDIR");
@@ -98,7 +100,12 @@ fn hex(out: &mut String, name: &str, value: f64) {
 fn expected() -> String {
     let mut out = format!("version {} 1\n", env!("CARGO_PKG_VERSION"));
     session_script(&mut out);
+    game_script(&mut out, false);
+    game_script(&mut out, true);
     let log = director_script(&mut out);
+    let (mut continued, _) = Director::from_log(&log).unwrap();
+    let next = continued.decide(KEYS[0]).unwrap().index();
+    writeln!(out, "continued 1\nnext {next}").unwrap();
     writeln!(out, "log 1").unwrap();
     out + &log
 }
@@ -146,6 +153,67 @@ fn session_script(out: &mut String) {
         for q in 0..n {
             let bit = u8::from(session.measure(q).unwrap());
             writeln!(out, "bit {bit}").unwrap();
+        }
+    }
+}
+
+fn game_reads(out: &mut String, session: &mut Session) {
+    for p in register::odds(session, &[2, 0]).unwrap() {
+        hex(out, "odds", p);
+    }
+    let correlation = register::correlation(session, 0, 3).unwrap();
+    hex(out, "correlation", correlation);
+    for k in 1..=3 {
+        let (x, y) = register::wave(session, &[0, 3, 1][..k]).unwrap();
+        hex(out, "x", x);
+        hex(out, "y", y);
+    }
+}
+
+/// `run_game` of `parity.c`.
+fn game_script(out: &mut String, mixed: bool) {
+    for seed in 0..16 {
+        let mut session = if mixed {
+            Session::with_density_matrix(4, seed, SimOptions::default(), None).unwrap()
+        } else {
+            Session::new(4, seed).unwrap()
+        };
+        register::prepare(&mut session, &[2, 0], &[5.0, 3.0, 2.0]).unwrap();
+        register::link(&mut session, 0, 3, 0.85).unwrap();
+        register::link(&mut session, 0, 1, 1.0).unwrap();
+        type Push = fn(&mut Circuit);
+        let steps: [Push; 8] = [
+            |c| _ = c.rx(0.3, 0).unwrap(),
+            |c| _ = c.ry(0.6, 1).unwrap(),
+            |c| _ = c.rz(0.3 * 3.0, 2).unwrap(),
+            |c| _ = c.p(1.2, 3).unwrap(),
+            |c| _ = c.y(1).unwrap(),
+            |c| _ = c.gate(Gate::Sdg, 1).unwrap(),
+            |c| _ = c.gate(Gate::Tdg, 1).unwrap(),
+            |c| _ = c.swap(1, 2).unwrap(),
+        ];
+        for push in steps {
+            let mut circuit = Circuit::new(4, 0);
+            push(&mut circuit);
+            session.apply(&circuit).unwrap();
+        }
+        if mixed {
+            session.depolarize(3, 0.25).unwrap();
+        }
+        game_reads(out, &mut session);
+        let mut fork = session.fork(seed + 100);
+        for q in 0..4 {
+            writeln!(out, "fork {}", u8::from(fork.measure(q).unwrap())).unwrap();
+        }
+        let bytes = session.save().unwrap();
+        write!(out, "save").unwrap();
+        for byte in &bytes {
+            write!(out, " {byte:02x}").unwrap();
+        }
+        writeln!(out).unwrap();
+        game_reads(out, &mut session);
+        for q in 0..4 {
+            writeln!(out, "restored {}", u8::from(session.measure(q).unwrap())).unwrap();
         }
     }
 }
@@ -385,9 +453,10 @@ fn the_header_compiles_as_cpp() {
 }
 
 /// Source, relative to this crate, and program name.
-const EXAMPLES: [(&str, &str); 2] = [
+const EXAMPLES: [(&str, &str); 3] = [
     ("../../examples/c-director/director.c", "example-director"),
     ("examples/session.c", "example-session"),
+    ("examples/two_ways.c", "example-two-ways"),
 ];
 
 /// The documentation shows each program with the output in its `.expected.txt` file

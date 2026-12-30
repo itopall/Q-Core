@@ -241,6 +241,9 @@ one fixed strength.
 - Not taken: `expectation(letters, qubits)`, the general form. It covers more, but a game would
   have to know which letters to ask for.
 
+**Other bindings.** The C and WebAssembly bindings offer the surface of M33 and these two calls since
+#530 (`docs/c-abi.md`, `docs/webassembly.md`).
+
 **`link(a, b, agreement)`** turns a fresh `b` by `RY` and then applies `CX(a, b)`.
 
 - The share of equal outcomes is `agreement` for any odds of `a`, within 1e-12. `correlation` gives

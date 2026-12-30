@@ -213,6 +213,16 @@ impl Director {
         self.inner.log()
     }
 
+    /// Continues a director from its log, checking every result in it. Throws when the log is
+    /// refused, as every log of another Q-Core version is.
+    #[wasm_bindgen(js_name = fromLog)]
+    pub fn from_log(
+        #[wasm_bindgen(unchecked_param_type = "string")] text: JsValue,
+    ) -> Result<Director, Failure> {
+        let (inner, _) = qcore_director::Director::from_log(&input::text(&text, "text")?)?;
+        Ok(Director { inner })
+    }
+
     /// Replays a log and checks every result in it. Throws when the log is refused.
     #[wasm_bindgen(unchecked_return_type = "ReplayReport")]
     pub fn replay(

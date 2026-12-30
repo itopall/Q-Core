@@ -31,7 +31,7 @@ Q-Core, see [`bindings/godot-web`](../../bindings/godot-web/README.md).
 ## Use the JavaScript module
 
 [`bindings/wasm`](../../bindings/wasm) wraps the interactive [session](sessions.md) and the
-[quantum director](director.md) with its replay log, with TypeScript types. It is 1.1 MB, and
+[quantum director](director.md) with its replay log, with TypeScript types. It is 1.3 MB, and
 its [README](../../bindings/wasm/README.md) has the build commands. There is no npm package.
 
 This example runs in Node. In a page, `init()` takes no argument, and the browser fetches the
@@ -101,6 +101,64 @@ replay: ok
 changed log: QCORE_REPLAY_MISMATCH at line 7
 ```
 
+A session does what [the Godot class](godot-games.md) does, under the same names in
+JavaScript's style: odds, links, waves, a copy to look ahead with, saves, and `Session.mixed`
+for states that `fade`.
+
+<!-- example: bindings/wasm/examples/session.mjs -->
+```js
+// Odds, a link and a wave, in Node: a thief takes two corridors at once, and a camera
+// notes which one. The package is expected in ../pkg, as for director.mjs.
+import { readFile } from "node:fs/promises";
+import init, { Session } from "../pkg/qcore_wasm.js";
+
+await init({ module_or_path: await readFile(new URL("../pkg/qcore_wasm_bg.wasm", import.meta.url)) });
+
+const percent = (p) => `${(100 * p).toFixed(0)}%`;
+const [LEFT_OR_RIGHT, CAMERA] = [0, 1];
+
+for (const right of [0.5, 0.8, 1]) { // how often the camera is right: 0.5 is a guess
+    const session = new Session(2, 7n);
+    session.applyGate("H", [LEFT_OR_RIGHT]);
+    session.link(LEFT_OR_RIGHT, CAMERA, right);
+
+    // The corridors meet: the odds are known before it happens.
+    const { x, y } = session.wave([LEFT_OR_RIGHT]);
+    const copy = session.fork(1n);
+    copy.applyGate("H", [LEFT_OR_RIGHT]);
+    console.log(
+        `camera ${percent(right)}: wave ${Math.hypot(x, y).toFixed(2)},`,
+        `left ${percent((1 + x) / 2)}, tried on a copy ${percent(copy.odds([LEFT_OR_RIGHT])[0])}`,
+    );
+    copy.free();
+    session.free();
+}
+
+// Three rooms at 50, 30 and 20 %. A save holds the generator, so a load repeats the look.
+const rooms = new Session(2, 7n);
+rooms.prepare([0, 1], [5, 3, 2]);
+console.log("rooms:", [...rooms.odds([0, 1])].map(percent).join(" "));
+const look = (session) => session.measure(0) + 2 * session.measure(1);
+const loaded = Session.restore(rooms.save());
+console.log("the same room after a load:", look(rooms) === look(loaded));
+for (const session of [rooms, loaded]) session.free();
+```
+
+It prints
+
+<!-- output: bindings/wasm/examples/session.mjs -->
+```text
+camera 50%: wave 1.00, left 100%, tried on a copy 100%
+camera 80%: wave 0.80, left 90%, tried on a copy 90%
+camera 100%: wave 0.00, left 50%, tried on a copy 50%
+rooms: 50% 30% 20% 0%
+the same room after a load: true
+```
+
+`save()` returns a `Uint8Array` that also loads in later Q-Core versions, in the Godot
+extension and through C. `Director.fromLog(text)` continues a director from its log, but only
+from a log of the same Q-Core version.
+
 - **Seeds are `BigInt`s** (`5n`): a JavaScript number cannot hold every 64-bit seed.
 - **Nothing is converted.** An argument of the wrong type is refused with an `Error` that has
   a `code`, and the object stays as it was.
@@ -111,7 +169,7 @@ changed log: QCORE_REPLAY_MISMATCH at line 7
 
 ## Limits
 
-- At most 20 qubits in a session.
+- At most 20 qubits in a session, and 10 in a mixed one.
 - The dungeon has been played in Chromium and Firefox on Linux, not in Safari or on phones.
   It has no touch controls.
 - One build gives the same bits in every browser. Against the native library, decisions are
