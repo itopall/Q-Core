@@ -7,6 +7,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- `qcore_algo::iterative_order_finding`: order finding with one control qubit, measured and
+  reset after each bit, so Shor's circuit needs `⌈log₂ n⌉ + 1` qubits: 7 for 35 and 9 for
+  143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register. Rust
+  only for now ([#532](https://github.com/itopall/Q-Core/issues/532))
+
 ## [0.23.0] — 2026-12-27
 
 Milestone M33 ships: `QCoreSession` in the Godot binding now sets and reads odds directly,
