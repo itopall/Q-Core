@@ -31,9 +31,9 @@ pub const fn seed_to_i64(seed: u64) -> i64 {
     seed as i64
 }
 
-/// Largest probability of `1` at which [`SessionCore::prepare`] takes a qubit to be in
-/// `|0⟩`, and smallest variance factor `p·(1 − p)` at which [`SessionCore::correlation`]
-/// takes an outcome to be uncertain.
+/// Largest probability of `1` at which [`SessionCore::prepare`] and [`SessionCore::link`]
+/// take a qubit to be in `|0⟩`, and smallest variance factor `p·(1 − p)` at which
+/// [`SessionCore::correlation`] takes an outcome to be uncertain.
 const CERTAIN: f64 = 1e-12;
 
 /// Largest session [`SessionCore::new_mixed`] makes: 16 MiB. The kernel's own limit of 14
@@ -175,12 +175,7 @@ impl SessionCore {
             ));
         }
         for &q in qubits {
-            let p = self.probability(q)?;
-            if p > CERTAIN {
-                return Err(format!(
-                    "qubit {q} is not in |0⟩ (its probability of 1 is {p}): reset it first"
-                ));
-            }
+            self.check_fresh(q)?;
         }
         self.inner
             .apply_on(&circuit, &qubits[..used])
@@ -210,7 +205,59 @@ impl SessionCore {
         Ok((covariance / (4.0 * (va * vb).sqrt())).clamp(-1.0, 1.0))
     }
 
-    /// Applies the one gate that `push` adds to an empty circuit of this width.
+    /// How the way in which `qubits[0]` is `1` stands to the way in which it is `0`,
+    /// without collapsing the state: `(⟨X…X⟩, ⟨YX…X⟩)` on `qubits`.
+    ///
+    /// The length is how strongly the two ways interfere, from `0` to `1`, and the angle
+    /// is the phase of the `1` way ahead of the `0` way. Several qubits are read as one
+    /// linked thing whose two ways differ on every one of them. For a single qubit,
+    /// `(1 + x) / 2` is the probability of `0` after an `H`.
+    pub fn wave(&mut self, qubits: &[usize]) -> Result<(f64, f64), String> {
+        if qubits.is_empty() {
+            return Err("wave needs at least one qubit".into());
+        }
+        self.check_qubits(qubits)?;
+        let along = "X".repeat(qubits.len());
+        let across = format!("Y{}", &along[1..]);
+        let mut read = |letters: &str| {
+            self.inner
+                .expectation_sparse(&[(letters, qubits, 1.0)])
+                .map_err(|e: SimError| e.to_string())
+        };
+        Ok((read(&along)?, read(&across)?))
+    }
+
+    /// Links `b`, which must be in `|0⟩`, to `a`: measuring both gives the same outcome
+    /// with probability `agreement` in `[0, 1]`, whatever the odds of `a`, which stay.
+    /// `1` links them fully, `0` makes them always differ, and `0.5` leaves them unlinked.
+    ///
+    /// `b` turns before the `CX`, not after it: turned afterwards, `b` would keep a full
+    /// record of `a` at every `agreement`, and `a` could no longer interfere.
+    ///
+    /// On an error the odds of every outcome stay as they were.
+    pub fn link(&mut self, a: usize, b: usize, agreement: f64) -> Result<(), String> {
+        self.check_qubits(&[a, b])?;
+        if !(0.0..=1.0).contains(&agreement) {
+            return Err(format!("agreement must be in [0, 1], got {agreement}"));
+        }
+        self.check_fresh(b)?;
+        // cos² of half the angle is `agreement`; `atan2` keeps it accurate at both ends.
+        let angle = 2.0 * (1.0 - agreement).sqrt().atan2(agreement.sqrt());
+        self.apply_one(|c| c.ry(angle, b)?.cx(a, b))
+    }
+
+    /// Checks that `qubit` is in `|0⟩`.
+    fn check_fresh(&mut self, qubit: usize) -> Result<(), String> {
+        let p = self.probability(qubit)?;
+        if p > CERTAIN {
+            return Err(format!(
+                "qubit {qubit} is not in |0⟩ (its probability of 1 is {p}): reset it first"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Applies the gates that `push` adds to an empty circuit of this width.
     fn apply_one(
         &mut self,
         push: impl FnOnce(&mut Circuit) -> Result<&mut Circuit, IrError>,

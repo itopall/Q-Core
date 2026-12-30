@@ -696,6 +696,137 @@ fn session_correlation_of_known_pairs() {
     assert_eq!(core.correlation(0, 1).unwrap(), 0.0);
 }
 
+/// The session of the wave tests: `√(1−p) |0…0⟩ + e^{iφ} √p |1…1⟩` on `qubits`, with X on
+/// the qubits in `flipped`.
+fn two_ways(core: &mut SessionCore, qubits: &[usize], flipped: &[usize], p: f64, phase: f64) {
+    core.prepare(&qubits[..1], &[1.0 - p, p]).unwrap();
+    core.rotate("P", qubits[0], phase).unwrap();
+    for &q in &qubits[1..] {
+        core.apply_gate("CX", &[qubits[0], q]).unwrap();
+    }
+    for &q in flipped {
+        core.apply_gate("X", &[q]).unwrap();
+    }
+}
+
+#[test]
+fn session_wave_is_twice_the_product_of_the_two_ways() {
+    let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    for new in [SessionCore::new, SessionCore::new_mixed] {
+        for (qubits, flipped) in [
+            (&[1][..], &[][..]),
+            (&[0, 2], &[]),
+            (&[2, 0], &[0]),
+            (&[3, 1, 0], &[1]),
+        ] {
+            for p in [0.0, 0.15, 0.5, 0.85, 1.0] {
+                for phase in [0.0, 0.7, 1.5, 3.0, -2.0] {
+                    let mut core = new(4, 0).unwrap();
+                    two_ways(&mut core, qubits, flipped, p, phase);
+                    let (x, y) = core.wave(qubits).unwrap();
+                    let strength = 2.0 * (p * (1.0 - p)).sqrt();
+                    close(x, strength * phase.cos());
+                    close(y, strength * phase.sin());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn session_wave_tells_the_odds_after_the_ways_meet() {
+    let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    for phase in [0.0, 0.7, 2.0, 3.0] {
+        // One qubit: an H. A linked group: the same H between the CX that link it.
+        for linked in [&[][..], &[1], &[1, 2]] {
+            let mut core = SessionCore::new(3, 0).unwrap();
+            let group = [&[0], linked].concat();
+            two_ways(&mut core, &group, &[], 0.3, phase);
+            let (x, _) = core.wave(&group).unwrap();
+            for &q in linked {
+                core.apply_gate("CX", &[0, q]).unwrap();
+            }
+            core.apply_gate("H", &[0]).unwrap();
+            close(1.0 - core.probability(0).unwrap(), (1.0 + x) / 2.0);
+        }
+    }
+    // One of two linked qubits alone has no wave: the other one knows its way.
+    let mut core = SessionCore::new(2, 0).unwrap();
+    two_ways(&mut core, &[0, 1], &[], 0.5, 0.0);
+    let (x, y) = core.wave(&[0]).unwrap();
+    close(x, 0.0);
+    close(y, 0.0);
+}
+
+#[test]
+fn session_wave_does_not_change_later_measurements() {
+    for seed in 0..50 {
+        let mut read = SessionCore::new(2, seed).unwrap();
+        let mut plain = SessionCore::new(2, seed).unwrap();
+        for (core, look) in [(&mut read, true), (&mut plain, false)] {
+            core.apply_gate("H", &[0]).unwrap();
+            core.link(0, 1, 0.8).unwrap();
+            if look {
+                core.wave(&[0]).unwrap();
+                core.wave(&[1, 0]).unwrap();
+            }
+        }
+        for q in 0..2 {
+            assert_eq!(read.measure(q).unwrap(), plain.measure(q).unwrap());
+        }
+    }
+}
+
+#[test]
+fn session_link_sets_the_agreement_and_keeps_the_odds_of_the_first() {
+    let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    for new in [SessionCore::new, SessionCore::new_mixed] {
+        for p in [0.0, 0.3, 0.5, 1.0] {
+            for agreement in [0.0, 1e-9, 0.15, 0.5, 0.85, 1.0] {
+                let mut core = new(3, 0).unwrap();
+                core.prepare(&[2], &[1.0 - p, p]).unwrap();
+                core.link(2, 0, agreement).unwrap();
+                // Entry i has bit 0 on qubit 2 and bit 1 on qubit 0.
+                let odds = core.odds(&[2, 0]).unwrap();
+                close(odds[0], (1.0 - p) * agreement);
+                close(odds[1], p * (1.0 - agreement));
+                close(odds[2], (1.0 - p) * (1.0 - agreement));
+                close(odds[3], p * agreement);
+                close(core.probability(1).unwrap(), 0.0);
+                // What the link leaves of the first qubit's wave.
+                let kept = 2.0 * (agreement * (1.0 - agreement)).sqrt();
+                let (x, y) = core.wave(&[2]).unwrap();
+                close(x, 2.0 * (p * (1.0 - p)).sqrt() * kept);
+                close(y, 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn session_wave_and_link_refusals_leave_the_session_as_it_was() {
+    let mut core = SessionCore::new(3, 7).unwrap();
+    core.apply_gate("H", &[0]).unwrap();
+    core.apply_gate("X", &[1]).unwrap();
+    let before = core.save().unwrap();
+    for qubits in [&[][..], &[3], &[0, 0]] {
+        assert!(core.wave(qubits).is_err(), "{qubits:?}");
+    }
+    for (a, b, agreement) in [
+        (0, 0, 0.5),
+        (0, 3, 0.5),
+        (3, 2, 0.5),
+        (0, 1, 0.5), // qubit 1 is in |1⟩
+        (2, 0, 0.5), // qubit 0 is undecided
+        (0, 2, -0.1),
+        (0, 2, 1.1),
+        (0, 2, f64::NAN),
+    ] {
+        assert!(core.link(a, b, agreement).is_err(), "{a} {b} {agreement}");
+    }
+    assert_eq!(core.save().unwrap(), before);
+}
+
 #[test]
 fn session_fork_previews_without_touching_the_original() {
     let mut same = 0;

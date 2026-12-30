@@ -1,0 +1,5 @@
+camera 50%, turned 0 degrees: strength 1.00, left 100%, met 100%
+camera 50%, turned 90 degrees: strength 1.00, left 50%, met 50%
+camera 50%, turned 180 degrees: strength 1.00, left 0%, met 0%
+camera 80%, turned 0 degrees: strength 0.80, left 90%, met 90%
+camera 100%, turned 0 degrees: strength 0.00, left 50%, met 50%
