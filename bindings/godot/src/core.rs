@@ -161,6 +161,16 @@ impl SessionCore {
         register::correlation(&mut self.inner, a, b).map_err(|e| e.to_string())
     }
 
+    /// How entangled `a` and `b` are: [`register::entanglement`].
+    pub fn entanglement(&mut self, a: usize, b: usize) -> Result<f64, String> {
+        register::entanglement(&mut self.inner, a, b).map_err(|e| e.to_string())
+    }
+
+    /// How entangled `qubit` is with the rest: [`register::entanglement_with_rest`].
+    pub fn entanglement_with_rest(&mut self, qubit: usize) -> Result<f64, String> {
+        register::entanglement_with_rest(&mut self.inner, qubit).map_err(|e| e.to_string())
+    }
+
     /// How the way in which `qubits[0]` is `1` stands to the way in which it is `0`:
     /// [`register::wave`].
     pub fn wave(&mut self, qubits: &[usize]) -> Result<(f64, f64), String> {

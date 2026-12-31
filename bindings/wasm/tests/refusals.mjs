@@ -69,6 +69,9 @@ function sessionRefusals(s) {
         refused(() => s.odds([q]));
         refused(() => s.correlation(0, q));
         refused(() => s.correlation(q, 0));
+        refused(() => s.entanglement(0, q));
+        refused(() => s.entanglement(q, 0));
+        refused(() => s.entanglementWithRest(q));
         refused(() => s.wave([q]));
         refused(() => s.fade(q, 0.5));
     }
@@ -91,6 +94,7 @@ function sessionRefusals(s) {
     refused(() => s.prepare([0, 0], [1, 1]));
     refused(() => s.link(0, 0, 1));
     refused(() => s.correlation(0, 0));
+    refused(() => s.entanglement(1, 1));
     for (const seed of NOT_A_SEED) refused(() => s.fork(seed));
 }
 
@@ -206,6 +210,7 @@ same(() => Session.mixed(3, 11n), [
     assert.ok(Math.abs(s.probability(1) - 0.5) < 1e-12);
     refused(() => s.fade(0, 0.5), "QCORE_ENGINE_ERROR");
     refused(() => Session.mixed(2, 1n).amplitudes(), "QCORE_ENGINE_ERROR");
+    refused(() => Session.mixed(2, 1n).entanglementWithRest(0), "QCORE_ENGINE_ERROR");
 }
 for (const seed of NOT_A_SEED) refused(() => Session.mixed(1, seed));
 for (const n of NOT_AN_INDEX) refused(() => Session.mixed(n, 1n));

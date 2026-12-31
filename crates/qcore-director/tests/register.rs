@@ -272,3 +272,179 @@ mod rotate_if {
         assert!(p.iter().zip(&m).all(|(a, b)| (a - b).abs() < 1e-12));
     }
 }
+
+mod entanglement {
+    use qcore_director::register::{
+        entanglement, entanglement_with_rest, rotate_if, RegisterError, Rotation,
+    };
+    use qcore_ir::Circuit;
+    use qcore_rt::Session;
+    use qcore_sim::SimOptions;
+
+    fn close(got: f64, want: f64, what: &str) {
+        // Square roots of eigenvalues near zero cost about half the digits.
+        assert!((got - want).abs() < 1e-7, "{what}: {got} vs {want}");
+    }
+
+    fn pure(n: usize, build: impl Fn(&mut Circuit)) -> Session {
+        let mut s = Session::new(n, 3).unwrap();
+        let mut c = Circuit::new(n, 0);
+        build(&mut c);
+        s.apply(&c).unwrap();
+        s
+    }
+
+    fn mixed(n: usize, build: impl Fn(&mut Circuit)) -> Session {
+        let mut s = Session::with_density_matrix(n, 3, SimOptions::default(), None).unwrap();
+        let mut c = Circuit::new(n, 0);
+        build(&mut c);
+        s.apply(&c).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_bell_pair_is_fully_entangled_in_any_basis() {
+        for turn in [0.0, 0.7, 2.0] {
+            let build = |c: &mut Circuit| {
+                c.h(0).unwrap().cx(0, 1).unwrap();
+                c.ry(turn, 0).unwrap().rz(0.3 * turn, 1).unwrap();
+            };
+            for mut s in [pure(2, build), mixed(2, build)] {
+                close(entanglement(&mut s, 0, 1).unwrap(), 1.0, "Bell");
+                close(entanglement(&mut s, 1, 0).unwrap(), 1.0, "Bell, swapped");
+            }
+            let mut s = pure(2, build);
+            close(
+                entanglement_with_rest(&mut s, 0).unwrap(),
+                1.0,
+                "Bell with rest",
+            );
+        }
+    }
+
+    #[test]
+    fn product_states_and_classical_agreement_give_zero() {
+        let mut s = pure(3, |c| {
+            c.ry(0.4, 0).unwrap().ry(1.3, 1).unwrap().h(2).unwrap();
+        });
+        close(entanglement(&mut s, 0, 1).unwrap(), 0.0, "product");
+        close(
+            entanglement_with_rest(&mut s, 2).unwrap(),
+            0.0,
+            "product with rest",
+        );
+        // Agreeing outcomes without entanglement: an even mix of |00⟩ and |11⟩.
+        let mut s = mixed(2, |c| {
+            c.h(0).unwrap().cx(0, 1).unwrap();
+        });
+        s.depolarize(0, 1.0).unwrap();
+        close(entanglement(&mut s, 0, 1).unwrap(), 0.0, "forgotten Bell");
+    }
+
+    #[test]
+    fn pure_pairs_follow_two_times_ad_minus_bc() {
+        // cos(θ/2)|00⟩ + sin(θ/2)|11⟩ has concurrence sin θ.
+        for theta in [0.2, 0.9, std::f64::consts::FRAC_PI_2, 2.5] {
+            let mut s = pure(2, |c| {
+                c.ry(theta, 0).unwrap().cx(0, 1).unwrap();
+            });
+            close(
+                entanglement(&mut s, 0, 1).unwrap(),
+                theta.sin(),
+                "partial pair",
+            );
+            close(
+                entanglement_with_rest(&mut s, 1).unwrap(),
+                theta.sin(),
+                "partial with rest",
+            );
+        }
+    }
+
+    #[test]
+    fn three_parts_ghz_and_w() {
+        // GHZ: no pair holds the link, but each qubit is fully tied to the rest.
+        let mut ghz = pure(3, |c| {
+            c.h(0).unwrap().cx(0, 1).unwrap().cx(1, 2).unwrap();
+        });
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            close(entanglement(&mut ghz, a, b).unwrap(), 0.0, "GHZ pair");
+        }
+        for q in 0..3 {
+            close(
+                entanglement_with_rest(&mut ghz, q).unwrap(),
+                1.0,
+                "GHZ with rest",
+            );
+        }
+        // W = (|001⟩ + |010⟩ + |100⟩)/√3: every pair 2/3, each qubit 2√2/3 with the rest.
+        let mut w = Session::new(3, 1).unwrap();
+        qcore_director::register::prepare(&mut w, &[0, 1, 2], &[0.0, 1.0, 1.0, 0.0, 1.0]).unwrap();
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            close(entanglement(&mut w, a, b).unwrap(), 2.0 / 3.0, "W pair");
+        }
+        for q in 0..3 {
+            close(
+                entanglement_with_rest(&mut w, q).unwrap(),
+                2.0 * 2f64.sqrt() / 3.0,
+                "W with rest",
+            );
+        }
+    }
+
+    #[test]
+    fn noise_wears_entanglement_down_as_werner_states_do() {
+        // Forgetting a share `x` of one qubit of a Bell pair gives the Werner state with
+        // p = 1 − x, whose concurrence is max(0, (3p − 1) / 2).
+        for x in [0.0, 0.2, 0.5, 2.0 / 3.0, 0.9] {
+            let mut s = mixed(3, |c| {
+                c.h(0).unwrap().cx(0, 2).unwrap().h(1).unwrap();
+            });
+            s.depolarize(0, x).unwrap();
+            let p = 1.0 - x;
+            close(
+                entanglement(&mut s, 0, 2).unwrap(),
+                ((3.0 * p - 1.0) / 2.0).max(0.0),
+                "Werner",
+            );
+            close(entanglement(&mut s, 0, 1).unwrap(), 0.0, "unrelated");
+        }
+    }
+
+    #[test]
+    fn a_controlled_turn_entangles_and_two_cancel() {
+        let mut s = pure(2, |c| {
+            c.h(0).unwrap();
+        });
+        rotate_if(&mut s, Rotation::Y, &[0], 1, 1.0).unwrap();
+        let once = entanglement(&mut s, 0, 1).unwrap();
+        assert!(once > 0.1, "{once}");
+        rotate_if(&mut s, Rotation::Y, &[0], 1, -1.0).unwrap();
+        close(entanglement(&mut s, 0, 1).unwrap(), 0.0, "undone");
+    }
+
+    #[test]
+    fn refusals() {
+        let mut s = pure(2, |c| {
+            c.h(0).unwrap();
+        });
+        assert_eq!(
+            entanglement(&mut s, 0, 0),
+            Err(RegisterError::RepeatedQubit { qubit: 0 })
+        );
+        assert_eq!(
+            entanglement(&mut s, 0, 2),
+            Err(RegisterError::QubitOutOfRange {
+                qubit: 2,
+                num_qubits: 2
+            })
+        );
+        assert!(entanglement_with_rest(&mut s, 2).is_err());
+        let mut m = mixed(2, |c| {
+            c.h(0).unwrap();
+        });
+        let error = entanglement_with_rest(&mut m, 0).unwrap_err();
+        assert_eq!(error, RegisterError::NeedsPureState);
+        assert!(error.to_string().contains("pure session"));
+    }
+}

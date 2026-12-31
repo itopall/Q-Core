@@ -8,10 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+num-complex = "0.4.6"
 qcore-ir = { path = "../qcore-ir" }
 qcore-rt = { path = "../qcore-rt" }
 qcore-sim = { path = "../qcore-sim" }
 
 [dev-dependencies]
-num-complex = "0.4.6"
 rayon = "1.12.0"

@@ -40,6 +40,7 @@ func _run_all() -> void:
 	_check_session_odds_and_fork()
 	_check_session_wave_and_link()
 	_check_session_rotate_if()
+	_check_session_entanglement()
 	_check_session_save()
 	_check_session_fade()
 	_check_guide_examples()
@@ -326,6 +327,33 @@ func _check_session_rotate_if() -> void:
 		and session.rotate_if("RY", PackedInt64Array([1]), 1, 1.0).has("error"),
 		"QCoreSession refuses bad controlled rotations",
 		"a call was accepted"
+	)
+
+
+## A Bell pair is fully entangled, a pair that only agrees by chance is not.
+func _check_session_entanglement() -> void:
+	var session := QCoreSession.create(3, 3)
+	session.apply_gate("H", PackedInt64Array([0]))
+	session.apply_gate("CX", PackedInt64Array([0, 1]))
+	var bell: float = session.entanglement(0, 1)
+	var rest: float = session.entanglement_with_rest(1)
+	var alone: float = session.entanglement(0, 2)
+	_assert_cond(
+		absf(bell - 1.0) < PROB_TOL and absf(rest - 1.0) < PROB_TOL and absf(alone) < PROB_TOL,
+		"QCoreSession.entanglement and entanglement_with_rest on a Bell pair",
+		"bell=%f rest=%f alone=%f" % [bell, rest, alone]
+	)
+	var noisy := QCoreSession.create_mixed(2, 3)
+	noisy.apply_gate("H", PackedInt64Array([0]))
+	noisy.apply_gate("CX", PackedInt64Array([0, 1]))
+	noisy.fade(0, 1.0)
+	print("Expected engine errors follow: a pair of one qubit and the rest of a mixed session.")
+	_assert_cond(
+		absf(noisy.entanglement(0, 1)) < PROB_TOL
+		and is_nan(session.entanglement(1, 1))
+		and is_nan(noisy.entanglement_with_rest(0)),
+		"QCoreSession.entanglement after full noise, and its refusals",
+		"got %f" % noisy.entanglement(0, 1)
 	)
 
 ## A save goes through a file and continues; a damaged one gives null.

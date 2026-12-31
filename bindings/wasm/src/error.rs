@@ -113,6 +113,8 @@ impl From<RegisterError> for Failure {
         match error {
             RegisterError::Weights(error) => error.into(),
             RegisterError::Sim(error) => error.into(),
+            // The kind of session, not an argument, is what does not fit.
+            RegisterError::NeedsPureState => Failure::new(Code::EngineError, error.to_string()),
             // Every other variant describes an argument.
             error => Failure::argument(error.to_string()),
         }

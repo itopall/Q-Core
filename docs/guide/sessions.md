@@ -98,6 +98,9 @@ the Godot extension ([Making a game with QCoreSession](godot-games.md) explains 
   shared state, or the MPS or stabilizer method cannot be saved.
 - `rotate_if(rotation, controls, qubit, angle)` turns `qubit` with `"RX"`, `"RY"`, `"RZ"` or
   `"P"` only where every qubit in `controls` is 1.
+- `entanglement(a, b)` is how entangled two qubits are, from 0 to 1 in any basis, on either
+  method; `entanglement_with_rest(qubit)` is how tied one qubit is to all the others, on a pure
+  session.
 - `fade(qubit, amount)` makes a qubit forget, on `method="density_matrix"`.
 
 A refused call raises `ValueError` and keeps the odds. Checking that a qubit is unused reads

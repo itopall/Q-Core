@@ -83,6 +83,13 @@ static void refused_calls(QcoreSession *session, uint32_t n) {
     CHECK(qcore_session_rotate_if(session, 4, zero, 1, 1, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RX, zero, 1, 1, NAN), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RX, NULL, 1, 1, 1), QCORE_NULL_POINTER);
+    CHECK(qcore_session_entanglement(session, 0, n, &value), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_entanglement(session, n, 0, &value), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_entanglement(session, 1, 1, &value), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_entanglement(session, 0, 1, NULL), QCORE_NULL_POINTER);
+    CHECK(qcore_session_entanglement(NULL, 0, 1, &value), QCORE_NULL_POINTER);
+    CHECK(qcore_session_entanglement_with_rest(session, n, &value), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_entanglement_with_rest(session, 0, NULL), QCORE_NULL_POINTER);
     CHECK(qcore_session_prepare(session, outside, 1, &one, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_prepare(session, same, 2, &one, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_prepare(session, zero, 1, &value, 1), QCORE_INVALID_ARGUMENT);
@@ -170,6 +177,10 @@ static void print_reads(QcoreSession *session) {
     }
     CHECK(qcore_session_correlation(session, 0, 3, &correlation), QCORE_OK);
     print_double("correlation", correlation);
+    for (uint32_t a = 0; a < 2; a++) {
+        CHECK(qcore_session_entanglement(session, a, 3 - a, &x), QCORE_OK);
+        print_double("entanglement", x);
+    }
     for (size_t k = 1; k <= 3; k++) {
         CHECK(qcore_session_wave(session, ways, k, &x, &y), QCORE_OK);
         print_double("x", x);
@@ -185,6 +196,7 @@ static void run_game(int mixed, int refuse) {
     static const double weights[3] = {5, 3, 2};
     uint8_t bytes[52 + 16 * 256], bit = 9;
     size_t needed = 0;
+    double rest = 0;
     for (uint64_t seed = 0; seed < 16; seed++) {
         QcoreSession *session = NULL, *copy = NULL;
         CHECK(mixed ? qcore_session_new_mixed(4, seed, &session)
@@ -210,8 +222,11 @@ static void run_game(int mixed, int refuse) {
         CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RX, odd, 2, 2, 1.9), QCORE_OK);
         if (mixed) {
             CHECK(qcore_session_fade(session, 3, 0.25), QCORE_OK);
+            CHECK(qcore_session_entanglement_with_rest(session, 2, &rest), QCORE_ENGINE_ERROR);
         } else {
             CHECK(qcore_session_fade(session, 3, 0.25), QCORE_ENGINE_ERROR);
+            CHECK(qcore_session_entanglement_with_rest(session, 2, &rest), QCORE_OK);
+            print_double("rest", rest);
         }
         print_reads(session);
 

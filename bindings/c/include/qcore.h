@@ -605,6 +605,32 @@ int32_t qcore_session_correlation(QcoreSession *session,
                                   uint32_t b,
                                   double *out);
 
+// Writes how entangled `a` and `b` are with each other, without collapsing: 0 not at all,
+// 1 fully, as in a Bell pair, in any basis. Counts only what the two share with each other,
+// so each pair of a three-qubit GHZ state gives 0; on a mixed session it is what survives
+// the noise.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `out` must be valid
+// for one write.
+int32_t qcore_session_entanglement(QcoreSession *session,
+                                   uint32_t a,
+                                   uint32_t b,
+                                   double *out);
+
+// Writes how entangled `qubit` is with all the other qubits together, without collapsing:
+// 0 when it stands alone, 1 when its own odds are 50 % but the whole is certain. A mixed
+// session returns `QCORE_ENGINE_ERROR`, since there noise and entanglement look alike.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `out` must be valid
+// for one write.
+int32_t qcore_session_entanglement_with_rest(QcoreSession *session,
+                                             uint32_t qubit,
+                                             double *out);
+
 // Writes how the way in which `qubits[0]` is 1 stands to the way in which it is 0, without
 // collapsing. The length of (x, y) is how strongly the two ways interfere, from 0 to 1;
 // its angle, `atan2(y, x)`, is how far the way of 1 is ahead: 0 adds up, pi cancels.

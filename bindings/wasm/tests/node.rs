@@ -143,6 +143,13 @@ fn reads(out: &mut String, session: &mut Session) {
     floats(out, "odds", register::odds(session, &[2, 0]).unwrap());
     let correlation = register::correlation(session, 0, 3).unwrap();
     float(out, "correlation", correlation);
+    for a in 0..2 {
+        float(
+            out,
+            "entanglement",
+            register::entanglement(session, a, 3 - a).unwrap(),
+        );
+    }
     for k in 1..=3 {
         let (x, y) = register::wave(session, &[0, 3, 1][..k]).unwrap();
         float(out, "x", x);
@@ -180,6 +187,8 @@ fn games(out: &mut String) {
                     "amplitude",
                     amplitudes.iter().flat_map(|a| [a.re, a.im]),
                 );
+                let rest = register::entanglement_with_rest(&mut session, 2).unwrap();
+                float(out, "rest", rest);
             }
             reads(out, &mut session);
             let mut fork = session.fork(seed + 100);

@@ -219,6 +219,34 @@ to work around:
 - `docs/guide/godot-games.md` shows one rule file, `examples/godot-puzzle/guide/two_guards.gd`.
   The puzzle's headless check runs it and compares the lines the guide shows.
 
+## After M33: how entangled two things are (#542)
+
+**Why.** `correlation` says how often two outcomes agree in the basis they are measured in. It
+cannot tell a link that only shows in that basis from a real one: two qubits in an even mix of
+|00⟩ and |11⟩ agree every time and share nothing, and in a three-qubit GHZ state every pair
+agrees every time while no pair holds the link. İki Dünya computes `2·|ad − bc|` from the
+amplitudes by hand for its two-part puzzles, and has nothing for three parts.
+
+**What.** `qcore_director::register::entanglement(session, a, b)` is the concurrence of the
+two-qubit state of `a` and `b` with every other qubit traced out (Wootters 1998): 0 for no
+entanglement, 1 for a Bell pair in any basis. It works on pure and mixed sessions, so it shows
+how much link survives noise: forgetting a share `x` of one qubit of a Bell pair leaves
+`max(0, (3(1 − x) − 1) / 2)`, the Werner value. For two qubits of a pure state it equals İki
+Dünya's `2·|ad − bc|`. `entanglement_with_rest(session, qubit)` is `2·√det ρ` of the qubit's own
+state, how tied it is to all the others together; GHZ gives 1 for each qubit and 0 for each
+pair. It needs a pure session (`RegisterError::NeedsPureState`), since on a mixed one noise and
+entanglement look the same.
+
+**How.** The 4×4 reduced state is summed from the amplitudes or the density matrix; `√ρ ρ̃ √ρ`
+comes from two complex Jacobi eigen-decompositions of 4×4 matrices, so the cost beyond
+one pass over the state does not grow with the number of qubits. The square roots
+of eigenvalues near zero cost about half the digits, so values are good to about 1e-8. Nothing is
+drawn, so a call leaves later bits as they were. Godot has `entanglement` and
+`entanglement_with_rest`, C `qcore_session_entanglement` and `_with_rest` (ABI version unchanged;
+a mixed session gives `QCORE_ENGINE_ERROR` for the second), JavaScript `entanglement` and
+`entanglementWithRest`, and Python `Session.entanglement` and `entanglement_with_rest`. The C
+and JavaScript parity scripts read both on both engines.
+
 ## After M33: turns under a condition (#540)
 
 Game designers ask for effects that apply partly and only under a condition: Google's notes on

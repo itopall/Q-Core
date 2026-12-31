@@ -30,6 +30,11 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   C, `rotateIf` in JavaScript and `Session.rotate_if` in Python turn a qubit with `RX`, `RY`, `RZ`
   or `P` only where every chosen control qubit is 1, exact for any number of controls, over
   `qcore_director::register::rotate_if` ([#540](https://github.com/itopall/Q-Core/issues/540))
+- How entangled qubits are, in every game binding: `entanglement(a, b)` gives 0 to 1 for two
+  qubits in any basis and on mixed sessions too (the concurrence of their two-qubit state), and
+  `entanglement_with_rest(qubit)` how tied one qubit is to all the others; C
+  `qcore_session_entanglement` and `_with_rest`, JavaScript `entanglement` and
+  `entanglementWithRest`, over `qcore_director::register` ([#542](https://github.com/itopall/Q-Core/issues/542))
 
 ## [0.23.0] — 2026-12-27
 

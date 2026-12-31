@@ -289,6 +289,12 @@ other bindings.
 `Session.rotateIf(rotation, controls, qubit, angle)` is `qcore_director::register::rotate_if`, as
 in the other bindings (`docs/game-session.md`).
 
+## After M33: how entangled two things are (#542)
+
+`Session.entanglement(a, b)` and `Session.entanglementWithRest(qubit)` are
+`qcore_director::register::entanglement` and `entanglement_with_rest`; the second throws
+`QCORE_ENGINE_ERROR` on a mixed session.
+
 ## Owner decisions (2026-12-25)
 
 The owner took the proposed answer to the first five points. The sixth followed the check in

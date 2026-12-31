@@ -129,6 +129,8 @@ impl From<RegisterError> for Failure {
             | E::TooFewQubits { .. }
             | E::InvalidAgreement { .. }
             | E::InvalidAngle { .. } => Failure::new(QCORE_INVALID_ARGUMENT, error.to_string()),
+            // The kind of session, not an argument, is what does not fit.
+            E::NeedsPureState => Failure::new(QCORE_ENGINE_ERROR, error.to_string()),
         }
     }
 }

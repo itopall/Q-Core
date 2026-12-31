@@ -163,6 +163,13 @@ fn game_reads(out: &mut String, session: &mut Session) {
     }
     let correlation = register::correlation(session, 0, 3).unwrap();
     hex(out, "correlation", correlation);
+    for a in 0..2 {
+        hex(
+            out,
+            "entanglement",
+            register::entanglement(session, a, 3 - a).unwrap(),
+        );
+    }
     for k in 1..=3 {
         let (x, y) = register::wave(session, &[0, 3, 1][..k]).unwrap();
         hex(out, "x", x);
@@ -201,6 +208,9 @@ fn game_script(out: &mut String, mixed: bool) {
         register::rotate_if(&mut session, Rotation::X, &[1, 3], 2, 1.9).unwrap();
         if mixed {
             session.depolarize(3, 0.25).unwrap();
+        } else {
+            let rest = register::entanglement_with_rest(&mut session, 2).unwrap();
+            hex(out, "rest", rest);
         }
         game_reads(out, &mut session);
         let mut fork = session.fork(seed + 100);
