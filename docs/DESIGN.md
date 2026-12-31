@@ -717,6 +717,9 @@ Known follow-ups:
   record). The C and WebAssembly bindings offer the same surface since #530, through one copy of the
   logic in `qcore_director::register`, and the Python `Session` since #536 (without the director). A general Pauli expectation in
   the game bindings stays out.
+- After M17 (`docs/algorithms.md`, "After D3"): order finding with one control qubit came in
+  #532, in Python in #538; Beauregard's adders, which would make Shor's gate count polynomial,
+  stay out.
 - Density matrix: with fusion on, noisy gates fold into superoperator passes (#139,
   decision 6, `docs/benchmarks/density-matrix-fold.md`), after the batched 16×16
   error kernel (#93, `docs/benchmarks/density-matrix-noise.md`). Noisy runs now cost

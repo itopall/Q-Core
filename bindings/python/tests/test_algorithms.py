@@ -201,6 +201,34 @@ class ShorTests(unittest.TestCase):
         self.assertIn(4, orders)
         self.assertLessEqual(orders, {None, 4})
 
+    def test_iterative_order_finding_needs_one_control_qubit(self):
+        # Every key has the probability it has for order_finding: compare 4000 shots of
+        # each, then factor 35 on 7 qubits.
+        n, a, m = 15, 7, 4
+        iterative = qcore.iterative_order_finding(a, n, m)
+        self.assertEqual((iterative.num_qubits, iterative.num_clbits), (5, m))
+        shots = 4000
+        ours = qcore.run(iterative, shots, seed=3)
+        theirs = qcore.run(with_measurements(qcore.order_finding(a, n, m), m), shots, seed=4)
+        for key in set(ours) | set(theirs):
+            p = theirs.get(key, 0) / shots
+            sigma = (p * (1 - p) / shots) ** 0.5
+            self.assertLess(abs(ours.get(key, 0) / shots - p), 5 * sigma + 0.01, key)
+        self.assertEqual(set(ours), {"0000", "0001", "0010", "0011"})  # k = 0, 4, 8, 12
+
+        n, a = 35, 2
+        m = qcore.default_evaluation_qubits(n)
+        circuit = qcore.iterative_order_finding(a, n, m)
+        self.assertEqual(circuit.num_qubits, 7)
+        factors = set()
+        for key in qcore.run(circuit, 10, seed=1):
+            r = qcore.order_from_bits(int(key, 2), m, a, n)
+            factors.add(None if r is None else qcore.factors_from_order(a, r, n))
+        self.assertIn((5, 7), factors)
+        for bad in ((1, 15, 4), (5, 15, 4), (7, 1 << 32, 4), (7, 15, 0)):
+            with self.assertRaises(ValueError):
+                qcore.iterative_order_finding(*bad)
+
     def test_order_from_bits_and_factors(self):
         n, a, m = 15, 7, 8
         quarter = next(b for b in range(1 << m) if qcore.phase_from_bits(b, m) == 0.25)

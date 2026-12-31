@@ -221,11 +221,31 @@ binding's `lib.rs` is shared, so it follows the Rust slices.
 
 HHL and linear-systems solvers, chemistry Hamiltonians, noise-specific error
 mitigation, new backends, any IR change (a permutation gate, a global phase),
-Beauregard's QFT-adder arithmetic with one control qubit and feed-forward (a candidate
-follow-up that would use M11–M16 and shrink the width to `2t + 3`), iterative amplitude
+Beauregard's QFT-adder arithmetic (a candidate follow-up that would make the gate count
+polynomial; one control qubit with feed-forward came in #532, with a width of `t + 1`), iterative amplitude
 estimation with confidence-interval schedules (Grinko et al.), Shor for `n ≥ 2^32` or
 beyond the simulator's width, period finding for generic functions, and Simon on noisy
 backends beyond what `run` already does.
+
+## After D3: one control qubit (#532)
+
+`iterative_order_finding(a, n, m)` is `iterative_phase_estimation_from` (M23,
+`docs/variational-extensions.md`, D6) with the multipliers of D3: one control qubit,
+measured and reset after each of the `m` rounds, and the target register. The width is
+`⌈log₂ n⌉ + 1` instead of `m + ⌈log₂ n⌉`: 5, 7 and 9 qubits for 15, 35 and 143, where D3
+needs 12, 18 and 24. The classical register has D3's distribution key for key, so
+`order_from_bits` decodes it unchanged.
+
+- **What stays the same.** The multipliers are D3's permutations, so the gate count still
+  grows with `n` and the 32-bit limit on `n` holds. The width alone shrinks; Beauregard's
+  adders, which would make the gate count polynomial, stay out.
+- **Running it.** The circuit measures in the middle, so it runs shot by shot, or through
+  `DensityMatrix::outcome_average` for exact probabilities (one branch per outcome, so slow
+  for large `m`).
+- **Tests.** Exact distributions for every base of 15 and two of 21, against D3's circuit
+  and the analytic mixture; the Aer fixture of D3 holds for the new circuit too; 35 and 143
+  factor in a few shots; the circuit is built from the same multipliers as D3's.
+- **Python** has it as `qcore.iterative_order_finding` since #538.
 
 ## Delivery
 
