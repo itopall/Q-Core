@@ -6,8 +6,14 @@
 //! [`crate::append_controlled`] controls it exactly and every backend applies it
 //! unchanged. The classical post-processing is [`order_from_bits`] and
 //! [`factors_from_order`]; choosing `a` and retrying belong to the caller.
+//!
+//! [`iterative_order_finding`] reads the same bits through one control qubit that is
+//! measured and reset, so the circuit needs `⌈log₂ n⌉ + 1` qubits instead of
+//! `m + ⌈log₂ n⌉`.
 
-use crate::phase::{phase_estimation_powers_from, phase_from_bits};
+use crate::phase::{
+    iterative_phase_estimation_from, phase_estimation_powers_from, phase_from_bits,
+};
 use crate::{check_register, AlgoError};
 use qcore_ir::Circuit;
 use std::f64::consts::PI;
@@ -163,6 +169,33 @@ fn append_flip(c: &mut Circuit, t: usize, bit: usize, w: u64) -> Result<(), Algo
 /// [`AlgoError::InvalidBase`] unless `1 < a < n`, [`AlgoError::NotCoprime`] when
 /// `gcd(a, n) ≠ 1`, and [`AlgoError::InvalidRegisterSize`] when `m` is 0 or above 63.
 pub fn order_finding(a: u64, n: u64, m: usize) -> Result<Circuit, AlgoError> {
+    let (prep, powers) = order_finding_parts(a, n, m)?;
+    phase_estimation_powers_from(m, &prep, &powers)
+}
+
+/// Order finding for `a` modulo `n` with one control qubit, read `m` times: qubit 0 is
+/// the control, qubits `1..1 + ⌈log₂ n⌉` hold the target register, which starts in `|1⟩`,
+/// and the circuit has `m` classical bits.
+///
+/// This is [`iterative_phase_estimation_from`] with the controlled powers of
+/// [`order_finding`]: each round prepares the control, applies one controlled power,
+/// corrects the phase with the bits already measured, then measures the control and
+/// resets it. Clbit `j` holds what evaluation qubit `j` of [`order_finding`] would hold,
+/// with the same probabilities, so [`order_from_bits`] decodes both. The measurements are
+/// part of the circuit; a backend runs it shot by shot.
+///
+/// With `m =` [`default_evaluation_qubits`]`(n)` the circuit has 5 qubits for `n = 15`,
+/// 7 for `n = 35` and 9 for `n = 143`, where [`order_finding`] needs 12, 18 and 24.
+///
+/// Fails like [`order_finding`].
+pub fn iterative_order_finding(a: u64, n: u64, m: usize) -> Result<Circuit, AlgoError> {
+    let (prep, powers) = order_finding_parts(a, n, m)?;
+    iterative_phase_estimation_from(m, &prep, &powers)
+}
+
+/// The preparation of `|1⟩` on the target register and the `m` multipliers by
+/// `a^(2^j) mod n`, after checking the arguments.
+fn order_finding_parts(a: u64, n: u64, m: usize) -> Result<(Circuit, Vec<Circuit>), AlgoError> {
     check_modulus(n)?;
     check_base(a, n)?;
     check_register(m)?;
@@ -175,12 +208,13 @@ pub fn order_finding(a: u64, n: u64, m: usize) -> Result<Circuit, AlgoError> {
         powers.push(modular_multiplier(power, n)?);
         power = (power as u128 * power as u128 % n as u128) as u64;
     }
-    phase_estimation_powers_from(m, &prep, &powers)
+    Ok((prep, powers))
 }
 
 /// The order `r` (`a^r ≡ 1 mod n`) suggested by one measurement, if any.
 ///
-/// `bits` is the evaluation register as [`phase_from_bits`] reads it. The convergents
+/// `bits` is the evaluation register as [`phase_from_bits`] reads it, or the classical
+/// register of [`iterative_order_finding`]. The convergents
 /// `p/q` (`p ≥ 1`, `q < n`) of the phase `k / 2^m` give candidates `q` and its multiples
 /// `j·q` for `j ≤` [`MAX_ORDER_MULTIPLE`]; the answer is the smallest candidate below `n`
 /// with `a^candidate ≡ 1 mod n`.

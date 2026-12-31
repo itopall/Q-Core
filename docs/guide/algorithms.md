@@ -142,6 +142,10 @@ block: the permutation `y -> c*y mod n`.
 One measurement can fail, so the retry loop is yours: try another base, with a seed
 per attempt.
 
+The Rust library also builds this circuit with a single control qubit, 7 qubits for
+`n = 35` ([Rust](rust.md#shors-algorithm-with-one-control-qubit)); Python does not have
+that function yet.
+
 <!-- example: bindings/python/examples/shor.py -->
 ```python
 """Factor 15 with Shor's algorithm; the retry loop over bases lives here."""

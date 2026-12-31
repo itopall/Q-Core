@@ -219,6 +219,41 @@ to work around:
 - `docs/guide/godot-games.md` shows one rule file, `examples/godot-puzzle/guide/two_guards.gd`.
   The puzzle's headless check runs it and compares the lines the guide shows.
 
+## After M33: waves and links of a chosen strength (#528)
+
+**Why.** The prototypes were read again after v0.23.0. Two of them compare amplitudes by hand to
+learn whether two ways will add up or cancel (`kuantum-soygun`: `against`, `odds_after_meeting`;
+`iki-dunya`: `coherence`, `hands`). No call of M33 gives this: `odds` and `correlation` show what
+measuring finds, and the phase shows in neither. A third, `kuantum-zindan`, ties its loose link to
+one fixed strength.
+
+**`wave(qubits)`** returns `(⟨X…X⟩, ⟨YX…X⟩)` as a `Vector2`.
+
+- For `√(1−p)|0…0⟩ + e^{iφ}√p|1…1⟩` it is `2√(p(1−p)) · (cos φ, sin φ)`, and the same with any of the
+  qubits after the first flipped, so links that always differ need no other call. The two
+  observables anticommute, so the length never exceeds 1.
+- `(1 + x) / 2` is the probability of 0 after the ways meet. This is the number `kuantum-soygun`
+  rebuilds from square roots of odds and a sign.
+- It reads the kernel's exact expectation values: no draw, no collapse, mixed sessions included.
+- A `Vector2` is single precision in Godot. It is for drawing and for comparing with a tolerance;
+  `length()` and `angle()` are what a game asks for. `NAN` on an error, since `(0, 0)` is a valid
+  answer.
+- Not taken: `expectation(letters, qubits)`, the general form. It covers more, but a game would
+  have to know which letters to ask for.
+
+**`link(a, b, agreement)`** turns a fresh `b` by `RY` and then applies `CX(a, b)`.
+
+- The share of equal outcomes is `agreement` for any odds of `a`, within 1e-12. `correlation` gives
+  another number: `2 · agreement − 1` at even odds of `a`, and closer to 0 at uneven ones.
+- **The order matters.** The guide's recipe so far was `CX`, then `RY` on `b`. Its outcomes have the
+  same odds, but `b` keeps a full record of `a` whatever the angle: the wave of `a` is gone even at
+  0.5, where the two agree only by chance. With `RY` first, `2√(s(1−s))` of the wave is left, all of
+  it at 0.5 and nothing at 0 and 1.
+- `b` must be in |0⟩, checked as in `prepare`. A link that exists is not changed: `fade` weakens it.
+
+**Mutation checks.** Each fails a test: `RY` after `CX`, `Y` on the last qubit instead of the first,
+and `agreement` taken as the share of different outcomes.
+
 ## Owner decisions (2026-12-26)
 
 The owner took the proposed answer to every point.

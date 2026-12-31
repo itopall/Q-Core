@@ -164,8 +164,9 @@ four rooms, three for eight doors.
 | Undecided again after a look | `reset(qubit)`, then `prepare` |
 | Two things that always agree | `apply_gate("CX", [a, b])` on a fresh `b` |
 | Two things that always differ | the same, then `apply_gate("X", [b])` |
-| Two things that agree in a share `s` of cases | the same `CX`, then `rotate("RY", b, 2 * acos(sqrt(s)))` |
+| Two things that agree in a share `s` of cases | `link(a, b, s)` on a fresh `b` |
 | How strongly two things are linked | `correlation(a, b)`, from −1 to 1 |
+| Whether two ways will add up or cancel | `wave(qubits)`: see [Two ways that meet](#two-ways-that-meet) |
 | Odds that swing back and forth in steps | `rotate("RY", qubit, angle)` per step |
 | Certainty that fades with time | `create_mixed`, then `fade(qubit, amount)` |
 | "If you do this, the odds become …" | act on `fork(seed)` and read the copy |
@@ -179,18 +180,104 @@ and the count starts again. This is interference, and a chain of dice cannot do 
 **Fading is one-way.** `fade` moves odds towards 50 % and never back; only a look or a
 `reset` makes the thing certain again.
 
+## Two ways that meet
+
+An undecided thing takes both of its ways at once. When the ways meet again, they add up for
+one outcome and cancel for the other. Which one it is does not show in any odds beforehand;
+`wave` tells it, so a game can draw it and a player can plan with it.
+
+`wave([q])` returns a `Vector2`:
+
+- `length()` is how strongly the two ways can add up or cancel, from 0 to 1.
+- `angle()` is how far the way of 1 is ahead of the way of 0. At 0 they add up for the
+  outcome 0, at `PI` for the outcome 1.
+- `(1 + x) / 2` is the probability of 0 after the ways meet, which is `apply_gate("H", [q])`.
+
+`rotate("P", q, angle)` turns the wave and changes no odds. In the example a thief takes two
+corridors, and a camera notes which one, rightly in a chosen share of cases:
+
+<!-- example: examples/godot-puzzle/guide/two_ways.gd -->
+```gdscript
+extends RefCounted
+## A thief who takes two corridors at once and meets herself at the far end.
+## Qubit 0 is her corridor, 0 left and 1 right. Qubit 1 is what a camera noted of it.
+
+var _session: QCoreSession
+
+
+## `camera` is the share of cases in which the camera is right: 0.5 is a guess, 1 is sure.
+func _init(run_seed: int, camera: float) -> void:
+	_session = QCoreSession.create(2, run_seed)
+	_session.apply_gate("H", PackedInt64Array([0]))
+	_session.link(0, 1, camera)
+
+
+## Turns the wave of the right corridor. The odds of the corridors stay as they are.
+func turn(angle: float) -> void:
+	_session.rotate("P", 0, angle)
+
+
+## How strongly the corridors can add up or cancel: 1 fully, 0 not at all.
+func strength() -> float:
+	return _session.wave(PackedInt64Array([0])).length()
+
+
+## The odds that she comes out on the left, before the corridors meet.
+func left_after_meeting() -> float:
+	return (1.0 + _session.wave(PackedInt64Array([0])).x) / 2.0
+
+
+## The corridors meet. Returns the odds of the left, now read from the state.
+func meet() -> float:
+	_session.apply_gate("H", PackedInt64Array([0]))
+	return _session.odds(PackedInt64Array([0]))[0]
+
+
+## Plays five thieves and returns what a player would see.
+static func play(run_seed: int) -> PackedStringArray:
+	var lines := PackedStringArray()
+	for plan in [[0.5, 0.0], [0.5, PI / 2.0], [0.5, PI], [0.8, 0.0], [1.0, 0.0]]:
+		var thief = new(run_seed, plan[0])
+		thief.turn(plan[1])
+		lines.append("camera %.0f%%, turned %.0f degrees: strength %.2f, left %.0f%%, met %.0f%%" % [
+			100.0 * plan[0], rad_to_deg(plan[1]), thief.strength(),
+			100.0 * thief.left_after_meeting(), 100.0 * thief.meet(),
+		])
+	return lines
+```
+
+`play(7)` returns these lines:
+
+<!-- output: examples/godot-puzzle/guide/two_ways.gd -->
+```text
+camera 50%, turned 0 degrees: strength 1.00, left 100%, met 100%
+camera 50%, turned 90 degrees: strength 1.00, left 50%, met 50%
+camera 50%, turned 180 degrees: strength 1.00, left 0%, met 0%
+camera 80%, turned 0 degrees: strength 0.80, left 90%, met 90%
+camera 100%, turned 0 degrees: strength 0.00, left 50%, met 50%
+```
+
+The better the camera knows her corridor, the weaker the wave: a thing that something else
+keeps track of cannot interfere. A guess of 50 % is no link at all and leaves the wave whole.
+
+For a linked group, list all of its qubits: `wave([0, 1, 2])`. The group is one thing with
+two ways, and each of its qubits alone shows no wave when the links are full. To let the
+ways meet, undo the links with their `CX` gates, apply `H` to the first qubit and link again.
+
 ## Habits that prevent bugs
 
 - **Draw what you measure.** Read the odds on the screen from the session each time instead of
   keeping your own copy.
 - **Compare with a tolerance.** A settled qubit's `probability` can be 0.9999999999999998.
   Test `p < 1e-6` or `p > 1.0 - 1e-6`, not `p == 1.0`.
+- **Test a wave with a tolerance too**, such as `length() > 0.001`. The angle of a wave of length
+  0 means nothing, and a `Vector2` holds about seven digits.
 - **Give a fork a seed of its own**, and never one the player's session uses: a copy that
   drew the same numbers would give the next outcomes away.
 - **One session per linked group.** Things that never touch each other do not need to share a
   state, and small sessions are cheap. For seeds, `QCoreDirector.stream_seed("guards:3")` turns
   one run seed into a separate seed per name.
-- **Check results.** `apply_gate`, `rotate`, `prepare`, `reset` and `fade` return `{}`, or a
+- **Check results.** `apply_gate`, `rotate`, `prepare`, `link`, `reset` and `fade` return `{}`, or a
   dictionary with `error`. `create`, `create_mixed` and `restore` return `null` on failure.
 - **`restore` returns a new session.** Put it in place of the old one, as the example does.
 
