@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 use qcore_c::*;
-use qcore_director::register;
+use qcore_director::register::{self, Rotation};
 use qcore_director::{
     stream_seed, Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable,
     ReplayError, WorldSpec,
@@ -197,6 +197,8 @@ fn game_script(out: &mut String, mixed: bool) {
             push(&mut circuit);
             session.apply(&circuit).unwrap();
         }
+        register::rotate_if(&mut session, Rotation::Y, &[0], 2, 0.7).unwrap();
+        register::rotate_if(&mut session, Rotation::X, &[1, 3], 2, 1.9).unwrap();
         if mixed {
             session.depolarize(3, 0.25).unwrap();
         }

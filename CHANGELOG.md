@@ -31,6 +31,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register
   ([#532](https://github.com/itopall/Q-Core/issues/532)); in Python as
   `qcore.iterative_order_finding` ([#538](https://github.com/itopall/Q-Core/issues/538))
+- Turns under a condition in every game binding: `rotate_if` in Godot, `qcore_session_rotate_if` in
+  C, `rotateIf` in JavaScript and `Session.rotate_if` in Python turn a qubit with `RX`, `RY`, `RZ`
+  or `P` only where every chosen control qubit is 1, exact for any number of controls, over
+  `qcore_director::register::rotate_if` ([#540](https://github.com/itopall/Q-Core/issues/540))
 
 ### Changed
 

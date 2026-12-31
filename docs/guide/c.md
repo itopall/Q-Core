@@ -243,7 +243,7 @@ The top of `qcore.h` states the rules in full. The ones a game meets first:
 | `qcore_abi_version`, `qcore_version`, `qcore_last_error` | Versions and the last error's message |
 | `qcore_session_new`, `_free`, `_num_qubits` | A live state of up to 20 qubits |
 | `qcore_session_new_mixed`, `_fade` | A state of up to 10 qubits whose certainty fades with time |
-| `qcore_session_apply_gate`, `_rotate`, `_measure`, `_reset` | Eleven gates, four rotations by an angle; measurement and reset |
+| `qcore_session_apply_gate`, `_rotate`, `_rotate_if`, `_measure`, `_reset` | Eleven gates, four rotations by an angle, the same only where chosen qubits are 1; measurement and reset |
 | `qcore_session_prepare`, `_link` | Odds set directly, and two things that agree in a chosen share of cases |
 | `qcore_session_odds`, `_correlation`, `_wave` | Odds of chosen qubits, how strongly two are linked, and whether two ways will add up or cancel |
 | `qcore_session_fork`, `_save`, `_restore` | A copy to look ahead with, and the state as bytes |

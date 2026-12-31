@@ -262,6 +262,30 @@ impl QCoreSession {
         }
     }
 
+    /// Turns `qubit` by `angle` radians with `RX`, `RY`, `RZ` or `P` only where every qubit
+    /// in `controls` is 1; elsewhere nothing changes. One control gives a controlled
+    /// rotation (`CRY` and so on); `P` by `PI` on two controls is `CCZ`.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure; a refused call leaves the
+    /// session as it was.
+    #[func]
+    pub fn rotate_if(
+        &mut self,
+        name: GString,
+        controls: PackedInt64Array,
+        qubit: i64,
+        angle: f64,
+    ) -> VarDictionary {
+        let result = qubits_from_packed(&controls).and_then(|cs| {
+            non_negative_usize("qubit", qubit)
+                .and_then(|q| self.core.rotate_if(&name.to_string(), &cs, q, angle))
+        });
+        match result {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreSession.rotate_if", &err),
+        }
+    }
+
     /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`
     /// for outcome `i`, where bit `j` of `i` is `qubits[j]`. Weights left out are zero.
     ///

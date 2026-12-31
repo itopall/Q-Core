@@ -4060,6 +4060,26 @@ impl PySession {
         self.inner.probability(qubit).map_err(value_error)
     }
 
+    /// Turns `qubit` by `angle` with `"RX"`, `"RY"`, `"RZ"` or `"P"` only where every qubit
+    /// in `controls` is 1; elsewhere nothing changes. One control gives a controlled
+    /// rotation (`cry` and so on); `"P"` by π on two controls is `ccz`. `ValueError` for an
+    /// unknown rotation, no controls, a qubit listed twice or out of range, or an angle that
+    /// is not finite; the state then stays as it was.
+    fn rotate_if(
+        &mut self,
+        rotation: &str,
+        controls: Vec<usize>,
+        qubit: usize,
+        angle: f64,
+    ) -> PyResult<()> {
+        let kind = register::Rotation::from_name(rotation).ok_or_else(|| {
+            PyValueError::new_err(format!(
+                "unknown rotation {rotation:?}: expected RX, RY, RZ or P"
+            ))
+        })?;
+        register::rotate_if(&mut self.inner, kind, &controls, qubit, angle).map_err(value_error)
+    }
+
     /// Gives `qubits`, which must be in |0⟩, the odds `weights[i] / sum(weights)` for
     /// outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero.
     /// `ValueError` for a qubit in use (as for every refusal here, the odds stay as they

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use qcore_director::register;
+use qcore_director::register::{self, Rotation};
 use qcore_director::{
     stream_seed, Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable,
     WorldSpec,
@@ -169,6 +169,8 @@ fn games(out: &mut String) {
             c.gate(Gate::Sdg, 1).unwrap().gate(Gate::Tdg, 1).unwrap();
             c.swap(1, 2).unwrap();
             session.apply(&c).unwrap();
+            register::rotate_if(&mut session, Rotation::Y, &[0], 2, 0.7).unwrap();
+            register::rotate_if(&mut session, Rotation::X, &[1, 3], 2, 1.9).unwrap();
             if mixed {
                 session.depolarize(3, 0.25).unwrap();
             } else {

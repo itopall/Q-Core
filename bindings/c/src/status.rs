@@ -127,7 +127,8 @@ impl From<RegisterError> for Failure {
             | E::RepeatedQubit { .. }
             | E::QubitInUse { .. }
             | E::TooFewQubits { .. }
-            | E::InvalidAgreement { .. } => Failure::new(QCORE_INVALID_ARGUMENT, error.to_string()),
+            | E::InvalidAgreement { .. }
+            | E::InvalidAngle { .. } => Failure::new(QCORE_INVALID_ARGUMENT, error.to_string()),
         }
     }
 }

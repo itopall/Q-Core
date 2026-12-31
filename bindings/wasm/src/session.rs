@@ -1,5 +1,5 @@
 use js_sys::{Object, Reflect};
-use qcore_director::register::{self, MAX_MIXED_QUBITS};
+use qcore_director::register::{self, Rotation, MAX_MIXED_QUBITS};
 use qcore_ir::{Circuit, Gate};
 use qcore_sim::{SimError, SimOptions};
 use wasm_bindgen::prelude::*;
@@ -138,6 +138,32 @@ impl Session {
         };
         self.inner.apply(&circuit)?;
         Ok(())
+    }
+
+    /// Turns `qubit` by `angle` radians only where every qubit in `controls` is 1; elsewhere
+    /// nothing changes. One control gives CRX, CRY, CRZ or CP; `"P"` by pi on two controls is
+    /// CCZ. A refused call leaves the session as it was.
+    #[wasm_bindgen(js_name = rotateIf)]
+    pub fn rotate_if(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Rotation")] rotation: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number[]")] controls: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] qubit: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] angle: JsValue,
+    ) -> Result<(), Failure> {
+        let name = input::text(&rotation, "rotation")?;
+        let rotation = Rotation::from_name(&name)
+            .ok_or_else(|| Failure::argument(format!("unknown rotation {name:?}")))?;
+        let controls = input::qubits(&controls, "controls")?;
+        let qubit = input::index(&qubit, "qubit")?;
+        let angle = input::number(&angle, "angle")?;
+        Ok(register::rotate_if(
+            &mut self.inner,
+            rotation,
+            &controls,
+            qubit,
+            angle,
+        )?)
     }
 
     /// Gives `qubits`, which must be in the state 0, the odds `weights[i] / sum` for outcome

@@ -74,6 +74,15 @@ static void refused_calls(QcoreSession *session, uint32_t n) {
     CHECK(qcore_session_rotate(session, QCORE_ROTATION_RX, n, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_rotate(session, 4, 0, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_rotate(session, QCORE_ROTATION_RX, 0, NAN), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RY, zero, 1, n, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RY, outside, 1, 0, 1),
+          QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RY, zero, 1, 0, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RY, same, 2, 1, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RY, zero, 0, 1, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, 4, zero, 1, 1, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RX, zero, 1, 1, NAN), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RX, NULL, 1, 1, 1), QCORE_NULL_POINTER);
     CHECK(qcore_session_prepare(session, outside, 1, &one, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_prepare(session, same, 2, &one, 1), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_prepare(session, zero, 1, &value, 1), QCORE_INVALID_ARGUMENT);
@@ -172,7 +181,7 @@ static void print_reads(QcoreSession *session) {
 static void run_game(int mixed, int refuse) {
     static const int32_t gates[4] = {QCORE_GATE_Y, QCORE_GATE_SDG, QCORE_GATE_TDG,
                                      QCORE_GATE_SWAP};
-    static const uint32_t rooms[2] = {2, 0}, pair[2] = {1, 2};
+    static const uint32_t rooms[2] = {2, 0}, pair[2] = {1, 2}, odd[2] = {1, 3};
     static const double weights[3] = {5, 3, 2};
     uint8_t bytes[52 + 16 * 256], bit = 9;
     size_t needed = 0;
@@ -197,6 +206,8 @@ static void run_game(int mixed, int refuse) {
         for (size_t i = 0; i < 4; i++) {
             CHECK(qcore_session_apply_gate(session, gates[i], pair, i < 3 ? 1 : 2), QCORE_OK);
         }
+        CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RY, rooms + 1, 1, 2, 0.7), QCORE_OK);
+        CHECK(qcore_session_rotate_if(session, QCORE_ROTATION_RX, odd, 2, 2, 1.9), QCORE_OK);
         if (mixed) {
             CHECK(qcore_session_fade(session, 3, 0.25), QCORE_OK);
         } else {

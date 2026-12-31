@@ -168,9 +168,19 @@ four rooms, three for eight doors.
 | How strongly two things are linked | `correlation(a, b)`, from −1 to 1 |
 | Whether two ways will add up or cancel | `wave(qubits)`: see [Two ways that meet](#two-ways-that-meet) |
 | Odds that swing back and forth in steps | `rotate("RY", qubit, angle)` per step |
+| A partial effect only if something else holds | `rotate_if("RY", [guard], door, angle)`: see below |
 | Certainty that fades with time | `create_mixed`, then `fade(qubit, amount)` |
 | "If you do this, the odds become …" | act on `fork(seed)` and read the copy |
 | Save and load | `save()` and `QCoreSession.restore(bytes)` |
+
+**Effects under a condition.** `rotate_if(name, controls, qubit, angle)` turns `qubit` as
+`rotate` would, but only where every qubit in `controls` is 1; elsewhere nothing changes. If the
+guard is awake in 30 % of cases, `rotate_if("RY", [guard], door, PI / 2)` opens a closed door
+halfway in those cases only, so the door ends up open in 15 % of all cases, and the two stay
+linked. `P` by `PI` on two controls flips the sign where all three are 1, and with `H` on the
+target before and after it is a Toffoli. It returns `{}`, or a dictionary with `"error"` for an
+unknown rotation, no controls, a qubit listed twice or out of range, or an angle that is not
+finite; a refused call changes nothing.
 
 **Swinging odds.** From |0⟩, `n` steps of `rotate("RY", q, angle)` give a 1 with probability
 sin²(n · angle / 2). With `PI / 4` the fourth step is certain and the eighth is back at the
@@ -277,7 +287,7 @@ ways meet, undo the links with their `CX` gates, apply `H` to the first qubit an
 - **One session per linked group.** Things that never touch each other do not need to share a
   state, and small sessions are cheap. For seeds, `QCoreDirector.stream_seed("guards:3")` turns
   one run seed into a separate seed per name.
-- **Check results.** `apply_gate`, `rotate`, `prepare`, `link`, `reset` and `fade` return `{}`, or a
+- **Check results.** `apply_gate`, `rotate`, `rotate_if`, `prepare`, `link`, `reset` and `fade` return `{}`, or a
   dictionary with `error`. `create`, `create_mixed` and `restore` return `null` on failure.
 - **`restore` returns a new session.** Put it in place of the old one, as the example does.
 

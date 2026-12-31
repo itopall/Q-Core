@@ -508,6 +508,54 @@ fn session_parity_new_gates_and_rotations() {
     }
 }
 
+/// `rotate_if` is `register::rotate_if`, bit for bit, and refuses what it refuses.
+#[test]
+fn session_rotate_if_matches_the_register_and_refuses() {
+    use qcore_director::register::{rotate_if, Rotation};
+    let cases: [(&str, Rotation, &[usize], usize, f64); 4] = [
+        ("RX", Rotation::X, &[0], 1, 0.7),
+        ("RY", Rotation::Y, &[2], 0, -1.3),
+        ("RZ", Rotation::Z, &[0, 1], 2, 2.2),
+        ("P", Rotation::Phase, &[1, 2], 0, std::f64::consts::PI),
+    ];
+    let mut core = SessionCore::new(3, 5).unwrap();
+    let mut direct = Session::new(3, 5).unwrap();
+    let mut tilt = Circuit::new(3, 0);
+    for (q, angle) in TILT {
+        core.rotate("RY", q, angle).unwrap();
+        tilt.ry(angle, q).unwrap();
+    }
+    direct.apply(&tilt).unwrap();
+    for (name, rotation, controls, qubit, angle) in cases {
+        core.rotate_if(name, controls, qubit, angle).unwrap();
+        rotate_if(&mut direct, rotation, controls, qubit, angle).unwrap();
+        assert_f64_slice_bitwise_eq(
+            &core.amplitudes().unwrap(),
+            &flatten_amplitudes(&mut direct),
+            name,
+        );
+    }
+    let before = core.amplitudes().unwrap();
+    assert!(core
+        .rotate_if("H", &[0], 1, 0.1)
+        .unwrap_err()
+        .contains("unknown rotation"));
+    for (controls, qubit, angle) in [
+        (&[][..], 1, 0.1),
+        (&[1][..], 1, 0.1),
+        (&[0, 0][..], 1, 0.1),
+        (&[3][..], 1, 0.1),
+        (&[0][..], 3, 0.1),
+        (&[0][..], 1, f64::NAN),
+    ] {
+        assert!(
+            core.rotate_if("RY", controls, qubit, angle).is_err(),
+            "{controls:?} {qubit} {angle}"
+        );
+    }
+    assert_f64_slice_bitwise_eq(&core.amplitudes().unwrap(), &before, "after refusals");
+}
+
 #[test]
 fn session_inverse_gates_undo() {
     for (gate, inverse) in [("S", "SDG"), ("T", "TDG"), ("SDG", "S"), ("TDG", "T")] {

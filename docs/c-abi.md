@@ -360,6 +360,14 @@ What each does is in `docs/game-session.md`. The logic of `prepare`, `odds`, `co
 - **Tests.** One script on pure and mixed sessions gives the bits of the Rust API, saves included, with
   and without refused calls in between.
 
+## After M33: turns under a condition (#540)
+
+`qcore_session_rotate_if(session, rotation, controls, num_controls, qubit, angle)` turns `qubit`
+with a `QCORE_ROTATION_` code only where every control is 1 (`docs/game-session.md`, "After M33:
+turns under a condition"). A function was added, so `QCORE_ABI_VERSION` stays 1. Refusals are
+`QCORE_INVALID_ARGUMENT` (no controls, a qubit twice or out of range, an unknown code, an angle
+that is not finite) or `QCORE_NULL_POINTER`, and change nothing.
+
 ## Owner decisions (2026-12-23)
 
 The owner took the proposed answer to each point. Points 1 to 9 are those of #463, now

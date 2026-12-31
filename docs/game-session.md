@@ -219,6 +219,22 @@ to work around:
 - `docs/guide/godot-games.md` shows one rule file, `examples/godot-puzzle/guide/two_guards.gd`.
   The puzzle's headless check runs it and compares the lines the guide shows.
 
+## After M33: turns under a condition (#540)
+
+Game designers ask for effects that apply partly and only under a condition: Google's notes on
+designing quantum games name a conditional `quantum_if` and partial `effect_fraction`, and another
+game library makes every gate partial or conditional. The bindings had `rotate` and the fixed gates
+`CX`, `CZ` and `SWAP`.
+
+`qcore_director::register::rotate_if(session, rotation, controls, target, angle)` turns `target`
+only where every control is 1. It is exact for any number of controls: a controlled `RZ(θ)` is a
+multi-controlled phase `θ` on the controls and the target and `−θ/2` on the controls alone, which
+leaves no relative phase between the cases; `RX` and `RY` are that turn after a basis change of
+the target (`H`, and `S†` then `H`). `P` is the multi-controlled phase. Nothing is read, so a
+refused call leaves the session and its later bits as they were. Godot has `rotate_if`, C
+`qcore_session_rotate_if` (ABI version unchanged), JavaScript `rotateIf` and Python
+`Session.rotate_if`; the parity scripts of C and JavaScript run it on both engines.
+
 ## After M33: waves and links of a chosen strength (#528)
 
 **Why.** The prototypes were read again after v0.23.0. Two of them compare amplitudes by hand to

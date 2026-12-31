@@ -61,6 +61,8 @@ function sessionRefusals(s) {
     }
     for (const q of [...NOT_AN_INDEX, 3, 2 ** 32]) {
         refused(() => s.rotate("RY", q, 1));
+        refused(() => s.rotateIf("RY", [0], q, 1));
+        refused(() => s.rotateIf("RY", [q], 0, 1));
         refused(() => s.prepare([q], [1, 1]));
         refused(() => s.link(0, q, 1));
         refused(() => s.link(q, 0, 1));
@@ -72,6 +74,11 @@ function sessionRefusals(s) {
     }
     for (const x of [...NOT_A_NUMBER, NaN, Infinity]) refused(() => s.rotate("RY", 0, x));
     for (const name of ["ry", "H", "", ...NOT_TEXT]) refused(() => s.rotate(name, 0, 1));
+    for (const name of ["ry", "H", "", ...NOT_TEXT]) refused(() => s.rotateIf(name, [1], 0, 1));
+    for (const x of [...NOT_A_NUMBER, NaN, Infinity]) refused(() => s.rotateIf("RY", [1], 0, x));
+    for (const controls of [[], [0], [1, 1], 1, null, undefined, "1"]) {
+        refused(() => s.rotateIf("RY", controls, 0, 1));
+    }
     for (const x of [...NOT_A_NUMBER, NaN, Infinity, -0.1, 1.1]) refused(() => s.link(0, 1, x));
     for (const x of NOT_A_NUMBER) refused(() => s.fade(0, x));
     for (const qubits of [[], [0, 0], 0, null, undefined, "0"]) {
