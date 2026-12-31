@@ -9,16 +9,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [0.25.0] — 2027-01-01
 
-A panel that shows a game session while the game runs, and expectation values on far more
-qubits. `QCoreSessionPanel`, a script in the Godot addon, lists each qubit's odds of 1, its
-wave and how tied it is to the rest, and every pair's entanglement and correlation, in a corner
-of the screen; it only reads, so a game plays the same with it or without it.
-`QCoreSession.is_mixed()` tells a density-matrix session apart. Pauli propagation computes
-expectation values on up to 10 000 qubits for shallow or near-Clifford circuits, in Rust and
-Python, with a guaranteed error bound on each value.
-Counts per seed of existing circuits and the save format are unchanged. The prebuilt wheels,
-the sdist and the Godot addon are attached to the GitHub release; nothing is published to
-crates.io, PyPI or npm.
+A panel that shows a game session while the game runs, games on Android phones, and expectation
+values on far more qubits. `QCoreSessionPanel`, a script in the Godot addon, lists each qubit's
+odds of 1, its wave and how tied it is to the rest, and every pair's entanglement and
+correlation, in a corner of the screen; it only reads, so a game plays the same with it or
+without it. `QCoreSession.is_mixed()` tells a density-matrix session apart. Pauli propagation
+computes expectation values on up to 10 000 qubits for shallow or near-Clifford circuits, in
+Rust and Python, with a guaranteed error bound on each value. The Godot addon now carries
+Android libraries beside the Linux and Windows ones, so a game exports to a phone; it has passed
+automated checks in an emulator but has not yet been played on a real phone. Counts per seed of
+existing circuits and the save format are unchanged. The prebuilt wheels, the sdist and the
+Godot addon are attached to the GitHub release; nothing is published to crates.io, PyPI or npm.
 
 A director's replay log is checked only by the version that wrote it: logs of 0.24.0 are
 refused, as with every new version.
@@ -35,6 +36,11 @@ refused, as with every new version.
   `qcore_rt::pauli_propagation` in Rust. It drops small Pauli strings to stay fast, so values can
   be approximate; each comes with a guaranteed `error_bound`, and `bound_is_informative` is false
   when the error is not known ([#549](https://github.com/itopall/Q-Core/issues/549))
+- The Godot addon carries libraries for Android, arm64 for phones and x86-64 for emulators, and
+  an Android export takes the right one along; `tools/build_godot_android.py` builds them with
+  the Android NDK. Android 7 (API 24) and newer, no 32-bit build. The binding's tests pass on
+  both, and a game starts in an Android emulator with the OpenGL renderer; no real phone and no
+  Vulkan yet ([#552](https://github.com/itopall/Q-Core/issues/552))
 
 ## [0.24.0] — 2026-12-31
 
