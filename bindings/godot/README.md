@@ -34,15 +34,32 @@ its header says how to rewrite them.
 ## Ready libraries
 
 Each release has `qcore-godot-<version>.zip`: an `addons/qcore` folder with the release libraries
-for Linux (glibc 2.28 or newer) and Windows, both x86-64, the guide's Godot pages and the licences. Copy it into a
-project; no Rust is needed. The release workflow builds it. To build it by hand, set
+for Linux (glibc 2.28 or newer) and Windows, both x86-64, and Android, the guide's Godot pages and
+the licences. Copy it into a project; no Rust is needed. The release workflow builds it. To build it by hand, set
 `RUSTFLAGS="-C target-feature=+crt-static"` on Windows, so that players need no Visual C++
-runtime, build on Linux in the `manylinux_2_28` image, then:
+runtime, build on Linux in the `manylinux_2_28` image, build for Android as below, then:
 
 ```bash
-python3 tools/package_godot_addon.py --linux libqcore_godot.so --windows qcore_godot.dll
+python3 tools/package_godot_addon.py --linux libqcore_godot.so --windows qcore_godot.dll \
+  --android-arm64 libqcore_godot.android.arm64.so --android-x86-64 libqcore_godot.android.x86_64.so
 python3 tools/check_godot_addon.py --godot <Godot 4.8 binary> bindings/godot/target/qcore-godot-<version>.zip
 ```
+
+## Android
+
+Needs the Android NDK (r29 was used, the one Godot 4.8 names) and the two Rust targets. Installing the
+NDK means accepting Google's SDK licence.
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+python3 tools/build_godot_android.py --ndk <NDK folder> --out libraries
+```
+
+This writes `libqcore_godot.android.arm64.so` for phones and `libqcore_godot.android.x86_64.so` for
+emulators, for Android 7 (API 24) and newer, as Godot 4.8 asks, and aligned for memory pages of
+16 KiB. There is no 32-bit build. With `--test` it also runs this crate's tests in the arm64 build, on
+Android's C library, through `qemu-aarch64-static`: outcomes, director logs and saves must equal the
+committed ones from Linux.
 
 ## Exposed GDScript classes
 
