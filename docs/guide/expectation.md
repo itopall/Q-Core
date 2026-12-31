@@ -78,8 +78,87 @@ terms at any width, past the 64 qubits a full `Observable` holds (see
 [sessions](sessions.md)); the state-vector and density-matrix engines stop well
 below that.
 
+For circuits too wide for the state vector, see
+[below](#more-than-100-qubits-pauli-propagation).
+
 For noisy exact values, use a density-matrix [`Session`](noise.md#exact-noisy-results-density-matrix)
 and its `expectation`.
+
+## More than 100 qubits: Pauli propagation
+
+`pauli_propagation(circuit, terms)` computes `⟨O⟩` on up to 10 000 qubits without a state: the
+observable's Pauli strings move back through the circuit. Its cost is the number of strings.
+Clifford gates leave that number alone, and every other rotation that reaches the observable
+can double it, so small strings are dropped on the way: those below `min_coeff` (default
+1e-6, in the units of the observable) and the smallest beyond `max_terms` (default 2^20).
+
+**The value is then approximate**, and the result says by how much it can be off:
+
+- `error_bound` is a guarantee: the exact value is no further away than this, up to rounding.
+  It is 0 when nothing was dropped. It assumes the worst of every dropped string, so the real
+  error is usually far smaller, but how much smaller is not known.
+- `bound_is_informative` is `False` when the bound is no smaller than the observable's own
+  range (`observable_norm`). Then **the error is not known**. A smaller `min_coeff` or a larger
+  `max_terms` may help; if the value still moves when you change them, do not rely on it, and
+  if it stops moving, that is a good sign and no proof.
+
+<!-- example: bindings/python/examples/pauli_propagation.py -->
+```python
+"""One qubit of a 144-qubit grid by Pauli propagation, and how far to trust the value."""
+
+import qcore
+
+SIDE = 12  # a 12 x 12 grid
+N = SIDE * SIDE
+CENTRE = (SIDE // 2) * SIDE + SIDE // 2
+
+
+def kicked_ising(steps, kick):
+    """Per step an Rx on every qubit and an Rzz on every pair of neighbours."""
+    c = qcore.Circuit(N)
+    for _ in range(steps):
+        for q in range(N):
+            c.rx(kick, q)
+        for q in range(N):
+            if q % SIDE < SIDE - 1:
+                c.rzz(0.4, q, q + 1)
+            if q + SIDE < N:
+                c.rzz(0.4, q, q + SIDE)
+    return c
+
+
+def show(name, circuit, **options):
+    p = qcore.pauli_propagation(circuit, [("Z", [CENTRE], 1.0)], **options)
+    if p["error_bound"] == 0:
+        trust = "nothing was dropped"
+    elif p["bound_is_informative"]:
+        trust = f"error bound {p['error_bound']:.2g}"
+    else:
+        trust = "error not known"
+    print(f"{name}: {p['value']:.4f}, {trust} ({p['peak_terms']} strings)")
+
+
+show("2 steps", kicked_ising(2, 0.5), min_coeff=0)
+show("4 steps, cut at 1e-4", kicked_ising(4, 0.1), min_coeff=1e-4)
+show("4 steps, cut at 1e-6", kicked_ising(4, 0.1), min_coeff=1e-6)
+show("8 steps, cut at 1e-3", kicked_ising(8, 0.5), min_coeff=1e-3)
+```
+
+<!-- output: bindings/python/examples/pauli_propagation.py -->
+```text
+2 steps: 0.7382, nothing was dropped (17 strings)
+4 steps, cut at 1e-4: 0.9991, error bound 0.075 (473 strings)
+4 steps, cut at 1e-6: 0.9997, error bound 0.014 (10852 strings)
+8 steps, cut at 1e-3: 0.4392, error not known (56820 strings)
+```
+
+Good cases are observables on few qubits after a shallow circuit on any layout, a circuit
+close to Clifford, or a short time evolution with small angles; width costs almost nothing.
+Deep circuits with large angles are out of reach: the strings multiply with every layer. On a
+line of qubits, compare with an MPS [session](sessions.md), which often does better there.
+The other keys are `dropped_terms`, `peak_terms` and `rotations` (how many non-Clifford
+rotations the circuit came down to). Noise, gradients and shots are not supported.
+Measurements: [`docs/benchmarks/pauli-propagation.md`](../benchmarks/pauli-propagation.md).
 
 ## Gradients
 

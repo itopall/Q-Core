@@ -6,7 +6,10 @@ real hardware. The full, current list of known gaps is "Known follow-ups" in
 
 - **Size.** The state vector needs 16 · 2^n bytes (24 qubits by default, 30 at
   most); the density matrix 16 · 4^n bytes (12 qubits in `run`, 14 at most). Larger
-  circuits need the stabilizer (Clifford only) or MPS (low entanglement).
+  circuits need the stabilizer (Clifford only) or MPS (low entanglement), or, for
+  expectation values alone, [Pauli
+  propagation](expectation.md#more-than-100-qubits-pauli-propagation), whose values are
+  approximate and whose error is not always known.
 - **Gate set.** The IR has the gates listed in [Circuits](circuits.md#a-first-circuit);
   others arrive through OpenQASM and are lowered to them.
 - **OpenQASM.** A subset: control flow and `bool` / `uint[n]` / `float[64]` variables,

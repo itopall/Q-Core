@@ -339,6 +339,12 @@ First consumer: **algorithms**, because their results are mathematically checkab
    `expectation_labels`, so stabilizer sessions take sparse terms at any width.
    Python takes both forms, mixed, wherever terms are taken, and
    `Session.expectation_values` returns one value per term.
+   Expectation values of circuits too wide for a state come from **Pauli propagation**
+   (#549, `docs/pauli-propagation.md`, `qcore_rt::pauli_propagation`): a function, not a
+   `Backend`, since it has no state to sample. It drops small strings by default, so its
+   values are approximate well above rounding; every result therefore carries a
+   guaranteed `error_bound` and says when that bound is too loose to tell anything
+   (`bound_is_informative`). Results do not depend on the thread count.
 9. **Python bindings live outside the Cargo workspace** (`bindings/python`, built
    with maturin) so `cargo test --workspace` never links libpython. Observables
    cross the boundary as lists of `(label, coeff)` or sparse `(letters, qubits,
