@@ -22,6 +22,21 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `qcore_director::register` holds the shared logic, and `Session::save_len` in `qcore-rt` gives the
   size of a save without running the queued gates
   ([#530](https://github.com/itopall/Q-Core/issues/530))
+- `qcore_algo::iterative_order_finding`: order finding with one control qubit, measured and
+  reset after each bit, so Shor's circuit needs `⌈log₂ n⌉ + 1` qubits: 7 for 35 and 9 for
+  143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register. Rust
+  only for now ([#532](https://github.com/itopall/Q-Core/issues/532))
+
+### Changed
+
+- `qcore-godot-<version>.zip` holds the guide's Godot pages in `addons/qcore/guide`, and its
+  readme points there, since the repository is private. Links to pages outside the archive
+  become plain text ([#534](https://github.com/itopall/Q-Core/issues/534))
+
+### Fixed
+
+- The example projects' `qcore.gdextension` files ask for Godot 4.6, as the extension needs
+  since 0.23.0, not 4.1 ([#534](https://github.com/itopall/Q-Core/issues/534))
 
 ## [0.23.0] — 2026-12-27
 
