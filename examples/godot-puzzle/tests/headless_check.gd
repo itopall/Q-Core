@@ -405,6 +405,23 @@ func _check_session_panel() -> void:
 		"QCoreSessionPanel toggles with F3, skips the rest on a mixed session and caps the pairs",
 		"hidden=%s visible=%s rest=%s" % [hidden, panel.visible, rest]
 	)
+	# Corners and the compact size.
+	panel.max_pair_qubits = 10
+	panel.watch(session)
+	var full: Vector2 = panel.size
+	panel.corner = 3  # Corner.BOTTOM_RIGHT
+	var screen: Vector2 = panel.get_viewport_rect().size
+	var bottom_right: bool = (panel.position + panel.size).distance_to(screen - Vector2(16, 16)) < 1.0
+	panel.compact = true
+	var small: Vector2 = panel.size
+	var still: bool = (panel.position + panel.size).distance_to(screen - Vector2(16, 16)) < 1.0
+	panel.corner = 0  # Corner.TOP_LEFT
+	var top_left: bool = panel.position.distance_to(Vector2(16, 16)) < 1.0
+	_assert_cond(
+		bottom_right and still and top_left and small.x < full.x and small.y < full.y,
+		"QCoreSessionPanel keeps to its corner and gets smaller when compact",
+		"full=%s small=%s position=%s screen=%s" % [full, small, panel.position, screen]
+	)
 	panel.unwatch()
 	panel.queue_free()
 

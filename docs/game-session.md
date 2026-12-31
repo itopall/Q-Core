@@ -228,8 +228,8 @@ enough to draw it.
 **What.** `QCoreSessionPanel`, a GDScript `PanelContainer` in the addon
 (`bindings/godot/addon/session_panel.gd`), shows per qubit the odds of 1, the wave as a dial and
 `entanglement_with_rest`, and for every pair `entanglement` and `correlation` as a grid with
-tooltips. It reads every `refresh_seconds`, toggles on a key (F3), and leaves out the pairs
-above `max_pair_qubits`. It only reads, so outcomes per seed stay the same. It is a script and
+tooltips. It reads every `refresh_seconds`, toggles on a key (F3), keeps to a screen corner
+(`corner`, `margin`), has a `compact` size, and leaves out the pairs above `max_pair_qubits`. It only reads, so outcomes per seed stay the same. It is a script and
 not a Rust class because a game designer changes its look, and the addon ships it as text.
 `QCoreSession.is_mixed()` (over `Session::is_mixed` in `qcore-rt`) lets it skip
 `entanglement_with_rest` on a mixed session instead of logging an error at every refresh.

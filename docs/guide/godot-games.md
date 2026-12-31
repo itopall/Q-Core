@@ -294,13 +294,14 @@ numbers.
 
 ```gdscript
 var panel := QCoreSessionPanel.new()
-panel.position = Vector2(16, 16)
 add_child(panel)  # Put it on a CanvasLayer in a 3D scene.
 panel.watch(guards, PackedStringArray(["guard 0", "guard 1"]))
 ```
 
-The panel only reads, so a game plays the same with it or without it. F3 shows and hides it
-(`toggle_key`), it reads again every `refresh_seconds` (0.1), and it leaves out the pair grid
+The panel only reads, so a game plays the same with it or without it. It keeps to the top
+right corner, 16 pixels in (`corner` takes the other three corners, or `FREE` to place it
+yourself with `position`), and `compact = true` makes it about a quarter smaller for a busy
+screen. F3 shows and hides it (`toggle_key`), it reads again every `refresh_seconds` (0.1), and it leaves out the pair grid
 above `max_pair_qubits` qubits (10), since that reads every pair. On a session from
 `create_mixed`, how tied a qubit is to the rest is shown as n/a; `is_mixed()` tells the two
 kinds apart. The script is `addons/qcore/session_panel.gd` in the release archive, and
