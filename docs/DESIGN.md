@@ -712,6 +712,10 @@ Known follow-ups:
   rotation gates. A C ABI or Unity binding is the next game-track milestone;
   WebAssembly (now M32), a compact binary replay log, a separate
   RNG and replay library and Wave Function Collapse generators stay out.
+- After M33 (`docs/game-session.md`): the prototypes still compared amplitudes by hand for the
+  phase between two ways, so `QCoreSession` gained `wave` and `link` (#528, last section of the
+  record). The surface of M33 and these two calls are still missing in the C, WebAssembly and
+  Python bindings, and a general Pauli expectation in the Godot binding stays out.
 - After M17 (`docs/algorithms.md`, "After D3"): order finding with one control qubit came in
   #532, in Python in #538; Beauregard's adders, which would make Shor's gate count polynomial,
   stay out.

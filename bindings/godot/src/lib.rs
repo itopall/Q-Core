@@ -300,6 +300,43 @@ impl QCoreSession {
         }
     }
 
+    /// How the way in which `qubits[0]` is `1` stands to the way in which it is `0`,
+    /// without collapsing the state.
+    ///
+    /// `length()` is how strongly the two ways interfere, from `0` to `1`; `angle()` is
+    /// how far the `1` way is ahead of the `0` way, in radians: `0` adds up, `PI` cancels.
+    /// Several qubits are read as one linked thing whose two ways differ on every one of
+    /// them. `(1 + x) / 2` is the probability of `0` once the ways meet (`H` on a
+    /// single qubit). A `Vector2` holds about seven digits.
+    ///
+    /// Returns `Vector2(NAN, NAN)` and logs an error on failure.
+    #[func]
+    pub fn wave(&mut self, qubits: PackedInt64Array) -> Vector2 {
+        match qubits_from_packed(&qubits).and_then(|qs| self.core.wave(&qs)) {
+            Ok((x, y)) => Vector2::new(x as real, y as real),
+            Err(err) => {
+                godot_error!("QCoreSession.wave: {err}");
+                Vector2::new(real::NAN, real::NAN)
+            }
+        }
+    }
+
+    /// Links `b`, which must be in `|0⟩`, to `a`: measuring both gives the same outcome
+    /// in the share `agreement` of cases, whatever the odds of `a`, which stay. `1` links
+    /// them fully, `0` makes them always differ, and `0.5` leaves them unlinked.
+    ///
+    /// Returns `{}` on success, or `{"error": "..."}` on failure.
+    #[func]
+    pub fn link(&mut self, a: i64, b: i64, agreement: f64) -> VarDictionary {
+        let result = non_negative_usize("a", a)
+            .and_then(|a| Ok((a, non_negative_usize("b", b)?)))
+            .and_then(|(a, b)| self.core.link(a, b, agreement));
+        match result {
+            Ok(()) => ok_dict(),
+            Err(err) => error_dict("QCoreSession.link", &err),
+        }
+    }
+
     /// Measures `qubit` in the computational basis, collapsing the state.
     ///
     /// Returns `false` and logs an error on an invalid qubit index.

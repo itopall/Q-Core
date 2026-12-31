@@ -125,7 +125,7 @@ print(guards.probability(1), guards.correlation(0, 1))  # still 0.3; the link is
 - `QCoreSession`: `create(num_qubits, seed)`, `create_mixed(num_qubits, seed)` and
   `fade(qubit, amount)`, `apply_gate(name, qubits)`,
   `rotate(name, qubit, angle)`, `prepare(qubits, weights)` (odds for qubits in |0⟩;
-  `reset` them first), `odds(qubits)` (read them back in the same order), `correlation(a, b)`, `fork(seed)`, `save()` and
+  `reset` them first), `odds(qubits)` (read them back in the same order), `link(a, b, agreement)`, `correlation(a, b)`, `wave(qubits)`, `fork(seed)`, `save()` and
   `QCoreSession.restore(bytes)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
   `amplitudes()` (real and imaginary parts in pairs).
 - The puzzle's gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`. A session also takes `Y`,
