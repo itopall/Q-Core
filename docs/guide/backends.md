@@ -158,4 +158,8 @@ thresholds are measured in
 between versions. `auto` never picks the density matrix; `estimate` and `Session`
 take explicit methods only.
 
+For a single expectation value on more than 100 qubits, without shots, there is also
+[Pauli propagation](expectation.md#more-than-100-qubits-pauli-propagation). It is a function
+of its own, not a `method`.
+
 Next: [expectation values](expectation.md).

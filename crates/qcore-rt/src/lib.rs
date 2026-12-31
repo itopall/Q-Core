@@ -24,7 +24,7 @@ pub use session::{SaveError, Session};
 
 use qcore_ir::{Circuit, Observable};
 pub use qcore_sim::auto::Method;
-pub use qcore_sim::OutcomeAverage;
+pub use qcore_sim::{OutcomeAverage, PauliPropagation, PauliPropagationOptions};
 
 use qcore_sim::auto::{self, Plan};
 use qcore_sim::{
@@ -372,6 +372,35 @@ pub fn expectation(circuit: &Circuit, observable: &Observable) -> Result<f64, Si
     StateVector::from_circuit(circuit)?.expectation(observable)
 }
 
+/// `⟨ψ|O|ψ⟩` for the final state of a bound circuit without measurements, on up to 10 000
+/// qubits: the observable's Pauli strings move back through the circuit, small ones are
+/// dropped as `options` say, and the result reports a guaranteed bound on what that cost
+/// ([`qcore_sim::pauli_prop`]).
+///
+/// `terms` are `(label, coeff)` pairs of any width, the rightmost character on qubit 0.
+/// It suits observables on few qubits and circuits that are shallow, close to Clifford or
+/// weakly rotating; elsewhere the bound grows past the observable's own range
+/// ([`PauliPropagation::bound_is_informative`]) and the error is not known.
+pub fn pauli_propagation(
+    circuit: &Circuit,
+    terms: &[(&str, f64)],
+    options: PauliPropagationOptions,
+) -> Result<PauliPropagation, SimError> {
+    qcore_sim::pauli_prop::propagate(circuit, terms, options)
+}
+
+/// [`pauli_propagation`] of sparse `(letters, qubits, coeff)` terms, the `k`-th letter
+/// acting on `qubits[k]`, as [`Session::expectation_sparse`] takes them.
+pub fn pauli_propagation_sparse(
+    circuit: &Circuit,
+    terms: &[(&str, &[usize], f64)],
+    options: PauliPropagationOptions,
+) -> Result<PauliPropagation, SimError> {
+    let labels = session::dense_labels(circuit.num_qubits(), terms)?;
+    let refs: Vec<(&str, f64)> = labels.iter().map(|(l, c)| (l.as_str(), *c)).collect();
+    pauli_propagation(circuit, &refs, options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +465,31 @@ mod tests {
             expectation(&measured(bell()), &zz),
             Err(SimError::NonUnitaryCircuit)
         ));
+    }
+
+    #[test]
+    fn pauli_propagation_takes_dense_and_sparse_terms_of_any_width() {
+        let mut c = ghz(100).unwrap();
+        c.rx(0.4, 99).unwrap();
+        let options = PauliPropagationOptions::default();
+        let ends: (&str, &[usize], f64) = ("ZZ", &[99, 0], 2.0);
+        let sparse = pauli_propagation_sparse(&c, &[ends], options).unwrap();
+        assert!((sparse.value - 2.0 * 0.4f64.cos()).abs() < 1e-15);
+        assert_eq!((sparse.error_bound, sparse.observable_norm), (0.0, 2.0));
+        let label = format!("Z{}Z", "I".repeat(98));
+        assert_eq!(
+            pauli_propagation(&c, &[(&label, 2.0)], options).unwrap(),
+            sparse
+        );
+        assert_eq!(
+            pauli_propagation_sparse(&c, &[("Z", &[100], 1.0)], options),
+            Err(SimError::InvalidObservable(
+                qcore_ir::IrError::QubitOutOfRange {
+                    qubit: 100,
+                    num_qubits: 100
+                }
+            ))
+        );
     }
 
     #[test]

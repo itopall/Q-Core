@@ -40,6 +40,10 @@ _TruncationReport = dict[str, Union[float, int]]
 """MPS truncation: `discarded_weight`, `fidelity_lower_bound` (floats), `max_bond`,
 `truncations` (ints)."""
 
+_PauliPropagation = dict[str, Union[float, int, bool]]
+"""A value from Pauli propagation: `value`, `error_bound`, `observable_norm` (floats),
+`bound_is_informative` (bool), `dropped_terms`, `peak_terms`, `rotations` (ints)."""
+
 _Estimate = dict[str, Union[float, int, list[int]]]
 """A shot-based estimate: `value`, `std_error` (floats), `groups`, `shots` (ints),
 `group_shots` (list of ints)."""
@@ -992,6 +996,36 @@ def expectation(
 ) -> float:
     """Exact `⟨ψ|O|ψ⟩` with `O = Σ coeff · Pauli`, the terms dense `(label, coeff)` or
     sparse `(letters, qubits, coeff)`."""
+
+def pauli_propagation(
+    circuit: Circuit,
+    terms: _PauliTerms,
+    min_coeff: float = 1e-6,
+    max_terms: int = 1048576,
+) -> _PauliPropagation:
+    """`⟨ψ|O|ψ⟩` on up to 10 000 qubits by Pauli propagation: the observable's Pauli strings
+    move back through the circuit, so the cost follows the number of strings, not the
+    number of qubits. `terms` are as in `expectation`, of any width; the circuit must be
+    bound and have no measurement, reset or control flow.
+
+    Every rotation that is not Clifford can double the strings, so small ones are dropped:
+    those with a coefficient below `min_coeff` (in the units of the observable) and the
+    smallest beyond `max_terms`. The value is then approximate, and the dict says how far
+    off it can be:
+
+    - `value`: the expectation value;
+    - `error_bound`: the exact value is within this distance, up to rounding. It is
+      guaranteed, 0 when nothing was dropped, and usually far above the real error;
+    - `bound_is_informative`: `False` when `error_bound` is no smaller than
+      `observable_norm`. Then the error is not known: lower `min_coeff`, raise `max_terms`,
+      or treat the value as a guess;
+    - `observable_norm`: `Σ |coeff|`, the largest value any state gives;
+    - `dropped_terms`, `peak_terms`: how often a string was dropped, and the most held;
+    - `rotations`: the non-Clifford rotations the circuit came down to.
+
+    It suits observables on few qubits and circuits that are shallow, close to Clifford or
+    weakly rotating. No random numbers are drawn and the result does not depend on the
+    thread count."""
 
 def estimate(
     circuit: Circuit,

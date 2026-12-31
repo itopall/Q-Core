@@ -27,6 +27,11 @@ refused, as with every new version.
   keeps to a corner of the screen (`corner`), has a smaller `compact` size, and F3 shows and
   hides it. `QCoreSession.is_mixed()` and `Session::is_mixed` in `qcore-rt`
   tell a density-matrix session apart ([#546](https://github.com/itopall/Q-Core/issues/546))
+- Pauli propagation computes expectation values on up to 10 000 qubits, for shallow, near-Clifford
+  or weakly rotating circuits on any layout: `qcore.pauli_propagation` in Python,
+  `qcore_rt::pauli_propagation` in Rust. It drops small Pauli strings to stay fast, so values can
+  be approximate; each comes with a guaranteed `error_bound`, and `bound_is_informative` is false
+  when the error is not known ([#549](https://github.com/itopall/Q-Core/issues/549))
 
 ## [0.24.0] — 2026-12-31
 
