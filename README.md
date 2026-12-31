@@ -28,7 +28,7 @@ memory grows as 2^n (about 16 GiB for 30 qubits at complex128).
 | `examples/c-director` | C program: one dungeon floor run by the director through `qcore.h`, with replay |
 | `tools/` | Aer and SciPy fixture generators, Q-Core vs Aer benchmark, estimator allocation benchmark |
 
-The current release is **v0.23.0** (milestones M0–M33; a play-test of M32 is open); see
+The current release is **v0.24.0** (milestones M0–M33 and their follow-ups; a play-test of M32 is open); see
 [CHANGELOG.md](CHANGELOG.md). It is not published to crates.io or PyPI: build
 from source as below, or install a prebuilt Python wheel (see
 [Python bindings](#python-bindings)).

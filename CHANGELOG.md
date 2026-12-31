@@ -7,6 +7,24 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-31
+
+What the game prototypes asked for after M33, in every binding. A game session in Godot,
+C, JavaScript and Python now reads how two ways of a qubit stand to each other (`wave`), links
+a fresh qubit by a chosen share (`link`), turns a qubit only where chosen qubits are 1
+(`rotate_if`) and measures how entangled two qubits are, or one with the rest
+(`entanglement`). The C and WebAssembly bindings and Python get the whole session surface of
+M33, and one copy of its logic lives in `qcore_director::register`; a save loads in every
+binding. Shor's order finding needs only `⌈log₂ n⌉ + 1` qubits with one control qubit, in Rust
+and Python. Counts per seed of existing circuits and the save format are unchanged. The
+prebuilt wheels, the sdist and the Godot addon are attached to the GitHub release; nothing is
+published to crates.io, PyPI or npm. The browser dungeon archive is not part of this
+release, since it was not play-tested in a browser; `qcore-dungeon-web-0.23.0.zip` still
+works with its own build.
+
+A director's replay log is checked only by the version that wrote it: logs of 0.23.0 are
+refused, as with every new version.
+
 ### Added
 
 - `QCoreSession.wave` in the Godot binding reads how two ways of a qubit, or of a linked group,
@@ -2052,7 +2070,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/itopall/Q-Core/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/itopall/Q-Core/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/itopall/Q-Core/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/itopall/Q-Core/compare/v0.20.0...v0.21.0

@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-director"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -132,11 +132,11 @@ dependencies = [
 
 [[package]]
 name = "qcore-ir"
-version = "0.23.0"
+version = "0.24.0"
 
 [[package]]
 name = "qcore-rt"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-sim"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-wasm"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "js-sys",
  "qcore-director",
