@@ -7,6 +7,23 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.25.0] — 2027-01-01
+
+A panel that shows a game session while the game runs, games on Android phones, and expectation
+values on far more qubits. `QCoreSessionPanel`, a script in the Godot addon, lists each qubit's
+odds of 1, its wave and how tied it is to the rest, and every pair's entanglement and
+correlation, in a corner of the screen; it only reads, so a game plays the same with it or
+without it. `QCoreSession.is_mixed()` tells a density-matrix session apart. Pauli propagation
+computes expectation values on up to 10 000 qubits for shallow or near-Clifford circuits, in
+Rust and Python, with a guaranteed error bound on each value. The Godot addon now carries
+Android libraries beside the Linux and Windows ones, so a game exports to a phone; it has passed
+automated checks in an emulator but has not yet been played on a real phone. Counts per seed of
+existing circuits and the save format are unchanged. The prebuilt wheels, the sdist and the
+Godot addon are attached to the GitHub release; nothing is published to crates.io, PyPI or npm.
+
+A director's replay log is checked only by the version that wrote it: logs of 0.24.0 are
+refused, as with every new version.
+
 ### Added
 
 - `QCoreSessionPanel` in the Godot addon shows a session while the game runs: each qubit's odds,
@@ -19,6 +36,11 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `qcore_rt::pauli_propagation` in Rust. It drops small Pauli strings to stay fast, so values can
   be approximate; each comes with a guaranteed `error_bound`, and `bound_is_informative` is false
   when the error is not known ([#549](https://github.com/itopall/Q-Core/issues/549))
+- The Godot addon carries libraries for Android, arm64 for phones and x86-64 for emulators, and
+  an Android export takes the right one along; `tools/build_godot_android.py` builds them with
+  the Android NDK. Android 7 (API 24) and newer, no 32-bit build. The binding's tests pass on
+  both, and a game starts in an Android emulator with the OpenGL renderer; no real phone and no
+  Vulkan yet ([#552](https://github.com/itopall/Q-Core/issues/552))
 
 ## [0.24.0] — 2026-12-31
 
@@ -2083,7 +2105,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/itopall/Q-Core/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/itopall/Q-Core/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/itopall/Q-Core/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/itopall/Q-Core/compare/v0.21.0...v0.22.0
