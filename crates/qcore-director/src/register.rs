@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use num_complex::Complex64;
 use qcore_ir::Circuit;
 use qcore_rt::Session;
 use qcore_sim::SimError;
@@ -44,6 +45,8 @@ pub enum RegisterError {
     InvalidAgreement { value: f64 },
     /// An angle that is not a finite number.
     InvalidAngle { value: f64 },
+    /// A reading that is only defined on a pure state got a mixed one.
+    NeedsPureState,
     /// The weights give no odds.
     Weights(DirectorError),
     /// The session refused the call.
@@ -74,6 +77,10 @@ impl fmt::Display for RegisterError {
             RegisterError::InvalidAngle { value } => {
                 write!(f, "angle must be a finite number, got {value}")
             }
+            RegisterError::NeedsPureState => write!(
+                f,
+                "a mixed state hides how much of its uncertainty is entanglement: use a pure session"
+            ),
             RegisterError::Weights(e) => e.fmt(f),
             RegisterError::Sim(e) => e.fmt(f),
         }
@@ -314,4 +321,193 @@ pub fn rotate_if(
     built.expect("the qubits and the angle were checked above");
     session.apply(&circuit)?;
     Ok(())
+}
+
+/// How entangled `a` and `b` are with each other, from `0` (not at all) to `1` (fully, as in
+/// a Bell pair): the concurrence of their two-qubit state (Wootters 1998), with every other
+/// qubit traced out.
+///
+/// Unlike [`correlation`], it does not depend on the basis: two qubits that agree in one
+/// basis by chance give `0`, and a Bell pair gives `1` however it is turned. It counts only
+/// what the two share with each other: in `(|000⟩ + |111⟩)/√2` each pair gives `0`, since
+/// the third qubit holds the link; [`entanglement_with_rest`] sees it. On a mixed state it
+/// is the entanglement that survives the noise. Nothing is drawn and nothing collapses.
+pub fn entanglement(session: &mut Session, a: usize, b: usize) -> Result<f64, RegisterError> {
+    check(session, &[a, b])?;
+    let rho = reduced_pair(session, a, b)?;
+    Ok(concurrence(&rho))
+}
+
+/// How entangled `qubit` is with all the other qubits together, from `0` to `1`: the
+/// concurrence `2·√det ρ` of its own state, which is `1` when its odds alone are 50 % but
+/// the whole is certain. Defined on a pure state only, since on a mixed state noise and
+/// entanglement look alike ([`RegisterError::NeedsPureState`]).
+pub fn entanglement_with_rest(session: &mut Session, qubit: usize) -> Result<f64, RegisterError> {
+    check(session, &[qubit])?;
+    let psi = match session.amplitudes() {
+        Ok(psi) => psi,
+        Err(SimError::MixedState) => return Err(RegisterError::NeedsPureState),
+        Err(e) => return Err(e.into()),
+    };
+    // ρ = [[p0, c], [c*, p1]]; det ρ = p0·p1 − |c|².
+    let (mut p0, mut p1, mut c) = (0.0, 0.0, Complex64::new(0.0, 0.0));
+    for (k, amp) in psi.iter().enumerate() {
+        if k >> qubit & 1 == 0 {
+            let partner = psi[k | 1 << qubit];
+            p0 += amp.norm_sqr();
+            p1 += partner.norm_sqr();
+            c += amp * partner.conj();
+        }
+    }
+    let det = (p0 * p1 - c.norm_sqr()).max(0.0);
+    Ok((2.0 * det.sqrt()).clamp(0.0, 1.0))
+}
+
+/// The 4×4 state of `a` and `b`, index `bit_a + 2·bit_b`, row-major.
+fn reduced_pair(
+    session: &mut Session,
+    a: usize,
+    b: usize,
+) -> Result<[Complex64; 16], RegisterError> {
+    let zero = Complex64::new(0.0, 0.0);
+    let mut rho = [zero; 16];
+    let index = |k: usize| (k >> a & 1) | (k >> b & 1) << 1;
+    let pair = 1 << a | 1 << b;
+    match session.amplitudes() {
+        Ok(psi) => {
+            for k in 0..psi.len() {
+                if k & pair != 0 {
+                    continue;
+                }
+                // The four states that differ from `k` only on `a` and `b`.
+                let ks = [k, k | 1 << a, k | 1 << b, k | pair];
+                for &r in &ks {
+                    for &c in &ks {
+                        rho[4 * index(r) + index(c)] += psi[r] * psi[c].conj();
+                    }
+                }
+            }
+        }
+        Err(SimError::MixedState) => {
+            let dim = 1usize << session.num_qubits();
+            let m = session.density_matrix()?;
+            for rest in (0..dim).filter(|k| k & pair == 0) {
+                let ks = [rest, rest | 1 << a, rest | 1 << b, rest | pair];
+                for &r in &ks {
+                    for &c in &ks {
+                        rho[4 * index(r) + index(c)] += m[r * dim + c];
+                    }
+                }
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(rho)
+}
+
+/// Wootters' concurrence of a two-qubit density matrix: `max(0, s₁ − s₂ − s₃ − s₄)` with `sᵢ`
+/// the square roots, largest first, of the eigenvalues of `√ρ ρ̃ √ρ`, where `ρ̃` is
+/// `(Y⊗Y) ρ* (Y⊗Y)`.
+fn concurrence(rho: &[Complex64; 16]) -> f64 {
+    let (values, vectors) = hermitian_eigen(rho);
+    let mut root = [Complex64::new(0.0, 0.0); 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            root[4 * r + c] = (0..4)
+                .map(|k| vectors[4 * r + k] * values[k].max(0.0).sqrt() * vectors[4 * c + k].conj())
+                .sum();
+        }
+    }
+    // Y⊗Y has ±1 on the anti-diagonal: −1 at (0, 3) and (3, 0), +1 at (1, 2) and (2, 1).
+    let sign = [-1.0, 1.0, 1.0, -1.0];
+    let mut tilde = [Complex64::new(0.0, 0.0); 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            tilde[4 * r + c] = rho[4 * (3 - r) + (3 - c)].conj() * sign[r] * sign[c];
+        }
+    }
+    let m = mul(&mul(&root, &tilde), &root);
+    let (mut s, _) = hermitian_eigen(&m);
+    for v in &mut s {
+        *v = v.max(0.0).sqrt();
+    }
+    s.sort_by(|x, y| y.total_cmp(x));
+    (s[0] - s[1] - s[2] - s[3]).clamp(0.0, 1.0)
+}
+
+fn mul(x: &[Complex64; 16], y: &[Complex64; 16]) -> [Complex64; 16] {
+    let mut out = [Complex64::new(0.0, 0.0); 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[4 * r + c] = (0..4).map(|k| x[4 * r + k] * y[4 * k + c]).sum();
+        }
+    }
+    out
+}
+
+/// Eigenvalues and eigenvectors (columns of the row-major result) of a 4×4 Hermitian matrix,
+/// by cyclic complex Jacobi rotations.
+fn hermitian_eigen(m: &[Complex64; 16]) -> ([f64; 4], [Complex64; 16]) {
+    let zero = Complex64::new(0.0, 0.0);
+    let one = Complex64::new(1.0, 0.0);
+    // Symmetrize against rounding, so that the rotations see an exactly Hermitian matrix.
+    let mut a = [zero; 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[4 * r + c] = (m[4 * r + c] + m[4 * c + r].conj()) * 0.5;
+        }
+    }
+    let mut v = [zero; 16];
+    for i in 0..4 {
+        v[5 * i] = one;
+    }
+    for _ in 0..50 {
+        let off: f64 = (0..4)
+            .flat_map(|r| (0..4).filter(move |&c| c != r).map(move |c| (r, c)))
+            .map(|(r, c)| a[4 * r + c].norm_sqr())
+            .sum();
+        if off < 1e-30 {
+            break;
+        }
+        for p in 0..3 {
+            for q in p + 1..4 {
+                let apq = a[4 * p + q];
+                let size = apq.norm();
+                if size < 1e-300 {
+                    continue;
+                }
+                // J = [[c, −s·e^{iφ}], [s·e^{−iφ}, c]] on (p, q) zeroes a_pq.
+                let phase = apq / size;
+                let tau = (a[5 * q].re - a[5 * p].re) / (2.0 * size);
+                let t = if tau >= 0.0 {
+                    1.0 / (tau + (1.0 + tau * tau).sqrt())
+                } else {
+                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+                };
+                let cos = 1.0 / (1.0 + t * t).sqrt();
+                let sin = t * cos;
+                let (jpp, jpq, jqp, jqq) = (
+                    Complex64::new(cos, 0.0),
+                    phase * sin,
+                    -phase.conj() * sin,
+                    Complex64::new(cos, 0.0),
+                );
+                // A ← J† A J, V ← V J.
+                for k in 0..4 {
+                    let (akp, akq) = (a[4 * k + p], a[4 * k + q]);
+                    a[4 * k + p] = akp * jpp + akq * jqp;
+                    a[4 * k + q] = akp * jpq + akq * jqq;
+                    let (vkp, vkq) = (v[4 * k + p], v[4 * k + q]);
+                    v[4 * k + p] = vkp * jpp + vkq * jqp;
+                    v[4 * k + q] = vkp * jpq + vkq * jqq;
+                }
+                for k in 0..4 {
+                    let (apk, aqk) = (a[4 * p + k], a[4 * q + k]);
+                    a[4 * p + k] = jpp.conj() * apk + jqp.conj() * aqk;
+                    a[4 * q + k] = jpq.conj() * apk + jqq.conj() * aqk;
+                }
+            }
+        }
+    }
+    ([a[0].re, a[5].re, a[10].re, a[15].re], v)
 }

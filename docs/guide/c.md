@@ -246,6 +246,7 @@ The top of `qcore.h` states the rules in full. The ones a game meets first:
 | `qcore_session_apply_gate`, `_rotate`, `_rotate_if`, `_measure`, `_reset` | Eleven gates, four rotations by an angle, the same only where chosen qubits are 1; measurement and reset |
 | `qcore_session_prepare`, `_link` | Odds set directly, and two things that agree in a chosen share of cases |
 | `qcore_session_odds`, `_correlation`, `_wave` | Odds of chosen qubits, how strongly two are linked, and whether two ways will add up or cancel |
+| `qcore_session_entanglement`, `_entanglement_with_rest` | How entangled two qubits are, or one with all the others, from 0 to 1 |
 | `qcore_session_fork`, `_save`, `_restore` | A copy to look ahead with, and the state as bytes |
 | `qcore_session_probability`, `_probabilities`, `_amplitudes` | Exact values, without collapsing the state |
 | `qcore_director_new`, `_free`, `_run_seed`, `_stream_seed` | A director for a run seed, and seeds for the game's own choices |

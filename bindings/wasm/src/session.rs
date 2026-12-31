@@ -262,6 +262,30 @@ impl Session {
         Ok(register::correlation(&mut self.inner, a, b)?)
     }
 
+    /// How entangled `a` and `b` are with each other, without collapsing: 0 not at all, 1
+    /// fully, as in a Bell pair, in any basis. Counts only what the two share with each
+    /// other, so each pair of a three-qubit GHZ state gives 0.
+    pub fn entanglement(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] a: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] b: JsValue,
+    ) -> Result<f64, Failure> {
+        let (a, b) = (input::index(&a, "a")?, input::index(&b, "b")?);
+        Ok(register::entanglement(&mut self.inner, a, b)?)
+    }
+
+    /// How entangled `qubit` is with all the other qubits together, without collapsing: 0
+    /// when it stands alone, 1 when its own odds are 50 % but the whole is certain. A mixed
+    /// session throws `QCORE_ENGINE_ERROR`.
+    #[wasm_bindgen(js_name = entanglementWithRest)]
+    pub fn entanglement_with_rest(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] qubit: JsValue,
+    ) -> Result<f64, Failure> {
+        let qubit = input::index(&qubit, "qubit")?;
+        Ok(register::entanglement_with_rest(&mut self.inner, qubit)?)
+    }
+
     /// How the way in which `qubits[0]` is 1 stands to the way in which it is 0, without
     /// collapsing. `Math.hypot(x, y)` is how strongly the two ways interfere, from 0 to 1;
     /// `Math.atan2(y, x)` is how far the way of 1 is ahead: 0 adds up, `Math.PI` cancels.

@@ -55,6 +55,7 @@ function sessions() {
 const reads = (session) => {
     floats("odds", session.odds([2, 0]));
     float("correlation", session.correlation(0, 3));
+    for (const a of [0, 1]) float("entanglement", session.entanglement(a, 3 - a));
     for (let k = 1; k <= 3; k++) {
         const { x, y } = session.wave([0, 3, 1].slice(0, k));
         float("x", x);
@@ -76,7 +77,10 @@ function games() {
             session.rotateIf("RY", [0], 2, 0.7);
             session.rotateIf("RX", [1, 3], 2, 1.9);
             if (mixed) session.fade(3, 0.25);
-            else floats("amplitude", session.amplitudes());
+            else {
+                floats("amplitude", session.amplitudes());
+                float("rest", session.entanglementWithRest(2));
+            }
             reads(session);
             const fork = session.fork(seed + 100n);
             const bytes = session.save();

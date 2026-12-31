@@ -102,7 +102,8 @@ changed log: QCORE_REPLAY_MISMATCH at line 7
 ```
 
 A session does what [the Godot class](godot-games.md) does, under the same names in
-JavaScript's style: odds, links, waves, turns under a condition (`rotateIf`), a copy to look ahead with, saves, and `Session.mixed`
+JavaScript's style: odds, links, waves, turns under a condition (`rotateIf`), how entangled qubits are (`entanglement`,
+`entanglementWithRest`), a copy to look ahead with, saves, and `Session.mixed`
 for states that `fade`.
 
 <!-- example: bindings/wasm/examples/session.mjs -->

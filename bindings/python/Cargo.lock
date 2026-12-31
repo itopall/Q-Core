@@ -218,6 +218,7 @@ dependencies = [
 name = "qcore-director"
 version = "0.23.0"
 dependencies = [
+ "num-complex",
  "qcore-ir",
  "qcore-rt",
  "qcore-sim",

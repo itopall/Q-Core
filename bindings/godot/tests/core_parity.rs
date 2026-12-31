@@ -556,6 +556,52 @@ fn session_rotate_if_matches_the_register_and_refuses() {
     assert_f64_slice_bitwise_eq(&core.amplitudes().unwrap(), &before, "after refusals");
 }
 
+/// `entanglement` and `entanglement_with_rest` are the register's, bit for bit.
+#[test]
+fn session_entanglement_matches_the_register_and_refuses() {
+    use qcore_director::register::{entanglement, entanglement_with_rest};
+    for mixed in [false, true] {
+        let (mut core, mut direct) = if mixed {
+            (
+                SessionCore::new_mixed(3, 5).unwrap(),
+                Session::with_density_matrix(3, 5, SimOptions::default(), None).unwrap(),
+            )
+        } else {
+            (SessionCore::new(3, 5).unwrap(), Session::new(3, 5).unwrap())
+        };
+        let mut tilt = Circuit::new(3, 0);
+        for (q, angle) in TILT {
+            core.rotate("RY", q, angle).unwrap();
+            tilt.ry(angle, q).unwrap();
+        }
+        core.apply_gate("CX", &[0, 2]).unwrap();
+        tilt.cx(0, 2).unwrap();
+        direct.apply(&tilt).unwrap();
+        for (a, b) in [(0, 2), (2, 0), (0, 1)] {
+            assert_eq!(
+                core.entanglement(a, b).unwrap().to_bits(),
+                entanglement(&mut direct, a, b).unwrap().to_bits(),
+                "{a} {b}"
+            );
+        }
+        assert!(core.entanglement(0, 2).unwrap() > 0.1);
+        if mixed {
+            assert!(core
+                .entanglement_with_rest(0)
+                .unwrap_err()
+                .contains("pure session"));
+        } else {
+            assert_eq!(
+                core.entanglement_with_rest(0).unwrap().to_bits(),
+                entanglement_with_rest(&mut direct, 0).unwrap().to_bits()
+            );
+        }
+        assert!(core.entanglement(1, 1).is_err());
+        assert!(core.entanglement(0, 3).is_err());
+        assert!(core.entanglement_with_rest(3).is_err());
+    }
+}
+
 #[test]
 fn session_inverse_gates_undo() {
     for (gate, inverse) in [("S", "SDG"), ("T", "TDG"), ("SDG", "S"), ("TDG", "T")] {

@@ -76,6 +76,48 @@ class LinkTests(unittest.TestCase):
         self.assertNotAlmostEqual(y, 0.0)
 
 
+class EntanglementTests(unittest.TestCase):
+    def test_a_bell_pair_is_fully_entangled_in_any_basis(self):
+        for s in sessions(3):
+            s.apply(gates(3, ("h", 0), ("cx", 0, 2), ("ry", 0.8, 0), ("rz", 1.4, 2)))
+            self.assertAlmostEqual(s.entanglement(0, 2), 1.0, places=7)
+            self.assertAlmostEqual(s.entanglement(0, 1), 0.0, places=7)
+        s = qcore.Session(3, seed=1)
+        s.apply(gates(3, ("h", 0), ("cx", 0, 2)))
+        self.assertAlmostEqual(s.entanglement_with_rest(2), 1.0, places=12)
+        self.assertAlmostEqual(s.entanglement_with_rest(1), 0.0, places=12)
+
+    def test_three_qubits_share_a_ghz_link_but_no_pair_holds_it(self):
+        s = qcore.Session(3, seed=1)
+        s.apply(gates(3, ("h", 0), ("cx", 0, 1), ("cx", 1, 2)))
+        for a, b in ((0, 1), (1, 2), (0, 2)):
+            self.assertAlmostEqual(s.entanglement(a, b), 0.0, places=7)
+            # Correlation alone would call every pair fully linked.
+            self.assertAlmostEqual(s.correlation(a, b), 1.0, places=12)
+        for q in range(3):
+            self.assertAlmostEqual(s.entanglement_with_rest(q), 1.0, places=12)
+
+    def test_noise_wears_it_down_like_a_werner_state(self):
+        for amount in (0.0, 0.3, 0.5, 0.8):
+            s = qcore.Session(2, seed=1, method="density_matrix")
+            s.apply(gates(2, ("h", 0), ("cx", 0, 1)))
+            s.fade(0, amount)
+            p = 1 - amount
+            self.assertAlmostEqual(s.entanglement(0, 1), max(0.0, (3 * p - 1) / 2), places=7)
+        with self.assertRaisesRegex(ValueError, "pure session"):
+            s.entanglement_with_rest(0)
+
+    def test_refusals(self):
+        s = qcore.Session(2, seed=1)
+        for call in (
+            lambda: s.entanglement(0, 0),
+            lambda: s.entanglement(0, 2),
+            lambda: s.entanglement_with_rest(2),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+
+
 class RotateIfTests(unittest.TestCase):
     def test_the_target_turns_only_where_the_controls_are_1(self):
         for s in sessions(3):

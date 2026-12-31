@@ -368,6 +368,14 @@ turns under a condition"). A function was added, so `QCORE_ABI_VERSION` stays 1.
 `QCORE_INVALID_ARGUMENT` (no controls, a qubit twice or out of range, an unknown code, an angle
 that is not finite) or `QCORE_NULL_POINTER`, and change nothing.
 
+## After M33: how entangled two things are (#542)
+
+`qcore_session_entanglement(session, a, b, out)` and `qcore_session_entanglement_with_rest(session,
+qubit, out)` write values from 0 to 1 (`docs/game-session.md`, "After M33: how entangled two
+things are"). Functions were added, so `QCORE_ABI_VERSION` stays 1. A qubit out of range or the
+same qubit twice is `QCORE_INVALID_ARGUMENT`, a NULL pointer `QCORE_NULL_POINTER`, and
+`_with_rest` on a mixed session `QCORE_ENGINE_ERROR`; nothing is written then.
+
 ## Owner decisions (2026-12-23)
 
 The owner took the proposed answer to each point. Points 1 to 9 are those of #463, now

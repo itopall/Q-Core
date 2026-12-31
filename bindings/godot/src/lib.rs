@@ -324,6 +324,45 @@ impl QCoreSession {
         }
     }
 
+    /// How entangled `a` and `b` are with each other, without collapsing the state: `0`
+    /// not at all, `1` fully, as in a Bell pair, in any basis. Unlike `correlation`, two
+    /// qubits that only agree by chance give `0`. Counts only what the two share with each
+    /// other, so each pair of a three-qubit GHZ state gives `0`; on a mixed session it is
+    /// what survives the noise.
+    ///
+    /// Returns `NAN` and logs an error on failure.
+    #[func]
+    pub fn entanglement(&mut self, a: i64, b: i64) -> f64 {
+        let result = non_negative_usize("a", a)
+            .and_then(|a| Ok((a, non_negative_usize("b", b)?)))
+            .and_then(|(a, b)| self.core.entanglement(a, b));
+        match result {
+            Ok(value) => value,
+            Err(err) => {
+                godot_error!("QCoreSession.entanglement: {err}");
+                f64::NAN
+            }
+        }
+    }
+
+    /// How entangled `qubit` is with all the other qubits together, without collapsing the
+    /// state: `0` when it stands alone, `1` when its own odds are 50 % but the whole is
+    /// certain. Needs a pure session.
+    ///
+    /// Returns `NAN` and logs an error on failure.
+    #[func]
+    pub fn entanglement_with_rest(&mut self, qubit: i64) -> f64 {
+        let result =
+            non_negative_usize("qubit", qubit).and_then(|q| self.core.entanglement_with_rest(q));
+        match result {
+            Ok(value) => value,
+            Err(err) => {
+                godot_error!("QCoreSession.entanglement_with_rest: {err}");
+                f64::NAN
+            }
+        }
+    }
+
     /// How the way in which `qubits[0]` is `1` stands to the way in which it is `0`,
     /// without collapsing the state.
     ///

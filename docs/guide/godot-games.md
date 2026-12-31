@@ -166,6 +166,7 @@ four rooms, three for eight doors.
 | Two things that always differ | the same, then `apply_gate("X", [b])` |
 | Two things that agree in a share `s` of cases | `link(a, b, s)` on a fresh `b` |
 | How strongly two things are linked | `correlation(a, b)`, from −1 to 1 |
+| Whether the link is quantum, in any basis | `entanglement(a, b)` and `entanglement_with_rest(q)`, from 0 to 1: see below |
 | Whether two ways will add up or cancel | `wave(qubits)`: see [Two ways that meet](#two-ways-that-meet) |
 | Odds that swing back and forth in steps | `rotate("RY", qubit, angle)` per step |
 | A partial effect only if something else holds | `rotate_if("RY", [guard], door, angle)`: see below |
@@ -181,6 +182,15 @@ linked. `P` by `PI` on two controls flips the sign where all three are 1, and wi
 target before and after it is a Toffoli. It returns `{}`, or a dictionary with `"error"` for an
 unknown rotation, no controls, a qubit listed twice or out of range, or an angle that is not
 finite; a refused call changes nothing.
+
+**Real links and chance agreement.** `correlation` only says how often two outcomes agree.
+`entanglement(a, b)` says whether they share a quantum link: 1 for a Bell pair however it is
+turned, 0 for two qubits that agree only because both were set the same way. After `fade`, it
+shows how much of the link is left; a Bell pair whose one qubit has forgotten two thirds or more
+has none. With three or more linked things, the link can sit in the group and not in any pair: in
+a GHZ state every pair gives 0, while `entanglement_with_rest(q)`, how tied one qubit is to all
+the others, gives 1 for each. `entanglement_with_rest` needs a session from `create`; both return
+`NAN` and log an error when refused.
 
 **Swinging odds.** From |0⟩, `n` steps of `rotate("RY", q, angle)` give a 1 with probability
 sin²(n · angle / 2). With `PI / 4` the fourth step is certain and the eighth is back at the

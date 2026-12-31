@@ -828,6 +828,15 @@ class Session:
         """Correlation of the outcomes of measuring `a` and `b`: 1 if they always agree, -1
         if they always differ, 0 if one tells nothing about the other or either is
         certain."""
+    def entanglement(self, a: int, b: int) -> float:
+        """How entangled `a` and `b` are with each other: 0 not at all, 1 fully, as in a Bell
+        pair, in any basis (the concurrence of their two-qubit state). Counts only what the
+        two share with each other, so each pair of a three-qubit GHZ state gives 0; on a
+        mixed session it is what survives the noise."""
+    def entanglement_with_rest(self, qubit: int) -> float:
+        """How entangled `qubit` is with all the other qubits together: 0 when it stands
+        alone, 1 when its own odds are 50 % but the whole is certain. Raises `ValueError` on
+        a mixed session."""
     def wave(self, qubits: Sequence[int]) -> tuple[float, float]:
         """`(x, y) = (⟨X…X⟩, ⟨YX…X⟩)` on `qubits`: how the way in which `qubits[0]` is 1
         stands to the way in which it is 0. `hypot(x, y)` is how strongly the two ways

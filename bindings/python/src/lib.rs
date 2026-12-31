@@ -4108,6 +4108,21 @@ impl PySession {
         register::correlation(&mut self.inner, a, b).map_err(value_error)
     }
 
+    /// How entangled `a` and `b` are with each other: 0 not at all, 1 fully, as in a Bell
+    /// pair, in any basis (the concurrence of their two-qubit state). Counts only what the
+    /// two share with each other, so each pair of a three-qubit GHZ state gives 0; on a
+    /// mixed session it is what survives the noise.
+    fn entanglement(&mut self, a: usize, b: usize) -> PyResult<f64> {
+        register::entanglement(&mut self.inner, a, b).map_err(value_error)
+    }
+
+    /// How entangled `qubit` is with all the other qubits together: 0 when it stands
+    /// alone, 1 when its own odds are 50 % but the whole is certain. Raises `ValueError` on
+    /// a mixed session.
+    fn entanglement_with_rest(&mut self, qubit: usize) -> PyResult<f64> {
+        register::entanglement_with_rest(&mut self.inner, qubit).map_err(value_error)
+    }
+
     /// `(x, y) = (⟨X…X⟩, ⟨YX…X⟩)` on `qubits`: how the way in which `qubits[0]` is 1
     /// stands to the way in which it is 0. `hypot(x, y)` is how strongly the two ways
     /// interfere, from 0 to 1, and the angle is the phase of the 1 way ahead of the 0
