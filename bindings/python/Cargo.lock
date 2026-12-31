@@ -209,14 +209,14 @@ dependencies = [
 
 [[package]]
 name = "qcore-algo"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "qcore-ir",
 ]
 
 [[package]]
 name = "qcore-director"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -226,11 +226,11 @@ dependencies = [
 
 [[package]]
 name = "qcore-ir"
-version = "0.23.0"
+version = "0.24.0"
 
 [[package]]
 name = "qcore-py"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "numpy",
@@ -245,14 +245,14 @@ dependencies = [
 
 [[package]]
 name = "qcore-qasm"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "qcore-ir",
 ]
 
 [[package]]
 name = "qcore-rt"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "qcore-sim"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "num-complex",
  "qcore-ir",
