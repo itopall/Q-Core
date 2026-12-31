@@ -65,6 +65,11 @@ impl SessionCore {
         self.inner.num_qubits()
     }
 
+    /// Whether the session was made with [`SessionCore::new_mixed`].
+    pub fn is_mixed(&self) -> bool {
+        self.inner.is_mixed()
+    }
+
     /// A copy whose later measurements draw from a generator of its own, started
     /// at `seed`; nothing done to one session affects the other.
     pub fn fork(&self, seed: u64) -> Self {

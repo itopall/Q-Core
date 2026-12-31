@@ -219,6 +219,23 @@ to work around:
 - `docs/guide/godot-games.md` shows one rule file, `examples/godot-puzzle/guide/two_guards.gd`.
   The puzzle's headless check runs it and compares the lines the guide shows.
 
+## After M33: a panel that shows the session (#546)
+
+**Why.** While a game runs, nothing showed what its session holds: designers printed numbers
+or read amplitudes by hand. With `wave`, `correlation` and `entanglement` (#528, #542) there is
+enough to draw it.
+
+**What.** `QCoreSessionPanel`, a GDScript `PanelContainer` in the addon
+(`bindings/godot/addon/session_panel.gd`), shows per qubit the odds of 1, the wave as a dial and
+`entanglement_with_rest`, and for every pair `entanglement` and `correlation` as a grid with
+tooltips. It reads every `refresh_seconds`, toggles on a key (F3), and leaves out the pairs
+above `max_pair_qubits`. It only reads, so outcomes per seed stay the same. It is a script and
+not a Rust class because a game designer changes its look, and the addon ships it as text.
+`QCoreSession.is_mixed()` (over `Session::is_mixed` in `qcore-rt`) lets it skip
+`entanglement_with_rest` on a mixed session instead of logging an error at every refresh.
+The puzzle's headless check compares what the panel shows with the session's own reads, and
+`tools/check_godot_addon.py` runs that check on the packed addon.
+
 ## After M33: how entangled two things are (#542)
 
 **Why.** `correlation` says how often two outcomes agree in the basis they are measured in. It

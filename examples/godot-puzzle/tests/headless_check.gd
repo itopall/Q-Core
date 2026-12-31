@@ -41,6 +41,7 @@ func _run_all() -> void:
 	_check_session_wave_and_link()
 	_check_session_rotate_if()
 	_check_session_entanglement()
+	_check_session_panel()
 	_check_session_save()
 	_check_session_fade()
 	_check_guide_examples()
@@ -355,6 +356,58 @@ func _check_session_entanglement() -> void:
 		"QCoreSession.entanglement after full noise, and its refusals",
 		"got %f" % noisy.entanglement(0, 1)
 	)
+
+## The session panel shows what the session reads, never changes it, and F3 hides it. The
+## packed addon carries the panel; in this repository it is read from bindings/godot/addon.
+func _check_session_panel() -> void:
+	var path := "res://addons/qcore/session_panel.gd"
+	if not FileAccess.file_exists(path):
+		path = ProjectSettings.globalize_path("res://").path_join("../../bindings/godot/addon/session_panel.gd").simplify_path()
+	var script: GDScript = load(path)
+	var session := QCoreSession.create(4, 9)
+	session.prepare(PackedInt64Array([0]), PackedFloat64Array([7, 3]))
+	session.rotate_if("RY", PackedInt64Array([0]), 1, PI / 2)
+	session.apply_gate("H", PackedInt64Array([2]))
+	session.apply_gate("CX", PackedInt64Array([2, 3]))
+	var before: PackedFloat64Array = session.amplitudes()
+	var panel: PanelContainer = script.new()
+	root.add_child(panel)
+	panel.watch(session, PackedStringArray(["guard", "door"]))
+	var seen: Dictionary = panel.snapshot()
+	var same: bool = seen["odds"].size() == 4 and session.amplitudes() == before
+	for q in 4:
+		same = same and seen["odds"][q] == session.probability(q)
+		same = same and seen["waves"][q] == session.wave(PackedInt64Array([q]))
+		same = same and seen["rest"][q] == session.entanglement_with_rest(q)
+	for a in 4:
+		for b in range(a + 1, 4):
+			same = same and seen["links"][Vector2i(a, b)] == session.entanglement(a, b)
+			same = same and seen["agreement"][Vector2i(a, b)] == session.correlation(a, b)
+	_assert_cond(
+		same and absf(seen["links"][Vector2i(2, 3)] - 1.0) < 1e-6 and panel._label(1) == "door" and panel._label(3) == "q3",
+		"QCoreSessionPanel shows what the session reads and changes nothing",
+		"got %s" % seen
+	)
+	var key := InputEventKey.new()
+	key.keycode = KEY_F3
+	key.pressed = true
+	panel._unhandled_key_input(key)
+	var hidden := not panel.visible
+	panel._unhandled_key_input(key)
+	var mixed := QCoreSession.create_mixed(2, 3)
+	panel.watch(mixed)
+	var rest: PackedFloat64Array = panel.snapshot()["rest"]
+	panel.max_pair_qubits = 1
+	panel.refresh()
+	_assert_cond(
+		hidden and panel.visible and rest.size() == 2 and is_nan(rest[0]) and mixed.is_mixed()
+		and not session.is_mixed() and panel.snapshot()["links"].is_empty(),
+		"QCoreSessionPanel toggles with F3, skips the rest on a mixed session and caps the pairs",
+		"hidden=%s visible=%s rest=%s" % [hidden, panel.visible, rest]
+	)
+	panel.unwatch()
+	panel.queue_free()
+
 
 ## A save goes through a file and continues; a damaged one gives null.
 func _check_session_save() -> void:

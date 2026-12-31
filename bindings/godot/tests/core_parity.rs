@@ -585,6 +585,8 @@ fn session_entanglement_matches_the_register_and_refuses() {
             );
         }
         assert!(core.entanglement(0, 2).unwrap() > 0.1);
+        assert_eq!(core.is_mixed(), mixed);
+        assert_eq!(core.is_mixed(), direct.is_mixed());
         if mixed {
             assert!(core
                 .entanglement_with_rest(0)

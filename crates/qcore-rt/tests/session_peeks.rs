@@ -599,3 +599,25 @@ fn mps_label_contraction_matches_the_observable_path_bitwise() {
         );
     }
 }
+
+/// `is_mixed` is true for a density-matrix session only, also with noise on another engine,
+/// and a fork keeps it.
+#[test]
+fn is_mixed_names_the_density_matrix_engine() {
+    for method in ALL {
+        let s = session(method, 2, 1, None);
+        let want = matches!(method, Method::DensityMatrix);
+        assert_eq!(s.is_mixed(), want, "{method:?}");
+        assert_eq!(s.fork(2).is_mixed(), want, "{method:?} fork");
+    }
+    let noisy = Session::with_noise(
+        2,
+        1,
+        SimOptions::default(),
+        NoiseModel::new()
+            .with_gate_error(PauliChannel::depolarizing(1, 0.1).unwrap(), &["h"], None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!noisy.is_mixed());
+}

@@ -717,7 +717,8 @@ Known follow-ups:
   record). The C and WebAssembly bindings offer the same surface since #530, through one copy of the
   logic in `qcore_director::register`, and the Python `Session` since #536 (without the director). Turns under a condition
   (`rotate_if`, #540) and the entanglement of a pair or of one qubit with the rest
-  (`entanglement`, #542) came to all four bindings at once. A general Pauli expectation in
+  (`entanglement`, #542) came to all four bindings at once. The Godot addon shows a session
+  while a game runs (`QCoreSessionPanel`, #546). A general Pauli expectation in
   the game bindings stays out.
 - After M17 (`docs/algorithms.md`, "After D3"): order finding with one control qubit came in
   #532, in Python in #538; Beauregard's adders, which would make Shor's gate count polynomial,

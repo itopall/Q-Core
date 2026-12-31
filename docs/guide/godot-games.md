@@ -284,6 +284,28 @@ For a linked group, list all of its qubits: `wave([0, 1, 2])`. The group is one 
 two ways, and each of its qubits alone shows no wave when the links are full. To let the
 ways meet, undo the links with their `CX` gates, apply `H` to the first qubit and link again.
 
+## Seeing the session while it runs
+
+`QCoreSessionPanel` shows a session on the screen while you play, to test and tune a game. It
+lists each qubit's odds of 1, its wave as a small dial (up adds up, down cancels, and a short
+hand means the two ways barely meet) and how tied it is to the rest. Below, a grid holds every
+pair: entanglement above the diagonal, correlation below it, and hovering a cell shows the
+numbers.
+
+```gdscript
+var panel := QCoreSessionPanel.new()
+panel.position = Vector2(16, 16)
+add_child(panel)  # Put it on a CanvasLayer in a 3D scene.
+panel.watch(guards, PackedStringArray(["guard 0", "guard 1"]))
+```
+
+The panel only reads, so a game plays the same with it or without it. F3 shows and hides it
+(`toggle_key`), it reads again every `refresh_seconds` (0.1), and it leaves out the pair grid
+above `max_pair_qubits` qubits (10), since that reads every pair. On a session from
+`create_mixed`, how tied a qubit is to the rest is shown as n/a; `is_mixed()` tells the two
+kinds apart. The script is `addons/qcore/session_panel.gd` in the release archive, and
+`bindings/godot/addon/session_panel.gd` in the repository.
+
 ## Habits that prevent bugs
 
 - **Draw what you measure.** Read the odds on the screen from the session each time instead of
