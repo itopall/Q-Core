@@ -7,6 +7,19 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+## [0.25.0] — 2027-01-01
+
+A panel that shows a game session while the game runs. `QCoreSessionPanel`, a script in the
+Godot addon, lists each qubit's odds of 1, its wave and how tied it is to the rest, and every
+pair's entanglement and correlation, in a corner of the screen; it only reads, so a game plays
+the same with it or without it. `QCoreSession.is_mixed()` tells a density-matrix session apart.
+Counts per seed of existing circuits and the save format are unchanged. The prebuilt wheels,
+the sdist and the Godot addon are attached to the GitHub release; nothing is published to
+crates.io, PyPI or npm.
+
+A director's replay log is checked only by the version that wrote it: logs of 0.24.0 are
+refused, as with every new version.
+
 ### Added
 
 - `QCoreSessionPanel` in the Godot addon shows a session while the game runs: each qubit's odds,
@@ -2078,7 +2091,8 @@ DensityMatrix backend, no gate fusion or automatic backend choice for MPS,
 exact expectation values only (no shot-based estimator; added in 0.2.0), and an OpenQASM subset
 without affine parameter expressions or `negctrl` / `inv` / `pow`.
 
-[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/itopall/Q-Core/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/itopall/Q-Core/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/itopall/Q-Core/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/itopall/Q-Core/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/itopall/Q-Core/compare/v0.21.0...v0.22.0
