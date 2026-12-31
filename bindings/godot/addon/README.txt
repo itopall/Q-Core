@@ -2,7 +2,7 @@ Q-Core for Godot
 ================
 
 A Godot 4 extension with the classes QCoreSession, QCorePuzzle and QCoreDirector, for
-64-bit Linux (glibc 2.28 or newer) and Windows. It needs Godot 4.6 or newer and no Rust.
+64-bit Linux (glibc 2.28 or newer), Windows and Android (7 or newer). It needs Godot 4.6 or newer and no Rust.
 
 Install
 -------
@@ -16,7 +16,8 @@ Install
 
    Then open the project again.
 
-An export for Linux or Windows takes the right library along by itself.
+An export for Linux, Windows or Android takes the right library along by itself. For Android,
+export for arm64-v8a, and for x86_64 if you test in an emulator; there is no 32-bit library.
 
 Use
 ---

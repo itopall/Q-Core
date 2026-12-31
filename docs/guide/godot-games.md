@@ -13,7 +13,7 @@ For independent dice, Godot's `RandomNumberGenerator` is enough.
 ## Add the extension
 
 Releases after 0.22.0 carry `qcore-godot-<version>.zip`, with ready libraries for Linux and
-Windows. It needs Godot 4.6 or newer and no Rust. Its `guide` folder holds this page, the
+Windows, and later ones for Android too. It needs Godot 4.6 or newer and no Rust. Its `guide` folder holds this page, the
 [Godot page](godot.md) and the [director's](director.md), from the next release on.
 
 1. Download it from the [releases page](https://github.com/itopall/Q-Core/releases) and
@@ -331,10 +331,11 @@ kinds apart. The script is `addons/qcore/session_panel.gd` in the release archiv
 | `create` | 16 · 2ⁿ bytes | 16 KiB | 30 qubits, if 16 GiB are free |
 | `create_mixed` | 16 · 4ⁿ bytes | 16 MiB | 10 qubits |
 
-- The extension runs on Linux and Windows, both x86-64. On Windows only automated checks have
-  run it; no person has played there yet. There is no macOS or console build.
-- The same calls with the same seed give the same outcomes in Q-Core's checks on Linux and
-  Windows. The last digits of odds may differ between the two.
+- The extension runs on Linux and Windows (x86-64) and on Android 7 or newer (arm64, and x86-64
+  for emulators). On Windows and Android only automated checks have run it; no person has played
+  there yet. There is no iOS, macOS or console build.
+- The same calls with the same seed give the same outcomes in Q-Core's checks on Linux, Windows
+  and Android. The last digits of odds may differ between them.
 - A session's save loads in later Q-Core versions. A director's log does not.
 - Ship the folder `addons/qcore/licenses` with the game: the library contains godot-rust,
   which is under the Mozilla Public License 2.0.
