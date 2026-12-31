@@ -9,8 +9,8 @@ how to use it; the design decisions behind it are in [docs/DESIGN.md](../DESIGN.
    results, parameters, reproducibility
 3. [Choosing a backend](backends.md) — state vector, stabilizer, matrix-product
    state, density matrix, `method="auto"`
-4. [Expectation values](expectation.md) — exact values, the shot-based estimator,
-   gradients, optimizers
+4. [Expectation values](expectation.md) — exact values, the shot-based estimator, wide
+   circuits by Pauli propagation, gradients, optimizers
 5. [Noise](noise.md) — gate, readout and idle errors, as in Qiskit Aer
 6. [Interactive sessions](sessions.md) — step-by-step programs and games
 7. [OpenQASM 3 and Qiskit](qasm.md) — import, export, the supported subset

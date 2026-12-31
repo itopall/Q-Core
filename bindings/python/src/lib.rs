@@ -1886,6 +1886,56 @@ fn expectation(
     simulate(circuit, s)?.expectation(&obs).map_err(value_error)
 }
 
+/// `⟨ψ|O|ψ⟩` on up to 10 000 qubits by Pauli propagation: the observable's Pauli strings
+/// move back through the circuit, so the cost follows the number of strings, not the
+/// number of qubits. `terms` are as in `expectation`, of any width; the circuit must be
+/// bound and have no measurement, reset or control flow.
+///
+/// Every rotation that is not Clifford can double the strings, so small ones are dropped:
+/// those with a coefficient below `min_coeff` (in the units of the observable) and the
+/// smallest beyond `max_terms`. The value is then approximate, and the dict says how far
+/// off it can be:
+///
+/// - `value`: the expectation value;
+/// - `error_bound`: the exact value is within this distance, up to rounding. It is
+///   guaranteed, 0 when nothing was dropped, and usually far above the real error;
+/// - `bound_is_informative`: `False` when `error_bound` is no smaller than
+///   `observable_norm`. Then the error is not known: lower `min_coeff`, raise `max_terms`,
+///   or treat the value as a guess;
+/// - `observable_norm`: `Σ |coeff|`, the largest value any state gives;
+/// - `dropped_terms`, `peak_terms`: how often a string was dropped, and the most held;
+/// - `rotations`: the non-Clifford rotations the circuit came down to.
+///
+/// It suits observables on few qubits and circuits that are shallow, close to Clifford or
+/// weakly rotating. No random numbers are drawn and the result does not depend on the
+/// thread count.
+#[pyfunction]
+#[pyo3(signature = (circuit, terms, min_coeff = 1e-6, max_terms = 1048576))]
+fn pauli_propagation<'py>(
+    py: Python<'py>,
+    circuit: &PyCircuit,
+    terms: Vec<PyTerm>,
+    min_coeff: f64,
+    max_terms: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let terms = dense_terms(circuit.inner.num_qubits(), terms)?;
+    let refs: Vec<(&str, f64)> = terms.iter().map(|(l, c)| (l.as_str(), *c)).collect();
+    let options = qcore_rt::PauliPropagationOptions {
+        min_coeff,
+        max_terms,
+    };
+    let p = qcore_rt::pauli_propagation(&circuit.inner, &refs, options).map_err(value_error)?;
+    let d = PyDict::new(py);
+    d.set_item("value", p.value)?;
+    d.set_item("error_bound", p.error_bound)?;
+    d.set_item("bound_is_informative", p.bound_is_informative())?;
+    d.set_item("observable_norm", p.observable_norm)?;
+    d.set_item("dropped_terms", p.dropped_terms)?;
+    d.set_item("peak_terms", p.peak_terms)?;
+    d.set_item("rotations", p.rotations)?;
+    Ok(d)
+}
+
 fn estimate_options(allocation: &str, grouping: &str) -> PyResult<qcore_rt::EstimateOptions> {
     Ok(qcore_rt::EstimateOptions {
         allocation: match allocation {
@@ -4233,6 +4283,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_mps, m)?)?;
     m.add_function(wrap_pyfunction!(run_auto, m)?)?;
     m.add_function(wrap_pyfunction!(expectation, m)?)?;
+    m.add_function(wrap_pyfunction!(pauli_propagation, m)?)?;
     m.add_function(wrap_pyfunction!(estimate, m)?)?;
     m.add_function(wrap_pyfunction!(gradient, m)?)?;
     m.add_function(wrap_pyfunction!(parameter_shift, m)?)?;

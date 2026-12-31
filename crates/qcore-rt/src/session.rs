@@ -731,13 +731,7 @@ impl Session {
     /// others at most 64 qubits.
     pub fn expectation_sparse(&mut self, terms: &[(&str, &[usize], f64)]) -> Result<f64, SimError> {
         let n = self.num_qubits();
-        let labels = terms
-            .iter()
-            .map(|&(letters, qubits, coeff)| {
-                qcore_ir::sparse_label(n, letters, qubits).map(|label| (label, coeff))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(SimError::InvalidObservable)?;
+        let labels = dense_labels(n, terms)?;
         let refs: Vec<(&str, f64)> = labels.iter().map(|(l, c)| (l.as_str(), *c)).collect();
         self.expectation_labels(&refs)
     }
@@ -962,6 +956,20 @@ fn indices(shots: Vec<Vec<bool>>) -> Vec<usize> {
                 .sum()
         })
         .collect()
+}
+
+/// Sparse `(letters, qubits, coeff)` terms on `n` qubits as dense labels, of any width.
+pub(crate) fn dense_labels(
+    n: usize,
+    terms: &[(&str, &[usize], f64)],
+) -> Result<Vec<(String, f64)>, SimError> {
+    terms
+        .iter()
+        .map(|&(letters, qubits, coeff)| {
+            qcore_ir::sparse_label(n, letters, qubits).map(|label| (label, coeff))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(SimError::InvalidObservable)
 }
 
 /// The checks of `Observable::from_labels` for labels longer than 64 qubits, which an

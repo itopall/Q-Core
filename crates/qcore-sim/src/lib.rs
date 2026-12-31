@@ -11,6 +11,7 @@ mod kernels;
 mod linalg;
 pub mod mps;
 pub mod noise;
+pub mod pauli_prop;
 pub mod rng;
 pub mod stabilizer;
 pub mod statevector;
@@ -21,6 +22,7 @@ pub use noise::{
     KrausChannel, NoiseError, NoiseModel, PauliChannel, QuantumError, ReadoutError,
     TwoQubitKrausChannel, MAX_PAULI_QUBITS,
 };
+pub use pauli_prop::{PauliPropagation, PauliPropagationOptions};
 pub use rng::{RandomSource, SeededRng};
 pub use stabilizer::{StabilizerBackend, StabilizerState};
 pub use statevector::{
@@ -92,6 +94,15 @@ pub enum SimError {
     /// and the options ask to fail instead.
     TruncationRequired {
         max_bond: usize,
+    },
+    /// Pauli-propagation options out of range: a coefficient cut-off that is negative or
+    /// not finite, or a term limit of 0.
+    InvalidPropagationOptions,
+    /// Pauli propagation splits a phase on `k` qubits into `2^k − 1` rotations and takes
+    /// at most `max` qubits.
+    PhaseTooWide {
+        qubits: usize,
+        max: usize,
     },
     /// A mixed state (density matrix) has no amplitude vector.
     MixedState,
@@ -251,6 +262,14 @@ impl fmt::Display for SimError {
             SimError::TruncationRequired { max_bond } => write!(
                 f,
                 "the circuit needs a bond dimension above {max_bond}; truncation was disallowed"
+            ),
+            SimError::InvalidPropagationOptions => write!(
+                f,
+                "the coefficient cut-off must be finite and at least 0 and the term limit at least 1"
+            ),
+            SimError::PhaseTooWide { qubits, max } => write!(
+                f,
+                "a phase gate on {qubits} qubits is too wide for Pauli propagation, which takes at most {max}"
             ),
             SimError::MixedState => write!(
                 f,
