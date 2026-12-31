@@ -714,8 +714,9 @@ Known follow-ups:
   RNG and replay library and Wave Function Collapse generators stay out.
 - After M33 (`docs/game-session.md`): the prototypes still compared amplitudes by hand for the
   phase between two ways, so `QCoreSession` gained `wave` and `link` (#528, last section of the
-  record). The surface of M33 and these two calls are still missing in the C, WebAssembly and
-  Python bindings, and a general Pauli expectation in the Godot binding stays out.
+  record). The C and WebAssembly bindings offer the same surface since #530, through one copy of the
+  logic in `qcore_director::register`; the Python binding does not. A general Pauli expectation in
+  the game bindings stays out.
 - After M17 (`docs/algorithms.md`, "After D3"): order finding with one control qubit came in
   #532, in Rust only; Beauregard's adders, which would make Shor's gate count polynomial, and
   the Python function stay out.

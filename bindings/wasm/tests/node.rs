@@ -11,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use qcore_director::register;
 use qcore_director::{
     stream_seed, Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable,
     WorldSpec,
 };
-use qcore_ir::Circuit;
+use qcore_ir::{Circuit, Gate};
 use qcore_rt::Session;
+use qcore_sim::SimOptions;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const TMP: &str = env!("CARGO_TARGET_TMPDIR");
@@ -137,6 +139,71 @@ fn sessions(out: &mut String) {
     }
 }
 
+fn reads(out: &mut String, session: &mut Session) {
+    floats(out, "odds", register::odds(session, &[2, 0]).unwrap());
+    let correlation = register::correlation(session, 0, 3).unwrap();
+    float(out, "correlation", correlation);
+    for k in 1..=3 {
+        let (x, y) = register::wave(session, &[0, 3, 1][..k]).unwrap();
+        float(out, "x", x);
+        float(out, "y", y);
+    }
+}
+
+/// `games` of `parity.mjs`.
+fn games(out: &mut String) {
+    for mixed in [false, true] {
+        for seed in 0..16 {
+            let mut session = if mixed {
+                Session::with_density_matrix(4, seed, SimOptions::default(), None).unwrap()
+            } else {
+                Session::new(4, seed).unwrap()
+            };
+            register::prepare(&mut session, &[2, 0], &[5.0, 3.0, 2.0]).unwrap();
+            register::link(&mut session, 0, 3, 0.85).unwrap();
+            register::link(&mut session, 0, 1, 1.0).unwrap();
+            let mut c = Circuit::new(4, 0);
+            c.rx(0.3, 0).unwrap().ry(0.6, 1).unwrap();
+            c.rz(0.3 * 3.0, 2).unwrap().p(1.2, 3).unwrap();
+            c.y(1).unwrap();
+            c.gate(Gate::Sdg, 1).unwrap().gate(Gate::Tdg, 1).unwrap();
+            c.swap(1, 2).unwrap();
+            session.apply(&c).unwrap();
+            if mixed {
+                session.depolarize(3, 0.25).unwrap();
+            } else {
+                let amplitudes = session.amplitudes().unwrap();
+                floats(
+                    out,
+                    "amplitude",
+                    amplitudes.iter().flat_map(|a| [a.re, a.im]),
+                );
+            }
+            reads(out, &mut session);
+            let mut fork = session.fork(seed + 100);
+            writeln!(out, "save {}", session.save().unwrap().len()).unwrap();
+            reads(out, &mut session);
+            for q in 0..4 {
+                let fork = u8::from(fork.measure(q).unwrap());
+                let own = u8::from(session.measure(q).unwrap());
+                writeln!(out, "measured {fork} {own} {own}").unwrap();
+            }
+        }
+    }
+}
+
+/// `saves` of `parity.mjs`: goes on from `save` and draws.
+fn after_save(out: &mut String, save: &[u8]) {
+    let mut session = Session::restore(save).unwrap();
+    for i in 0..24 {
+        let mut c = Circuit::new(3, 0);
+        c.h(i % 3).unwrap();
+        session.apply(&c).unwrap();
+        let bit = u8::from(session.measure(i % 3).unwrap());
+        writeln!(out, "native save {bit}").unwrap();
+    }
+}
+
 /// The director part of `parity.mjs`; returns the log.
 fn director(out: &mut String) -> String {
     const KINDS: [EventKind; 5] = [
@@ -252,35 +319,54 @@ fn assert_same(actual: &str, expected: &str) {
 fn results_and_logs_equal_the_rust_api() {
     let mut expected = format!("version {}\n", env!("CARGO_PKG_VERSION"));
     sessions(&mut expected);
+    games(&mut expected);
+    let mut session = Session::new(3, 77).unwrap();
+    register::prepare(&mut session, &[0, 1], &[5.0, 3.0, 2.0]).unwrap();
+    register::link(&mut session, 0, 2, 0.85).unwrap();
+    session.measure(1).unwrap();
+    let save = session.save().unwrap();
+    after_save(&mut expected, &save);
     let log = director(&mut expected);
     let report = Director::replay(&log).unwrap();
     writeln!(expected, "replay {} {}", report.lines, report.decisions).unwrap();
+    let (mut continued, _) = Director::from_log(&log).unwrap();
+    let next = continued.decide("f0:e0").unwrap();
+    writeln!(expected, "continued true {next}").unwrap();
 
     let native = Path::new(TMP).join("native.log");
     let own = Path::new(TMP).join("node.log");
     std::fs::write(&native, &log).unwrap();
-    let actual = run_ok(node("parity.mjs").arg(&native).arg(&own));
+    let native_save = Path::new(TMP).join("native.save");
+    let own_save = Path::new(TMP).join("node.save");
+    std::fs::write(&native_save, &save).unwrap();
+    let mut command = node("parity.mjs");
+    command.args([&native, &own, &native_save, &own_save]);
+    let actual = run_ok(&mut command);
     assert_same(&actual, &expected);
 
     let own = std::fs::read_to_string(&own).unwrap();
     assert_eq!(own, log);
     assert_eq!(Director::replay(&own).unwrap(), report);
+    // The module wrote back the save it was given, bit for bit.
+    assert_eq!(std::fs::read(&own_save).unwrap(), save);
 }
 
-/// The example, copied beside the package as its import expects, prints what the guide shows.
+/// The examples, copied beside the package as their import expects, print what the guide
+/// shows.
 #[test]
-fn the_example_prints_its_expected_output() {
+fn the_examples_print_their_expected_output() {
     let root = Path::new(ROOT).join("examples");
     let directory = Path::new(TMP).join("examples");
     package();
     std::fs::create_dir_all(&directory).unwrap();
-    let script = directory.join("director.mjs");
-    std::fs::copy(root.join("director.mjs"), &script).unwrap();
-    let expected = std::fs::read_to_string(root.join("director.expected.txt")).unwrap();
-    assert_eq!(
-        run_ok(Command::new(tool("NODE", "node")).arg(script)),
-        expected
-    );
+    for name in ["director", "session"] {
+        let script = directory.join(name).with_extension("mjs");
+        std::fs::copy(root.join(name).with_extension("mjs"), &script).unwrap();
+        let expected = root.join(name).with_extension("expected.txt");
+        let expected = std::fs::read_to_string(expected).unwrap();
+        let printed = run_ok(Command::new(tool("NODE", "node")).arg(script));
+        assert_eq!(printed, expected, "{name}");
+    }
 }
 
 #[test]

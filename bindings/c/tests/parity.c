@@ -9,6 +9,7 @@
  *   parity replay F the result of replaying the log in file F, and nothing else
  */
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,7 @@ static void refused_calls(QcoreSession *session, uint32_t n) {
     const uint32_t same[2] = {0, 0};
     const uint32_t zero[1] = {0};
     size_t dim = (size_t)1 << n, needed = 0;
-    double value = 0;
+    double value = 0, one = 1, odds[2];
     uint8_t bit = 0;
     double *small = malloc(2 * dim * sizeof *small);
     if (small == NULL) {
@@ -68,7 +69,28 @@ static void refused_calls(QcoreSession *session, uint32_t n) {
           QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_apply_gate(session, QCORE_GATE_CX, same, 2), QCORE_INVALID_ARGUMENT);
     CHECK(qcore_session_apply_gate(session, QCORE_GATE_CX, zero, 1), QCORE_INVALID_ARGUMENT);
-    CHECK(qcore_session_apply_gate(session, 7, zero, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_apply_gate(session, 11, zero, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_apply_gate(session, QCORE_GATE_SWAP, same, 2), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate(session, QCORE_ROTATION_RX, n, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate(session, 4, 0, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_rotate(session, QCORE_ROTATION_RX, 0, NAN), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_prepare(session, outside, 1, &one, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_prepare(session, same, 2, &one, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_prepare(session, zero, 1, &value, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_prepare(session, zero, 1, NULL, 1), QCORE_NULL_POINTER);
+    CHECK(qcore_session_link(session, 0, 0, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_link(session, 0, n, 1), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_odds(session, zero, 1, odds, 1), QCORE_BUFFER_TOO_SMALL);
+    CHECK(qcore_session_odds(session, zero, 1, NULL, 2), QCORE_NULL_POINTER);
+    CHECK(qcore_session_odds(session, outside, 1, odds, 2), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_correlation(session, 0, 0, &value), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_correlation(session, n, 0, &value), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_wave(session, same, 2, &value, &one), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_wave(session, zero, 1, &value, NULL), QCORE_NULL_POINTER);
+    CHECK(qcore_session_fade(session, n, 0.5), QCORE_INVALID_ARGUMENT);
+    CHECK(qcore_session_fork(session, 1, NULL), QCORE_NULL_POINTER);
+    CHECK(qcore_session_save(session, NULL, 0, &needed), QCORE_BUFFER_TOO_SMALL);
+    CHECK(qcore_session_save(session, &bit, 1, &needed), QCORE_BUFFER_TOO_SMALL);
     CHECK(qcore_session_apply_gate(session, QCORE_GATE_H, NULL, 1), QCORE_NULL_POINTER);
 }
 
@@ -126,6 +148,82 @@ static void run_script(uint32_t n, int refuse, int leak) {
     }
     free(values);
     if (!leak) {
+        qcore_session_free(session);
+    }
+}
+
+static void print_reads(QcoreSession *session) {
+    static const uint32_t pair[2] = {2, 0}, ways[3] = {0, 3, 1};
+    double odds[4], correlation, x, y;
+    CHECK(qcore_session_odds(session, pair, 2, odds, 4), QCORE_OK);
+    for (size_t i = 0; i < 4; i++) {
+        print_double("odds", odds[i]);
+    }
+    CHECK(qcore_session_correlation(session, 0, 3, &correlation), QCORE_OK);
+    print_double("correlation", correlation);
+    for (size_t k = 1; k <= 3; k++) {
+        CHECK(qcore_session_wave(session, ways, k, &x, &y), QCORE_OK);
+        print_double("x", x);
+        print_double("y", y);
+    }
+}
+
+/* What a game does with a session: odds, links, waves, a look ahead, a save, a fade. */
+static void run_game(int mixed, int refuse) {
+    static const int32_t gates[4] = {QCORE_GATE_Y, QCORE_GATE_SDG, QCORE_GATE_TDG,
+                                     QCORE_GATE_SWAP};
+    static const uint32_t rooms[2] = {2, 0}, pair[2] = {1, 2};
+    static const double weights[3] = {5, 3, 2};
+    uint8_t bytes[52 + 16 * 256], bit = 9;
+    size_t needed = 0;
+    for (uint64_t seed = 0; seed < 16; seed++) {
+        QcoreSession *session = NULL, *copy = NULL;
+        CHECK(mixed ? qcore_session_new_mixed(4, seed, &session)
+                    : qcore_session_new(4, seed, &session),
+              QCORE_OK);
+        if (refuse) {
+            refused_calls(session, 4);
+        }
+        CHECK(qcore_session_prepare(session, rooms, 2, weights, 3), QCORE_OK);
+        CHECK(qcore_session_link(session, 0, 3, 0.85), QCORE_OK);
+        CHECK(qcore_session_link(session, 0, 1, 1), QCORE_OK);
+        if (refuse) {
+            refused_calls(session, 4);
+        }
+        for (int32_t rotation = QCORE_ROTATION_RX; rotation <= QCORE_ROTATION_P; rotation++) {
+            CHECK(qcore_session_rotate(session, rotation, (uint32_t)rotation, 0.3 * (rotation + 1)),
+                  QCORE_OK);
+        }
+        for (size_t i = 0; i < 4; i++) {
+            CHECK(qcore_session_apply_gate(session, gates[i], pair, i < 3 ? 1 : 2), QCORE_OK);
+        }
+        if (mixed) {
+            CHECK(qcore_session_fade(session, 3, 0.25), QCORE_OK);
+        } else {
+            CHECK(qcore_session_fade(session, 3, 0.25), QCORE_ENGINE_ERROR);
+        }
+        print_reads(session);
+
+        CHECK(qcore_session_fork(session, seed + 100, &copy), QCORE_OK);
+        for (uint32_t q = 0; q < 4; q++) {
+            CHECK(qcore_session_measure(copy, q, &bit), QCORE_OK);
+            printf("fork %d\n", bit);
+        }
+        qcore_session_free(copy);
+
+        CHECK(qcore_session_save(session, bytes, sizeof bytes, &needed), QCORE_OK);
+        printf("save");
+        for (size_t i = 0; i < needed; i++) {
+            printf(" %02x", bytes[i]);
+        }
+        printf("\n");
+        CHECK(qcore_session_restore(bytes, needed, &copy), QCORE_OK);
+        print_reads(copy);
+        for (uint32_t q = 0; q < 4; q++) {
+            CHECK(qcore_session_measure(copy, q, &bit), QCORE_OK);
+            printf("restored %d\n", bit);
+        }
+        qcore_session_free(copy);
         qcore_session_free(session);
     }
 }
@@ -221,10 +319,11 @@ static void run_director_script(int refuse, int leak) {
                                      QCORE_EVENT_DAMAGED, QCORE_EVENT_ALLY_DOWN,
                                      QCORE_EVENT_PLAYER_GONE};
     static const char *const streams[4] = {"map:f1", "", "a b", "\xc5\x9f" "aman"};
-    QcoreDirector *d = NULL;
+    QcoreDirector *d = NULL, *continued = NULL;
     uint64_t seed = 0;
     size_t needed = 0;
-    char *text;
+    int32_t intent = -1;
+    char *text, *copy;
 
     CHECK(qcore_director_new(UINT64_C(0xF23456789ABCDEF0), &d), QCORE_OK);
     CHECK(qcore_director_run_seed(d, &seed), QCORE_OK);
@@ -262,7 +361,6 @@ static void run_director_script(int refuse, int leak) {
             }
         }
         if (i % 2 == 1) {
-            int32_t intent = -1;
             CHECK(qcore_director_decide(d, key, &intent), QCORE_OK);
             printf("decide %" PRId32 "\n", intent);
         }
@@ -306,6 +404,18 @@ static void run_director_script(int refuse, int leak) {
         exit(3);
     }
     CHECK(qcore_director_log(d, text, needed + 1, &needed), QCORE_OK);
+    /* A director continued from the log writes the same log. */
+    CHECK(qcore_director_from_log(text, needed, &continued, &seed), QCORE_OK);
+    copy = malloc(needed + 1);
+    if (copy == NULL) {
+        exit(3);
+    }
+    CHECK(qcore_director_log(continued, copy, needed + 1, &needed), QCORE_OK);
+    printf("continued %d\n", strcmp(copy, text) == 0);
+    CHECK(qcore_director_decide(continued, KEYS[0], &intent), QCORE_OK);
+    printf("next %" PRId32 "\n", intent);
+    free(copy);
+    qcore_director_free(continued);
     printf("log %d\n%s", needed == strlen(text), text);
     free(text);
     if (!leak) {
@@ -360,6 +470,8 @@ int main(int argc, char **argv) {
     run_script(3, strcmp(mode, "refused") == 0, 0);
     /* Above the 16 qubits from which the kernels run in parallel. */
     run_script(17, strcmp(mode, "refused") == 0, strcmp(mode, "leak-session") == 0);
+    run_game(0, strcmp(mode, "refused") == 0);
+    run_game(1, strcmp(mode, "refused") == 0);
     qcore_session_free(NULL);
     qcore_director_free(NULL);
     /* Last, so that the output ends with the log. */

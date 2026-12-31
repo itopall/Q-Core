@@ -41,9 +41,18 @@ fn a_null_session_is_refused_by_every_function() {
             qcore_session_probability(s, 0, &mut p),
             qcore_session_probabilities(s, &mut p, 1, &mut needed),
             qcore_session_amplitudes(s, &mut p, 1, &mut needed),
+            qcore_session_rotate(s, QCORE_ROTATION_RX, 0, 1.0),
+            qcore_session_prepare(s, &0, 1, &1.0, 1),
+            qcore_session_link(s, 0, 1, 1.0),
+            qcore_session_fade(s, 0, 1.0),
+            qcore_session_odds(s, &0, 1, [0f64; 2].as_mut_ptr(), 2),
+            qcore_session_correlation(s, 0, 1, &mut p),
+            qcore_session_wave(s, &0, 1, &mut p, &mut { 0.0 }),
+            qcore_session_fork(s, 1, &mut null_mut()),
+            qcore_session_save(s, &mut bit, 1, &mut needed),
         ]
     };
-    assert_eq!(statuses, [QCORE_NULL_POINTER; 7]);
+    assert_eq!(statuses, [QCORE_NULL_POINTER; 16]);
     assert_eq!(last_error(), "session is NULL");
 }
 
@@ -126,7 +135,11 @@ fn gates_take_known_codes_and_the_right_number_of_qubits() {
         assert_eq!(apply(gate, &[2]), QCORE_OK);
         assert_eq!(apply(gate, &[0, 1]), QCORE_INVALID_ARGUMENT);
     }
-    for gate in [QCORE_GATE_CX, QCORE_GATE_CZ] {
+    for gate in QCORE_GATE_Y..=QCORE_GATE_TDG {
+        assert_eq!(apply(gate, &[2]), QCORE_OK);
+        assert_eq!(apply(gate, &[0, 1]), QCORE_INVALID_ARGUMENT);
+    }
+    for gate in [QCORE_GATE_CX, QCORE_GATE_CZ, QCORE_GATE_SWAP] {
         assert_eq!(apply(gate, &[0, 2]), QCORE_OK);
         assert_eq!(apply(gate, &[0]), QCORE_INVALID_ARGUMENT);
         assert_eq!(apply(gate, &[1, 1]), QCORE_INVALID_ARGUMENT);
@@ -134,12 +147,174 @@ fn gates_take_known_codes_and_the_right_number_of_qubits() {
     }
     assert_eq!(apply(QCORE_GATE_H, &[]), QCORE_INVALID_ARGUMENT);
     assert_eq!(apply(QCORE_GATE_CX, &[0, 1, 2]), QCORE_INVALID_ARGUMENT);
-    for gate in [-1, 7, i32::MIN, i32::MAX] {
+    for gate in [-1, 11, i32::MIN, i32::MAX] {
         assert_eq!(apply(gate, &[0]), QCORE_INVALID_ARGUMENT);
         assert_eq!(last_error(), format!("unknown gate code {gate}"));
     }
     // SAFETY: `s` is live and not used again.
     unsafe { qcore_session_free(s) };
+}
+
+#[test]
+fn qubits_in_use_get_no_odds_and_no_link() {
+    let s = new_session(3);
+    // SAFETY: `s` is live until freed; every other pointer is to a live local.
+    unsafe {
+        assert_eq!(qcore_session_apply_gate(s, QCORE_GATE_H, &1, 1), QCORE_OK);
+        let prepare = |qubits: &[u32], weights: &[f64]| {
+            let (q, w) = (qubits.as_ptr(), weights.as_ptr());
+            qcore_session_prepare(s, q, qubits.len(), w, weights.len())
+        };
+        assert_eq!(prepare(&[1], &[1.0, 1.0]), QCORE_INVALID_ARGUMENT);
+        assert!(last_error().contains("reset it first"));
+        assert_eq!(qcore_session_link(s, 0, 1, 0.5), QCORE_INVALID_ARGUMENT);
+        for bad in [-0.1, 1.1, f64::NAN] {
+            assert_eq!(qcore_session_link(s, 0, 2, bad), QCORE_INVALID_ARGUMENT);
+        }
+        // Counts and weights.
+        for weights in [&[][..], &[0.0], &[-1.0], &[1.0; 3], &[1.0; 17]] {
+            assert_eq!(prepare(&[0], weights), QCORE_INVALID_ARGUMENT);
+        }
+        let mut p = 0f64;
+        assert_eq!(qcore_session_probability(s, 1, &mut p), QCORE_OK);
+        assert!((p - 0.5).abs() < 1e-12);
+        assert_eq!(prepare(&[0, 2], &[1.0, 2.0, 3.0]), QCORE_OK);
+        qcore_session_free(s);
+    }
+}
+
+#[test]
+fn mixed_sessions_fade_and_have_no_amplitudes() {
+    let mut s = std::ptr::dangling_mut();
+    let (mut p, mut needed) = ([0f64; 4], 0usize);
+    // SAFETY: `s` is live from the second `new_mixed` until freed; the outputs are locals.
+    unsafe {
+        let too_many = qcore_session_new_mixed(QCORE_MAX_MIXED_QUBITS + 1, 0, &mut s);
+        assert_eq!(too_many, QCORE_TOO_MANY_QUBITS);
+        assert!(s.is_null(), "a failed new writes NULL");
+        let status = qcore_session_new_mixed(QCORE_MAX_MIXED_QUBITS, 0, &mut s);
+        assert_eq!(status, QCORE_OK);
+        qcore_session_free(s);
+
+        assert_eq!(qcore_session_new_mixed(1, 0, &mut s), QCORE_OK);
+        for bad in [-0.1, 1.1, f64::NAN] {
+            assert_eq!(qcore_session_fade(s, 0, bad), QCORE_INVALID_ARGUMENT);
+        }
+        assert_eq!(qcore_session_fade(s, 0, 0.5), QCORE_OK);
+        assert_eq!(qcore_session_probability(s, 0, p.as_mut_ptr()), QCORE_OK);
+        assert!((p[0] - 0.25).abs() < 1e-12);
+        let status = qcore_session_amplitudes(s, p.as_mut_ptr(), 4, &mut needed);
+        assert_eq!(status, QCORE_ENGINE_ERROR);
+        qcore_session_free(s);
+    }
+    let pure = new_session(1);
+    // SAFETY: `pure` is live until freed.
+    unsafe {
+        assert_eq!(qcore_session_fade(pure, 0, 0.5), QCORE_ENGINE_ERROR);
+        qcore_session_free(pure);
+    }
+}
+
+#[test]
+fn damaged_and_oversized_saves_are_refused() {
+    let s = new_session(2);
+    let (mut bytes, mut needed) = (vec![0u8; 116], 0usize);
+    let restore = |bytes: &[u8]| {
+        let mut out = std::ptr::dangling_mut();
+        // SAFETY: the slice gives a valid pointer, `out` is a live local and a handle that
+        // comes back is freed once.
+        unsafe {
+            let status = qcore_session_restore(bytes.as_ptr(), bytes.len(), &mut out);
+            assert_eq!(
+                out.is_null(),
+                status != QCORE_OK,
+                "a failed restore writes NULL"
+            );
+            if status == QCORE_OK {
+                qcore_session_free(out);
+            }
+            status
+        }
+    };
+    // SAFETY: `s` is live until freed; `bytes` has room for `len` bytes.
+    unsafe {
+        let status = qcore_session_save(s, bytes.as_mut_ptr(), bytes.len(), &mut needed);
+        assert_eq!((status, needed), (QCORE_OK, 116));
+        qcore_session_free(s);
+    }
+    assert_eq!(restore(&bytes), QCORE_OK);
+    assert_eq!(restore(&[]), QCORE_SAVE_FORMAT);
+    assert_eq!(restore(&bytes[..115]), QCORE_SAVE_FORMAT);
+    for at in [0, 8, 10, 11, 12, 60, 115] {
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 1;
+        assert_eq!(restore(&damaged), QCORE_SAVE_FORMAT, "byte {at}");
+    }
+    // The Rust API makes larger sessions than this library.
+    for n in [QCORE_MAX_QUBITS, QCORE_MAX_QUBITS + 1] {
+        let save = qcore_rt::Session::new(n as usize, 1)
+            .unwrap()
+            .save()
+            .unwrap();
+        let fits = n == QCORE_MAX_QUBITS;
+        let expected = if fits {
+            QCORE_OK
+        } else {
+            QCORE_TOO_MANY_QUBITS
+        };
+        assert_eq!(restore(&save), expected);
+    }
+    let mut out = null_mut();
+    // SAFETY: NULL arguments are what the function checks for.
+    unsafe {
+        assert_eq!(
+            qcore_session_restore(null(), 0, &mut out),
+            QCORE_NULL_POINTER
+        );
+        assert_eq!(
+            qcore_session_restore(bytes.as_ptr(), 1, null_mut()),
+            QCORE_NULL_POINTER
+        );
+    }
+}
+
+#[test]
+fn a_director_continues_only_from_a_log_that_reproduces() {
+    let d = new_director();
+    // SAFETY: `d` is live until freed; the key is a literal and the output a local.
+    unsafe {
+        let mut intent = 0;
+        assert_eq!(
+            qcore_director_decide(d, c"k".as_ptr(), &mut intent),
+            QCORE_OK
+        );
+    }
+    let text = log(d);
+    // SAFETY: `d` is live and not used again.
+    unsafe { qcore_director_free(d) };
+    let from_log = |text: &[u8]| {
+        let (mut out, mut line) = (std::ptr::dangling_mut(), 777);
+        // SAFETY: the slice gives a valid pointer, the outputs are live locals and a handle
+        // that comes back is freed once.
+        unsafe {
+            let status =
+                qcore_director_from_log(text.as_ptr().cast(), text.len(), &mut out, &mut line);
+            assert_eq!(out.is_null(), status != QCORE_OK);
+            if status == QCORE_OK {
+                qcore_director_free(out);
+            }
+            (status, line)
+        }
+    };
+    assert_eq!(from_log(text.as_bytes()), (QCORE_OK, 0));
+    let last = text.lines().count() as u64;
+    let counter = text.replace("decide k 0", "decide k 1");
+    assert_ne!(counter, text);
+    assert_eq!(from_log(counter.as_bytes()), (QCORE_REPLAY_MISMATCH, last));
+    assert_eq!(from_log(b""), (QCORE_REPLAY_FORMAT, 0));
+    assert_eq!(from_log(b"\xff"), (QCORE_INVALID_UTF8, 0));
+    let version = text.replace(env!("CARGO_PKG_VERSION"), "0.0.1");
+    assert_eq!(from_log(version.as_bytes()), (QCORE_REPLAY_VERSION, 0));
 }
 
 #[test]

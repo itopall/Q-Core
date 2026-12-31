@@ -9,14 +9,15 @@
 use std::str::FromStr;
 
 use qcore_director::{
-    distribution_qubits, prepare_distribution, Director, Disposition, Event, EventKind, Factor,
-    Link, LootItem, LootTable, ReplayError, WorldSpec,
+    register, Director, Disposition, Event, EventKind, Factor, Link, LootItem, LootTable,
+    ReplayError, WorldSpec,
 };
 use qcore_game::{chapters, evaluate, levels, Board, GameError, Gate, Level, Placement};
 use qcore_ir::{Circuit, Gate as IrGate, IrError};
 use qcore_rt::Session;
 use qcore_sim::{SimError, SimOptions};
 
+pub use qcore_director::register::MAX_MIXED_QUBITS;
 pub use qcore_game::{Evaluation, LevelNoise};
 
 /// Converts a GDScript signed 64-bit integer seed into a Q-Core `u64` seed by
@@ -30,15 +31,6 @@ pub const fn seed_from_i64(seed: i64) -> u64 {
 pub const fn seed_to_i64(seed: u64) -> i64 {
     seed as i64
 }
-
-/// Largest probability of `1` at which [`SessionCore::prepare`] and [`SessionCore::link`]
-/// take a qubit to be in `|0⟩`, and smallest variance factor `p·(1 − p)` at which
-/// [`SessionCore::correlation`] takes an outcome to be uncertain.
-const CERTAIN: f64 = 1e-12;
-
-/// Largest session [`SessionCore::new_mixed`] makes: 16 MiB. The kernel's own limit of 14
-/// qubits needs 4 GiB.
-pub const MAX_MIXED_QUBITS: usize = 10;
 
 /// Godot-free wrapper over [`qcore_rt::Session`] exposing gates by name, odds,
 /// measurements and peeks with `String` errors.
@@ -143,121 +135,30 @@ impl SessionCore {
         })
     }
 
-    /// Checks that every qubit in `qubits` is in range and listed at most once.
-    fn check_qubits(&self, qubits: &[usize]) -> Result<(), String> {
-        let num_qubits = self.num_qubits();
-        for (i, &q) in qubits.iter().enumerate() {
-            if q >= num_qubits {
-                return Err(format!(
-                    "qubit {q} is out of range for {num_qubits} qubit(s)"
-                ));
-            }
-            if qubits[..i].contains(&q) {
-                return Err(format!("qubit {q} is listed twice"));
-            }
-        }
-        Ok(())
-    }
-
-    /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`
-    /// for outcome `i`, where bit `j` of `i` is `qubits[j]`. Weights left out are zero.
-    ///
-    /// On an error the odds of every outcome stay as they were.
+    /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`:
+    /// [`register::prepare`].
     pub fn prepare(&mut self, qubits: &[usize], weights: &[f64]) -> Result<(), String> {
-        self.check_qubits(qubits)?;
-        let circuit = prepare_distribution(weights).map_err(|e| e.to_string())?;
-        let used = distribution_qubits(weights.len());
-        if used > qubits.len() {
-            return Err(format!(
-                "{} weights need {used} qubit(s), got {}",
-                weights.len(),
-                qubits.len()
-            ));
-        }
-        for &q in qubits {
-            self.check_fresh(q)?;
-        }
-        self.inner
-            .apply_on(&circuit, &qubits[..used])
-            .map_err(|e: SimError| e.to_string())?;
-        Ok(())
+        register::prepare(&mut self.inner, qubits, weights).map_err(|e| e.to_string())
     }
 
-    /// Correlation of the outcomes of measuring `a` and `b`, without collapsing the
-    /// state: `1` if they always agree, `-1` if they always differ, `0` if one tells
-    /// nothing about the other or either is already certain.
+    /// Correlation of the outcomes of measuring `a` and `b`: [`register::correlation`].
     pub fn correlation(&mut self, a: usize, b: usize) -> Result<f64, String> {
-        if a == b {
-            return Err(format!(
-                "correlation needs two different qubits, got {a} twice"
-            ));
-        }
-        let (pa, pb) = (self.probability(a)?, self.probability(b)?);
-        let (va, vb) = (pa * (1.0 - pa), pb * (1.0 - pb));
-        if va <= CERTAIN || vb <= CERTAIN {
-            return Ok(0.0);
-        }
-        let zz = self
-            .inner
-            .expectation_sparse(&[("ZZ", &[a, b], 1.0)])
-            .map_err(|e: SimError| e.to_string())?;
-        let covariance = zz - (1.0 - 2.0 * pa) * (1.0 - 2.0 * pb);
-        Ok((covariance / (4.0 * (va * vb).sqrt())).clamp(-1.0, 1.0))
+        register::correlation(&mut self.inner, a, b).map_err(|e| e.to_string())
     }
 
-    /// How the way in which `qubits[0]` is `1` stands to the way in which it is `0`,
-    /// without collapsing the state: `(⟨X…X⟩, ⟨YX…X⟩)` on `qubits`.
-    ///
-    /// The length is how strongly the two ways interfere, from `0` to `1`, and the angle
-    /// is the phase of the `1` way ahead of the `0` way. Several qubits are read as one
-    /// linked thing whose two ways differ on every one of them. For a single qubit,
-    /// `(1 + x) / 2` is the probability of `0` after an `H`.
+    /// How the way in which `qubits[0]` is `1` stands to the way in which it is `0`:
+    /// [`register::wave`].
     pub fn wave(&mut self, qubits: &[usize]) -> Result<(f64, f64), String> {
-        if qubits.is_empty() {
-            return Err("wave needs at least one qubit".into());
-        }
-        self.check_qubits(qubits)?;
-        let along = "X".repeat(qubits.len());
-        let across = format!("Y{}", &along[1..]);
-        let mut read = |letters: &str| {
-            self.inner
-                .expectation_sparse(&[(letters, qubits, 1.0)])
-                .map_err(|e: SimError| e.to_string())
-        };
-        Ok((read(&along)?, read(&across)?))
+        register::wave(&mut self.inner, qubits).map_err(|e| e.to_string())
     }
 
-    /// Links `b`, which must be in `|0⟩`, to `a`: measuring both gives the same outcome
-    /// with probability `agreement` in `[0, 1]`, whatever the odds of `a`, which stay.
-    /// `1` links them fully, `0` makes them always differ, and `0.5` leaves them unlinked.
-    ///
-    /// `b` turns before the `CX`, not after it: turned afterwards, `b` would keep a full
-    /// record of `a` at every `agreement`, and `a` could no longer interfere.
-    ///
-    /// On an error the odds of every outcome stay as they were.
+    /// Links `b`, which must be in `|0⟩`, to `a` so that both give the same outcome with
+    /// probability `agreement`: [`register::link`].
     pub fn link(&mut self, a: usize, b: usize, agreement: f64) -> Result<(), String> {
-        self.check_qubits(&[a, b])?;
-        if !(0.0..=1.0).contains(&agreement) {
-            return Err(format!("agreement must be in [0, 1], got {agreement}"));
-        }
-        self.check_fresh(b)?;
-        // cos² of half the angle is `agreement`; `atan2` keeps it accurate at both ends.
-        let angle = 2.0 * (1.0 - agreement).sqrt().atan2(agreement.sqrt());
-        self.apply_one(|c| c.ry(angle, b)?.cx(a, b))
+        register::link(&mut self.inner, a, b, agreement).map_err(|e| e.to_string())
     }
 
-    /// Checks that `qubit` is in `|0⟩`.
-    fn check_fresh(&mut self, qubit: usize) -> Result<(), String> {
-        let p = self.probability(qubit)?;
-        if p > CERTAIN {
-            return Err(format!(
-                "qubit {qubit} is not in |0⟩ (its probability of 1 is {p}): reset it first"
-            ));
-        }
-        Ok(())
-    }
-
-    /// Applies the gates that `push` adds to an empty circuit of this width.
+    /// Applies the one gate that `push` adds to an empty circuit of this width.
     fn apply_one(
         &mut self,
         push: impl FnOnce(&mut Circuit) -> Result<&mut Circuit, IrError>,
@@ -309,25 +210,10 @@ impl SessionCore {
             .map_err(|e: SimError| e.to_string())
     }
 
-    /// Exact probabilities of the `2^k` outcomes on `qubits`, without
-    /// collapsing the state: entry `i` is the probability of outcome `i`,
-    /// where bit `j` of `i` is `qubits[j]` (the same order as
-    /// [`SessionCore::prepare`]).
+    /// Exact probabilities of the `2^k` outcomes on `qubits`, in the order of
+    /// [`SessionCore::prepare`]: [`register::odds`].
     pub fn odds(&mut self, qubits: &[usize]) -> Result<Vec<f64>, String> {
-        if qubits.is_empty() {
-            return Err("odds needs at least one qubit".into());
-        }
-        self.check_qubits(qubits)?;
-        let probs = self.probabilities()?;
-        let mut out = vec![0.0; 1usize << qubits.len()];
-        for (basis, p) in probs.into_iter().enumerate() {
-            let mut outcome = 0usize;
-            for (bit, &q) in qubits.iter().enumerate() {
-                outcome |= ((basis >> q) & 1) << bit;
-            }
-            out[outcome] += p;
-        }
-        Ok(out)
+        register::odds(&mut self.inner, qubits).map_err(|e| e.to_string())
     }
 
     /// State amplitudes as interleaved `(re, im)` pairs, indexed with qubit

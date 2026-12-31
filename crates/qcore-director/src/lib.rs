@@ -1,6 +1,7 @@
 //! Quantum director for games: keyed seed streams, state preparation, enemy
 //! intent and packs, world model and loot, and the stateful [`Director`] with a
-//! versioned replay log.
+//! versioned replay log. [`register`] holds what a game does with the qubits of a
+//! session of its own.
 //!
 //! Outcome indices follow Q-Core's little-endian convention: qubit `q` is bit
 //! `q` of the basis-state index. All randomness is derived through
@@ -13,6 +14,7 @@ mod log;
 mod loot;
 mod pack;
 mod prep;
+pub mod register;
 mod seed;
 mod world;
 

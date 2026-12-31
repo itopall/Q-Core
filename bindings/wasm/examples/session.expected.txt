@@ -1,0 +1,5 @@
+camera 50%: wave 1.00, left 100%, tried on a copy 100%
+camera 80%: wave 0.80, left 90%, tried on a copy 90%
+camera 100%: wave 0.00, left 50%, tried on a copy 50%
+rooms: 50% 30% 20% 0%
+the same room after a load: true

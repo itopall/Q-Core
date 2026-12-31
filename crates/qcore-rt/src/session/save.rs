@@ -85,6 +85,25 @@ impl From<SimError> for SaveError {
 }
 
 impl Session {
+    /// The number of bytes [`Session::save`] returns, without running the queued gates.
+    /// Fails for the sessions `save` refuses.
+    pub fn save_len(&self) -> Result<usize, SaveError> {
+        let unsupported = |part| Err(SaveError::Unsupported { part });
+        if self.noise.is_some() {
+            return unsupported("a noise model");
+        }
+        if self.shared.is_some() {
+            return unsupported("a shared classical state");
+        }
+        let exponent = match self.state {
+            Engine::StateVector(_) => self.num_qubits(),
+            Engine::DensityMatrix(_) => 2 * self.num_qubits(),
+            Engine::Mps(_) => return unsupported("a matrix-product state"),
+            Engine::Stabilizer(_) => return unsupported("a stabilizer state"),
+        };
+        Ok(HEADER + (16 << exponent) + CHECKSUM)
+    }
+
     /// The session as bytes, for [`Session::restore`]: the state itself and the
     /// generator, not the calls that led to them.
     ///
@@ -96,18 +115,7 @@ impl Session {
     /// sessions return [`SaveError::Unsupported`] and stay as they were. The checksum
     /// finds damage; it does not stop a person from writing a save by hand.
     pub fn save(&mut self) -> Result<Vec<u8>, SaveError> {
-        let unsupported = |part| Err(SaveError::Unsupported { part });
-        if self.noise.is_some() {
-            return unsupported("a noise model");
-        }
-        if self.shared.is_some() {
-            return unsupported("a shared classical state");
-        }
-        match self.state {
-            Engine::StateVector(_) | Engine::DensityMatrix(_) => {}
-            Engine::Mps(_) => return unsupported("a matrix-product state"),
-            Engine::Stabilizer(_) => return unsupported("a stabilizer state"),
-        }
+        let len = self.save_len()?;
         self.flush()?;
         let num_qubits = self.num_qubits() as u8; // at most 30
         let rng = self.rng.state();
@@ -116,7 +124,7 @@ impl Session {
             Engine::DensityMatrix(dm) => (DENSITY_MATRIX, dm.matrix()),
             Engine::Mps(_) | Engine::Stabilizer(_) => unreachable!("refused above"),
         };
-        let mut out = Vec::with_capacity(HEADER + 16 * values.len() + CHECKSUM);
+        let mut out = Vec::with_capacity(len);
         out.extend_from_slice(TAG);
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.push(engine);

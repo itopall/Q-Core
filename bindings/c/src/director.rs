@@ -91,8 +91,8 @@ pub unsafe extern "C" fn qcore_director_new(run_seed: u64, out: *mut *mut QcoreD
 ///
 /// # Safety
 ///
-/// `director` must be NULL or a live handle from `qcore_director_new`, and must not be
-/// used again.
+/// `director` must be NULL or a live handle from a function that creates directors,
+/// and must not be used again.
 #[no_mangle]
 pub unsafe extern "C" fn qcore_director_free(director: *mut QcoreDirector) {
     guard::run_unrecorded(|| {
@@ -555,6 +555,53 @@ pub unsafe extern "C" fn qcore_director_replay(
                 lines.set(report.lines as u64);
                 decisions.set(report.decisions as u64);
                 error_line.set(0);
+                Ok(())
+            }
+            Err((failure, line)) => {
+                error_line.set(line);
+                Err(failure)
+            }
+        }
+    })
+}
+
+/// Creates a director continued from its log of `len` bytes, checking every result in it,
+/// and writes its handle to `out`, or NULL on failure. `error_line` and the refusals are
+/// those of `qcore_director_replay`: a log of another Q-Core version is refused. Free it
+/// with `qcore_director_free`.
+///
+/// # Safety
+///
+/// `text` must be valid for `len` reads; `out` and `error_line` must each be valid for one
+/// write.
+#[no_mangle]
+pub unsafe extern "C" fn qcore_director_from_log(
+    text: *const c_char,
+    len: usize,
+    out: *mut *mut QcoreDirector,
+    error_line: *mut u64,
+) -> i32 {
+    guard::run(|| {
+        // SAFETY: `out` is valid for one write by this function's contract.
+        let out = unsafe { Out::new(out, "out") }?;
+        out.set(std::ptr::null_mut());
+        // SAFETY: both pointers are as this function's contract says.
+        let (text, error_line) = unsafe {
+            (
+                Text::with_len(text, len, "text")?,
+                Out::new(error_line, "error_line")?,
+            )
+        };
+        let result = text
+            .utf8()
+            .map_err(|failure| (failure, 0))
+            .and_then(|text| Director::from_log(text).map_err(|e| replay_failure(&e)));
+        match result {
+            Ok((director, _)) => {
+                error_line.set(0);
+                out.set(raw::into_handle(QcoreDirector {
+                    state: Guarded::new(director),
+                }));
                 Ok(())
             }
             Err((failure, line)) => {

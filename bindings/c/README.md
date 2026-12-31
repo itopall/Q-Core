@@ -85,6 +85,6 @@ cargo fmt --manifest-path bindings/c/Cargo.toml --check
 
 The tests compile C and C++ programs against the header, so they need `cc` and `c++` (or
 `CC` and `CXX`), with AddressSanitizer on Linux. Without a compiler they fail. They also
-run the two example programs and compare their output with the `.expected.txt` file beside
+run the three example programs and compare their output with the `.expected.txt` file beside
 each. After a change to an example, update that file and run `tools/sync_guide.py`, which
 copies both into the documentation.

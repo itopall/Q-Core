@@ -16,7 +16,7 @@
  * - A handle may move between threads but is used by one thread at a time.
  * - Qubit q is bit q of a basis-state index.
  * - The same Q-Core version, seed and calls give the same bits. Reading probabilities
- *   or amplitudes counts as a call; asking only for a size does not.
+ *   or amplitudes, or saving, counts as a call; asking only for a size does not.
  * - After QCORE_PANIC a handle accepts only `free`.
  * - Do not unload the library: its worker threads live until the process ends.
  */
@@ -64,6 +64,9 @@
 // which would end the process.
 #define QCORE_MAX_QUBITS 20
 
+// Most qubits a mixed session takes: a 16 MiB state.
+#define QCORE_MAX_MIXED_QUBITS 10
+
 // Hadamard.
 #define QCORE_GATE_H 0
 
@@ -84,6 +87,30 @@
 
 // Controlled Z on (control, target).
 #define QCORE_GATE_CZ 6
+
+// Pauli Y.
+#define QCORE_GATE_Y 7
+
+// Undoes `QCORE_GATE_S`.
+#define QCORE_GATE_SDG 8
+
+// Undoes `QCORE_GATE_T`.
+#define QCORE_GATE_TDG 9
+
+// Swaps two qubits.
+#define QCORE_GATE_SWAP 10
+
+// Rotation about X.
+#define QCORE_ROTATION_RX 0
+
+// Rotation about Y: changes the odds, sin²(angle / 2) for 1 from 0.
+#define QCORE_ROTATION_RY 1
+
+// Rotation about Z.
+#define QCORE_ROTATION_RZ 2
+
+// Phase: turns the wave by the angle and changes no odds.
+#define QCORE_ROTATION_P 3
 
 // The call succeeded.
 #define QCORE_OK 0
@@ -121,6 +148,9 @@
 
 // An earlier call on this handle panicked.
 #define QCORE_POISONED 11
+
+// The bytes are not a saved session, or they were damaged.
+#define QCORE_SAVE_FORMAT 12
 
 // A game director: decisions, world and loot from one run seed, with a replay log.
 typedef struct QcoreDirector QcoreDirector;
@@ -172,8 +202,8 @@ int32_t qcore_director_new(uint64_t run_seed, QcoreDirector **out);
 //
 // # Safety
 //
-// `director` must be NULL or a live handle from `qcore_director_new`, and must not be
-// used again.
+// `director` must be NULL or a live handle from a function that creates directors,
+// and must not be used again.
 void qcore_director_free(QcoreDirector *director);
 
 // Writes the run seed the director was created with to `out`.
@@ -350,6 +380,20 @@ int32_t qcore_director_replay(const char *text,
                               uint64_t *decisions,
                               uint64_t *error_line);
 
+// Creates a director continued from its log of `len` bytes, checking every result in it,
+// and writes its handle to `out`, or NULL on failure. `error_line` and the refusals are
+// those of `qcore_director_replay`: a log of another Q-Core version is refused. Free it
+// with `qcore_director_free`.
+//
+// # Safety
+//
+// `text` must be valid for `len` reads; `out` and `error_line` must each be valid for one
+// write.
+int32_t qcore_director_from_log(const char *text,
+                                size_t len,
+                                QcoreDirector **out,
+                                uint64_t *error_line);
+
 // Creates a session on `num_qubits` qubits in the all-zeros state and writes its handle
 // to `out`, or NULL on failure. Free it with `qcore_session_free`.
 //
@@ -358,12 +402,57 @@ int32_t qcore_director_replay(const char *text,
 // `out` must be valid for one write.
 int32_t qcore_session_new(uint32_t num_qubits, uint64_t seed, QcoreSession **out);
 
+// Creates a mixed session, whose qubits `qcore_session_fade` can make less certain, on at
+// most `QCORE_MAX_MIXED_QUBITS` qubits. It has no amplitudes; every other function works
+// on it. Free it with `qcore_session_free`.
+//
+// # Safety
+//
+// `out` must be valid for one write.
+int32_t qcore_session_new_mixed(uint32_t num_qubits, uint64_t seed, QcoreSession **out);
+
+// Creates a copy of `session` to look ahead with: acting on it changes nothing in the
+// original. It draws from a generator of its own, started at `seed`, so its measurements
+// do not give away the original's. Free it with `qcore_session_free`.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `out` must be valid
+// for one write.
+int32_t qcore_session_fork(QcoreSession *session, uint64_t seed, QcoreSession **out);
+
+// Writes the session's state and generator as bytes for `qcore_session_restore`:
+// `16 * 2^n + 52` of them, or `16 * 4^n + 52` for a mixed session.
+//
+// `needed` always receives the number; sizes work as in `qcore_session_probabilities`.
+// Repeating a call after a restore gives the same outcome, so loading a save again does
+// not turn the luck. A save loads in later Q-Core versions and in the other bindings.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `out` must be valid
+// for `cap` writes, or NULL with `cap` 0; `needed` must be valid for one write.
+int32_t qcore_session_save(QcoreSession *session,
+                           uint8_t *out,
+                           size_t cap,
+                           size_t *needed);
+
+// Creates a session from the `len` bytes of `qcore_session_save` and writes its handle to
+// `out`, or NULL on failure. Damaged bytes give `QCORE_SAVE_FORMAT`; a save of a session
+// larger than this library makes gives `QCORE_TOO_MANY_QUBITS`. Free it with
+// `qcore_session_free`.
+//
+// # Safety
+//
+// `bytes` must be valid for `len` reads; `out` must be valid for one write.
+int32_t qcore_session_restore(const uint8_t *bytes, size_t len, QcoreSession **out);
+
 // Frees a session. NULL is ignored.
 //
 // # Safety
 //
-// `session` must be NULL or a live handle from `qcore_session_new`, and must not be used
-// again.
+// `session` must be NULL or a live handle from a function that creates sessions, and must
+// not be used again.
 void qcore_session_free(QcoreSession *session);
 
 // Writes the number of qubits to `out`.
@@ -375,7 +464,7 @@ void qcore_session_free(QcoreSession *session);
 int32_t qcore_session_num_qubits(QcoreSession *session, uint32_t *out);
 
 // Applies one gate, a `QCORE_GATE_` code, to `qubits`: one qubit, or (control, target)
-// for `QCORE_GATE_CX` and `QCORE_GATE_CZ`.
+// for `QCORE_GATE_CX` and `QCORE_GATE_CZ`, or the two qubits of `QCORE_GATE_SWAP`.
 //
 // # Safety
 //
@@ -385,6 +474,55 @@ int32_t qcore_session_apply_gate(QcoreSession *session,
                                  int32_t gate,
                                  const uint32_t *qubits,
                                  size_t num_qubits);
+
+// Applies a rotation, a `QCORE_ROTATION_` code, to `qubit`, with `angle` in radians and
+// Qiskit's conventions.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using.
+int32_t qcore_session_rotate(QcoreSession *session,
+                             int32_t rotation,
+                             uint32_t qubit,
+                             double angle);
+
+// Gives `qubits`, which must be in state 0, the odds `weights[i] / sum` for outcome `i`,
+// where bit `j` of `i` is `qubits[j]`. Takes 1 to 16 weights; weights left out are zero.
+//
+// Reset the qubits first. A call refused because one of them is in use has read the
+// state, which counts as a call.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `qubits` must be
+// valid for `num_qubits` reads and `weights` for `num_weights` reads.
+int32_t qcore_session_prepare(QcoreSession *session,
+                              const uint32_t *qubits,
+                              size_t num_qubits,
+                              const double *weights,
+                              size_t num_weights);
+
+// Links `b`, which must be in state 0, to `a`: measuring both gives the same outcome in the
+// share `agreement` of cases, from 0 to 1, whatever the odds of `a`, which stay. 1 links
+// them fully, 0 makes them always differ, and 0.5 leaves them unlinked. Refusals count as
+// in `qcore_session_prepare`.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using.
+int32_t qcore_session_link(QcoreSession *session,
+                           uint32_t a,
+                           uint32_t b,
+                           double agreement);
+
+// Makes `qubit` less certain by `amount` in [0, 1]: its odds move towards 50 % and its
+// links weaken; 1 forgets it. The odds of the other qubits stay, and no random draw is
+// used. Needs a session from `qcore_session_new_mixed`.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using.
+int32_t qcore_session_fade(QcoreSession *session, uint32_t qubit, double amount);
 
 // Measures `qubit` in the Z basis, collapsing the state, and writes 0 or 1 to `out`.
 //
@@ -423,10 +561,56 @@ int32_t qcore_session_probabilities(QcoreSession *session,
                                     size_t cap,
                                     size_t *needed);
 
+// Writes the exact odds of the `2^k` outcomes on `k` qubits, without collapsing: entry `i`
+// is the probability of outcome `i`, where bit `j` of `i` is `qubits[j]`, as in
+// `qcore_session_prepare`. `cap` must be at least `2^num_qubits`.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `qubits` must be
+// valid for `num_qubits` reads and `out` for `cap` writes.
+int32_t qcore_session_odds(QcoreSession *session,
+                           const uint32_t *qubits,
+                           size_t num_qubits,
+                           double *out,
+                           size_t cap);
+
+// Writes the correlation of the outcomes of `a` and `b`, without collapsing: 1 if they
+// always agree, -1 if they always differ, 0 if one tells nothing about the other or either
+// is certain.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `out` must be valid
+// for one write.
+int32_t qcore_session_correlation(QcoreSession *session,
+                                  uint32_t a,
+                                  uint32_t b,
+                                  double *out);
+
+// Writes how the way in which `qubits[0]` is 1 stands to the way in which it is 0, without
+// collapsing. The length of (x, y) is how strongly the two ways interfere, from 0 to 1;
+// its angle, `atan2(y, x)`, is how far the way of 1 is ahead: 0 adds up, pi cancels.
+//
+// Several qubits are read as one linked thing whose two ways differ on every one of them.
+// `(1 + x) / 2` is the probability of 0 once the ways meet: `QCORE_GATE_H` on a single
+// qubit.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `qubits` must be
+// valid for `num_qubits` reads; `x` and `y` must each be valid for one write.
+int32_t qcore_session_wave(QcoreSession *session,
+                           const uint32_t *qubits,
+                           size_t num_qubits,
+                           double *x,
+                           double *y);
+
 // Writes the amplitudes as interleaved (re, im) pairs, `2 * 2^n` doubles, without
 // collapsing.
 //
-// `needed` always receives `2 * 2^n`; sizes work as in `qcore_session_probabilities`.
+// `needed` always receives `2 * 2^n`; sizes work as in `qcore_session_probabilities`. A
+// mixed session has no amplitudes and gives `QCORE_ENGINE_ERROR`.
 //
 // # Safety
 //

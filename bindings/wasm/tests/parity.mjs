@@ -1,11 +1,12 @@
 // The script of `expected` in node.rs, on the JavaScript classes. Prints one result per
 // line; a line that starts with "f " ends with the bits of a double in hex.
 // Usage: node parity.mjs <package directory> <native log> <where to write this log>
+//        <native save> <where to write this save>
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [directory, nativeLog, ownLog] = process.argv.slice(2);
+const [directory, nativeLog, ownLog, nativeSave, ownSave] = process.argv.slice(2);
 const qcore = await import(pathToFileURL(join(directory, "qcore_wasm.js")).href);
 qcore.initSync({ module: readFileSync(join(directory, "qcore_wasm_bg.wasm")) });
 const { Director, Session } = qcore;
@@ -49,6 +50,54 @@ function sessions() {
         say(`bell ${session.measure(0)}${session.measure(1)}`);
         session.free();
     }
+}
+
+const reads = (session) => {
+    floats("odds", session.odds([2, 0]));
+    float("correlation", session.correlation(0, 3));
+    for (let k = 1; k <= 3; k++) {
+        const { x, y } = session.wave([0, 3, 1].slice(0, k));
+        float("x", x);
+        float("y", y);
+    }
+};
+
+// What a game does with a session: odds, links, waves, a look ahead, a save, a fade.
+function games() {
+    for (const mixed of [false, true]) {
+        for (let seed = 0n; seed < 16n; seed++) {
+            const session = mixed ? Session.mixed(4, seed) : new Session(4, seed);
+            session.prepare([2, 0], seed % 2n === 0n ? [5, 3, 2] : new Float64Array([5, 3, 2]));
+            session.link(0, 3, 0.85);
+            session.link(0, 1, 1);
+            ["RX", "RY", "RZ", "P"].forEach((name, q) => session.rotate(name, q, 0.3 * (q + 1)));
+            for (const gate of ["Y", "SDG", "TDG"]) session.applyGate(gate, [1]);
+            session.applyGate("SWAP", [1, 2]);
+            if (mixed) session.fade(3, 0.25);
+            else floats("amplitude", session.amplitudes());
+            reads(session);
+            const fork = session.fork(seed + 100n);
+            const bytes = session.save();
+            const restored = Session.restore(bytes);
+            say(`save ${bytes.length}`);
+            reads(restored);
+            for (let q = 0; q < 4; q++) {
+                say(`measured ${fork.measure(q)} ${session.measure(q)} ${restored.measure(q)}`);
+            }
+            for (const s of [session, fork, restored]) s.free();
+        }
+    }
+}
+
+// A save crosses between the native library and the module, both ways.
+function saves() {
+    const session = Session.restore(new Uint8Array(readFileSync(nativeSave)));
+    writeFileSync(ownSave, session.save());
+    for (let i = 0; i < 24; i++) {
+        session.applyGate("H", [i % 3]);
+        say(`native save ${session.measure(i % 3)}`);
+    }
+    session.free();
 }
 
 function director() {
@@ -97,8 +146,12 @@ function director() {
 
 say(`version ${qcore.version()}`);
 sessions();
+games();
+saves();
 const log = director();
 writeFileSync(ownLog, log);
 const report = Director.replay(readFileSync(nativeLog, "utf8"));
 say(`replay ${report.lines} ${report.decisions}`);
+const continued = Director.fromLog(log);
+say(`continued ${continued.log() === log} ${continued.decide("f0:e0")}`);
 process.stdout.write(lines.join("\n") + "\n");

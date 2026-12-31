@@ -242,15 +242,63 @@ The top of `qcore.h` states the rules in full. The ones a game meets first:
 |---|---|
 | `qcore_abi_version`, `qcore_version`, `qcore_last_error` | Versions and the last error's message |
 | `qcore_session_new`, `_free`, `_num_qubits` | A live state of up to 20 qubits |
-| `qcore_session_apply_gate`, `_measure`, `_reset` | The gates H, X, Z, S, T, CX and CZ; measurement and reset |
+| `qcore_session_new_mixed`, `_fade` | A state of up to 10 qubits whose certainty fades with time |
+| `qcore_session_apply_gate`, `_rotate`, `_measure`, `_reset` | Eleven gates, four rotations by an angle; measurement and reset |
+| `qcore_session_prepare`, `_link` | Odds set directly, and two things that agree in a chosen share of cases |
+| `qcore_session_odds`, `_correlation`, `_wave` | Odds of chosen qubits, how strongly two are linked, and whether two ways will add up or cancel |
+| `qcore_session_fork`, `_save`, `_restore` | A copy to look ahead with, and the state as bytes |
 | `qcore_session_probability`, `_probabilities`, `_amplitudes` | Exact values, without collapsing the state |
 | `qcore_director_new`, `_free`, `_run_seed`, `_stream_seed` | A director for a run seed, and seeds for the game's own choices |
 | `qcore_director_set_disposition`, `_set_decoherence`, `_decoherence`, `_push_event` | What the next decision of a key depends on |
 | `qcore_director_intent_distribution`, `_decide`, `_decide_pack` | Exact intent probabilities, and decisions |
 | `qcore_director_generate_world`, `_roll_loot` | World factors and loot |
-| `qcore_director_log`, `qcore_director_replay` | The log, and its check |
+| `qcore_director_log`, `qcore_director_replay`, `qcore_director_from_log` | The log, its check, and a director continued from it |
 
-A session example is in the [binding's README](../../bindings/c/README.md).
+[Making a game with QCoreSession](godot-games.md) explains the session functions with a game in
+mind. The names there are those of the Godot class, and the C functions do the same. This
+program sets up a link and reads a wave:
+
+<!-- example: bindings/c/examples/two_ways.c -->
+```c
+/* A thief takes two corridors at once, and a camera notes which one. */
+#include <stdio.h>
+
+#include "qcore.h"
+
+int main(void) {
+    const uint32_t corridor = 0, camera = 1; /* qubits */
+    const double right[] = {0.5, 0.8, 1.0};  /* how often the camera is right */
+
+    if (qcore_abi_version() != QCORE_ABI_VERSION) return 1;
+    for (int i = 0; i < 3; i++) {
+        QcoreSession *session = NULL;
+        double x = 0, y = 0, odds[2] = {0, 0};
+        if (qcore_session_new(2, 7, &session) != QCORE_OK) return 1;
+        int ok = qcore_session_apply_gate(session, QCORE_GATE_H, &corridor, 1) == QCORE_OK
+              && qcore_session_link(session, corridor, camera, right[i]) == QCORE_OK
+              /* Tells the odds of the left before the corridors meet. */
+              && qcore_session_wave(session, &corridor, 1, &x, &y) == QCORE_OK
+              && qcore_session_apply_gate(session, QCORE_GATE_H, &corridor, 1) == QCORE_OK
+              && qcore_session_odds(session, &corridor, 1, odds, 2) == QCORE_OK;
+        qcore_session_free(session);
+        if (!ok) return 1;
+        printf("camera %.0f%%: left %.0f%%, met %.0f%%\n", 100 * right[i], 50 * (1 + x),
+               100 * odds[0]);
+    }
+    return 0;
+}
+```
+
+prints
+
+<!-- output: bindings/c/examples/two_ways.c -->
+```text
+camera 50%: left 100%, met 100%
+camera 80%: left 90%, met 90%
+camera 100%: left 50%, met 50%
+```
+
+The first session example is in the [binding's README](../../bindings/c/README.md).
 
 Two helpers of the Rust director are not in the header:
 
@@ -258,6 +306,14 @@ Two helpers of the Rust director are not in the header:
   probability `p` when the link's source is 1 is `(asin(√p) − asin(√prior)) · 2/π`.
 - `luck_with_world`: add the bonus to the luck when the factor is 1, and clamp the sum to
   −1..1.
+
+## Saving a session
+
+`qcore_session_save` writes the state and its generator as bytes, `16 * 2^n + 52` of them, or
+`16 * 4^n + 52` for a mixed session. Repeating a call after `qcore_session_restore` gives the
+same outcome, so a player cannot reload until luck turns. The bytes load in later Q-Core
+versions, in the Godot extension and in the JavaScript module. Damaged bytes give
+`QCORE_SAVE_FORMAT`.
 
 ## Saving and checking a run
 
@@ -276,8 +332,8 @@ proves is described in [Log and replay](director.md#log-and-replay).
 
 ## Limits
 
-- No circuit puzzle, OpenQASM input, rotation gates, `run` and counts, noise models or
-  other engines.
+- No circuit puzzle, OpenQASM input, `run` and counts, noise models, or matrix-product and
+  stabilizer engines.
 - No Unity package. The types were chosen so that C# can call the functions directly, but
   nobody has tried it.
 - The ABI may change between Q-Core versions; `QCORE_ABI_VERSION` tells when it did.

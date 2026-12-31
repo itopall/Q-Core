@@ -333,6 +333,33 @@ binding; the `c` job came later (#490).
    the close-out and a minor release. `tools/sync_guide.py` and its test check only
    Python and Rust blocks, so this step teaches them C blocks as well.
 
+## After M33: the session a game needs (#530)
+
+M33 (`docs/game-session.md`) gave the Godot class what a game does with a session. The C functions
+follow, 12 more:
+
+- **Creating:** `qcore_session_new_mixed`, `qcore_session_fork`, `qcore_session_restore`.
+- **Acting:** `qcore_session_rotate`, `qcore_session_prepare`, `qcore_session_link`,
+  `qcore_session_fade`, and the gate codes 7 to 10.
+- **Reading:** `qcore_session_odds`, `qcore_session_correlation`, `qcore_session_wave`,
+  `qcore_session_save`.
+- **Director:** `qcore_director_from_log`.
+
+What each does is in `docs/game-session.md`. The logic of `prepare`, `odds`, `correlation`, `link` and
+`wave` moved from `bindings/godot` to `qcore_director::register`, so the three bindings call one copy
+(owner decision 9 kept the C binding from sharing `bindings/godot`, not the kernel).
+
+- **`QCORE_ABI_VERSION` stays 1:** functions and codes were added, none changed.
+- **`QCORE_SAVE_FORMAT`** (12) is a code of its own: a game treats a damaged save differently from a
+  wrong argument.
+- **Limits.** A mixed session has at most 10 qubits, 16 MiB as a pure one of 20. A save larger than
+  either is refused before it is read, so `restore` cannot ask for more memory than `new`.
+- **A refusal that reads.** `prepare` and `link` look at the state to see that a qubit is unused, and
+  that runs the queued gates. A call refused for this reason changes no odds, but it counts as a call
+  in the sense of D2. Every other refusal leaves the bits as they were; the parity script checks it.
+- **Tests.** One script on pure and mixed sessions gives the bits of the Rust API, saves included, with
+  and without refused calls in between.
+
 ## Owner decisions (2026-12-23)
 
 The owner took the proposed answer to each point. Points 1 to 9 are those of #463, now

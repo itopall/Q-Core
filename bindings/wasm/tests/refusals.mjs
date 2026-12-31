@@ -51,11 +51,40 @@ function sessionRefusals(s) {
         refused(() => s.applyGate("H", [q]));
         refused(() => s.applyGate("CX", [0, q]));
     }
-    for (const gate of ["h", "Y", "", ...NOT_TEXT]) refused(() => s.applyGate(gate, [0]));
+    for (const gate of ["h", "RX", "", ...NOT_TEXT]) refused(() => s.applyGate(gate, [0]));
     for (const qubits of [[], [0, 1], 0, null, undefined, "0"]) {
         refused(() => s.applyGate("H", qubits));
     }
-    for (const qubits of [[0], [0, 1, 2], [1, 1]]) refused(() => s.applyGate("CX", qubits));
+    for (const qubits of [[0], [0, 1, 2], [1, 1]]) {
+        refused(() => s.applyGate("CX", qubits));
+        refused(() => s.applyGate("SWAP", qubits));
+    }
+    for (const q of [...NOT_AN_INDEX, 3, 2 ** 32]) {
+        refused(() => s.rotate("RY", q, 1));
+        refused(() => s.prepare([q], [1, 1]));
+        refused(() => s.link(0, q, 1));
+        refused(() => s.link(q, 0, 1));
+        refused(() => s.odds([q]));
+        refused(() => s.correlation(0, q));
+        refused(() => s.correlation(q, 0));
+        refused(() => s.wave([q]));
+        refused(() => s.fade(q, 0.5));
+    }
+    for (const x of [...NOT_A_NUMBER, NaN, Infinity]) refused(() => s.rotate("RY", 0, x));
+    for (const name of ["ry", "H", "", ...NOT_TEXT]) refused(() => s.rotate(name, 0, 1));
+    for (const x of [...NOT_A_NUMBER, NaN, Infinity, -0.1, 1.1]) refused(() => s.link(0, 1, x));
+    for (const x of NOT_A_NUMBER) refused(() => s.fade(0, x));
+    for (const qubits of [[], [0, 0], 0, null, undefined, "0"]) {
+        refused(() => s.odds(qubits));
+        refused(() => s.wave(qubits));
+    }
+    for (const weights of [[], [0, 0], [1, -1], [1, 1, 1], Array(17).fill(1), 1, null, "11"]) {
+        refused(() => s.prepare([0], weights));
+    }
+    refused(() => s.prepare([0, 0], [1, 1]));
+    refused(() => s.link(0, 0, 1));
+    refused(() => s.correlation(0, 0));
+    for (const seed of NOT_A_SEED) refused(() => s.fork(seed));
 }
 
 function directorRefusals(d) {
@@ -148,6 +177,48 @@ const director = same(() => new Director(12n), [
     (d) => d.log(),
 ], directorRefusals);
 
+same(() => Session.mixed(3, 11n), [
+    (s) => s.prepare([0, 1], [5, 3, 2]),
+    (s) => s.link(0, 2, 0.8),
+    (s) => s.fade(2, 0.3),
+    (s) => s.odds([2, 0]),
+    (s) => s.wave([0]),
+    (s) => s.save(),
+    (s) => s.measure(2),
+], (s) => {
+    sessionRefusals(s);
+    for (const x of [NaN, -0.1, 1.1]) refused(() => s.fade(0, x));
+});
+
+// Qubits in use, and sessions of the wrong kind.
+{
+    const s = new Session(2, 1n);
+    s.applyGate("H", [1]);
+    refused(() => s.prepare([1], [1, 1]));
+    refused(() => s.link(0, 1, 0.5));
+    assert.ok(Math.abs(s.probability(1) - 0.5) < 1e-12);
+    refused(() => s.fade(0, 0.5), "QCORE_ENGINE_ERROR");
+    refused(() => Session.mixed(2, 1n).amplitudes(), "QCORE_ENGINE_ERROR");
+}
+for (const seed of NOT_A_SEED) refused(() => Session.mixed(1, seed));
+for (const n of NOT_AN_INDEX) refused(() => Session.mixed(n, 1n));
+for (const n of [11, 20, 2 ** 32 + 1]) refused(() => Session.mixed(n, 1n), "QCORE_TOO_MANY_QUBITS");
+assert.equal(Session.mixed(10, 1n).numQubits, 10);
+
+// Saves: every damaged byte and length, and sizes this module does not make.
+const save = new Session(1, 5n).save();
+assert.equal(Session.restore(save).numQubits, 1);
+for (let i = 0; i < save.length; i++) {
+    refused(() => Session.restore(save.with(i, save[i] ^ 1)), "QCORE_SAVE_FORMAT");
+    refused(() => Session.restore(save.subarray(0, i)), "QCORE_SAVE_FORMAT");
+}
+for (const bytes of [null, undefined, "QCORESES", [...save], save.buffer, {}]) {
+    refused(() => Session.restore(bytes));
+}
+const largest = new Session(20, 1n).save();
+assert.equal(Session.restore(largest).numQubits, 20);
+refused(() => Session.restore(new Uint8Array(largest.length + 1)), "QCORE_TOO_MANY_QUBITS");
+
 // Replay logs. The first decision line is changed to each other intent.
 const log = director.log();
 const lines = log.split("\n");
@@ -163,6 +234,12 @@ refused(() => Director.replay(garbled), "QCORE_REPLAY_FORMAT", at + 1);
 refused(() => Director.replay(""), "QCORE_REPLAY_FORMAT");
 refused(() => Director.replay(lines[0]), "QCORE_REPLAY_FORMAT");
 refused(() => Director.replay(log.replace(qcore.version(), "0.0.1")), "QCORE_REPLAY_VERSION");
-for (const text of NOT_TEXT) refused(() => Director.replay(text));
+for (const text of NOT_TEXT) {
+    refused(() => Director.replay(text));
+    refused(() => Director.fromLog(text));
+}
+refused(() => Director.fromLog(garbled), "QCORE_REPLAY_FORMAT", at + 1);
+refused(() => Director.fromLog(log.replace(qcore.version(), "0.0.1")), "QCORE_REPLAY_VERSION");
+assert.equal(Director.fromLog(log).log(), log);
 
 console.log("refusals ok");
