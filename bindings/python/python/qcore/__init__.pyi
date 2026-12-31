@@ -806,6 +806,14 @@ class Session:
         |ψ⟩⟨ψ| otherwise. At most 14 qubits."""
     def probability(self, qubit: int) -> float:
         """Probability that measuring `qubit` gives 1."""
+    def rotate_if(
+        self, rotation: Literal["RX", "RY", "RZ", "P"], controls: Sequence[int], qubit: int, angle: float
+    ) -> None:
+        """Turns `qubit` by `angle` with `"RX"`, `"RY"`, `"RZ"` or `"P"` only where every qubit
+        in `controls` is 1; elsewhere nothing changes. One control gives a controlled
+        rotation (`cry` and so on); `"P"` by π on two controls is `ccz`. `ValueError` for an
+        unknown rotation, no controls, a qubit listed twice or out of range, or an angle that
+        is not finite; the state then stays as it was."""
     def prepare(self, qubits: Sequence[int], weights: Sequence[float]) -> None:
         """Gives `qubits`, which must be in |0⟩, the odds `weights[i] / sum(weights)` for
         outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero.

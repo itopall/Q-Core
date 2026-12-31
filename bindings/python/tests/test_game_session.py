@@ -76,6 +76,50 @@ class LinkTests(unittest.TestCase):
         self.assertNotAlmostEqual(y, 0.0)
 
 
+class RotateIfTests(unittest.TestCase):
+    def test_the_target_turns_only_where_the_controls_are_1(self):
+        for s in sessions(3):
+            s.apply(gates(3, ("h", 0), ("h", 1)))
+            s.rotate_if("RY", [0, 1], 2, math.pi)
+            odds = s.odds([0, 1, 2])
+            np.testing.assert_allclose(odds, [0.25, 0.25, 0.25, 0, 0, 0, 0, 0.25], atol=1e-12)
+
+    def test_a_controlled_rotation_equals_the_textbook_circuit(self):
+        t = 1.1
+        crz = (("rz", t / 2, 1), ("cx", 0, 1), ("rz", -t / 2, 1), ("cx", 0, 1))
+        cases = (
+            ("RZ", crz),
+            ("RY", (("ry", t / 2, 1), ("cx", 0, 1), ("ry", -t / 2, 1), ("cx", 0, 1))),
+            ("RX", (("h", 1),) + crz + (("h", 1),)),
+            ("P", (("cp", t, 0, 1),)),
+        )
+        for name, steps in cases:
+            s, u = qcore.Session(2, seed=1), qcore.Session(2, seed=1)
+            start = gates(2, ("ry", 0.9, 0), ("ry", 0.4, 1), ("rz", 0.3, 1))
+            s.apply(start)
+            u.apply(start)
+            s.rotate_if(name, [0], 1, t)
+            u.apply(gates(2, *steps))
+            np.testing.assert_allclose(s.statevector(), u.statevector(), atol=1e-12, err_msg=name)
+
+    def test_refusals_keep_the_state(self):
+        s = qcore.Session(3, seed=2)
+        s.apply(gates(3, ("h", 0), ("ry", 0.5, 1)))
+        before = s.statevector()
+        for args in (
+            ("H", [0], 1, 0.5),
+            ("RY", [], 1, 0.5),
+            ("RY", [1], 1, 0.5),
+            ("RY", [0, 0], 1, 0.5),
+            ("RY", [3], 1, 0.5),
+            ("RY", [0], 3, 0.5),
+            ("RY", [0], 1, float("nan")),
+        ):
+            with self.assertRaises(ValueError):
+                s.rotate_if(*args)
+        np.testing.assert_array_equal(s.statevector(), before)
+
+
 class RefusalTests(unittest.TestCase):
     def test_refusals_raise_and_keep_the_odds(self):
         for s in sessions(2):

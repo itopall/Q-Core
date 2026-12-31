@@ -73,6 +73,8 @@ function games() {
             ["RX", "RY", "RZ", "P"].forEach((name, q) => session.rotate(name, q, 0.3 * (q + 1)));
             for (const gate of ["Y", "SDG", "TDG"]) session.applyGate(gate, [1]);
             session.applyGate("SWAP", [1, 2]);
+            session.rotateIf("RY", [0], 2, 0.7);
+            session.rotateIf("RX", [1, 3], 2, 1.9);
             if (mixed) session.fade(3, 0.25);
             else floats("amplitude", session.amplitudes());
             reads(session);

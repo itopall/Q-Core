@@ -1,6 +1,6 @@
 //! The exported `Session` functions (`docs/c-abi.md`, D3).
 
-use qcore_director::register::{self, MAX_MIXED_QUBITS};
+use qcore_director::register::{self, Rotation, MAX_MIXED_QUBITS};
 use qcore_director::MAX_DISTRIBUTION_QUBITS;
 use qcore_ir::{Circuit, Gate};
 use qcore_rt::Session;
@@ -350,6 +350,54 @@ pub unsafe extern "C" fn qcore_session_rotate(
             };
             s.apply(&circuit)?;
             Ok(())
+        })
+    })
+}
+
+/// Turns `qubit` by `angle` radians with a rotation, a `QCORE_ROTATION_` code, only where
+/// every one of the `num_controls` qubits in `controls` is 1; elsewhere nothing changes.
+/// One control gives CRX, CRY, CRZ or CP. `QCORE_ROTATION_P` by pi on two controls is CCZ,
+/// and between two `QCORE_GATE_H` on `qubit` a Toffoli. A refused call leaves the session
+/// as it was.
+///
+/// # Safety
+///
+/// `session` must be NULL or a live handle no other thread is using; `controls` must be
+/// valid for `num_controls` reads.
+#[no_mangle]
+pub unsafe extern "C" fn qcore_session_rotate_if(
+    session: *mut QcoreSession,
+    rotation: i32,
+    controls: *const u32,
+    num_controls: usize,
+    qubit: u32,
+    angle: f64,
+) -> i32 {
+    guard::run(|| {
+        // SAFETY: the handle is as this function's contract says.
+        let session = unsafe { raw::handle(session, "session") }?;
+        // SAFETY: `controls` is valid for `num_controls` reads by this function's contract.
+        let controls = unsafe { qubit_list(controls, num_controls) }?;
+        let rotation = match rotation {
+            QCORE_ROTATION_RX => Rotation::X,
+            QCORE_ROTATION_RY => Rotation::Y,
+            QCORE_ROTATION_RZ => Rotation::Z,
+            QCORE_ROTATION_P => Rotation::Phase,
+            _ => {
+                return Err(Failure::new(
+                    QCORE_INVALID_ARGUMENT,
+                    format!("unknown rotation code {rotation}"),
+                ))
+            }
+        };
+        session.state.with(|s| {
+            Ok(register::rotate_if(
+                s,
+                rotation,
+                &controls,
+                qubit as usize,
+                angle,
+            )?)
         })
     })
 }

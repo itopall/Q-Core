@@ -135,6 +135,21 @@ impl SessionCore {
         })
     }
 
+    /// Turns `qubit` by `angle` with `RX`, `RY`, `RZ` or `P` only where every qubit in
+    /// `controls` is 1: [`register::rotate_if`].
+    pub fn rotate_if(
+        &mut self,
+        name: &str,
+        controls: &[usize],
+        qubit: usize,
+        angle: f64,
+    ) -> Result<(), String> {
+        let rotation = register::Rotation::from_name(name)
+            .ok_or_else(|| format!("unknown rotation {name:?}: expected RX, RY, RZ or P"))?;
+        register::rotate_if(&mut self.inner, rotation, controls, qubit, angle)
+            .map_err(|e| e.to_string())
+    }
+
     /// Gives `qubits`, which must be in `|0⟩`, the odds `weights[i] / sum(weights)`:
     /// [`register::prepare`].
     pub fn prepare(&mut self, qubits: &[usize], weights: &[f64]) -> Result<(), String> {

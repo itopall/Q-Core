@@ -124,7 +124,8 @@ print(guards.probability(1), guards.correlation(0, 1))  # still 0.3; the link is
   `clear(column, qubit)`, `evaluate()` and `measure(seed)`.
 - `QCoreSession`: `create(num_qubits, seed)`, `create_mixed(num_qubits, seed)` and
   `fade(qubit, amount)`, `apply_gate(name, qubits)`,
-  `rotate(name, qubit, angle)`, `prepare(qubits, weights)` (odds for qubits in |0⟩;
+  `rotate(name, qubit, angle)`, `rotate_if(name, controls, qubit, angle)` (the turn only where
+  every control is 1), `prepare(qubits, weights)` (odds for qubits in |0⟩;
   `reset` them first), `odds(qubits)` (read them back in the same order), `link(a, b, agreement)`, `correlation(a, b)`, `wave(qubits)`, `fork(seed)`, `save()` and
   `QCoreSession.restore(bytes)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
   `amplitudes()` (real and imaginary parts in pairs).

@@ -1,5 +1,6 @@
 //! What a game does with the qubits of a [`Session`]: sets and reads odds, links two
-//! things, and reads links and waves (`docs/game-session.md`). The Godot, C and
+//! things, turns one thing only where others are 1, and reads links and waves
+//! (`docs/game-session.md`). The Godot, C and
 //! WebAssembly bindings call these functions, so they give the same results.
 //!
 //! Reading takes no draw and does not collapse the state. Like every peek it runs the
@@ -41,6 +42,8 @@ pub enum RegisterError {
     },
     /// An agreement outside `0.0..=1.0`, or not a number.
     InvalidAgreement { value: f64 },
+    /// An angle that is not a finite number.
+    InvalidAngle { value: f64 },
     /// The weights give no odds.
     Weights(DirectorError),
     /// The session refused the call.
@@ -67,6 +70,9 @@ impl fmt::Display for RegisterError {
             } => write!(f, "{weights} weights need {needed} qubit(s), got {given}"),
             RegisterError::InvalidAgreement { value } => {
                 write!(f, "agreement must be in [0, 1], got {value}")
+            }
+            RegisterError::InvalidAngle { value } => {
+                write!(f, "angle must be a finite number, got {value}")
             }
             RegisterError::Weights(e) => e.fmt(f),
             RegisterError::Sim(e) => e.fmt(f),
@@ -213,6 +219,99 @@ pub fn link(
         .ry(angle, b)
         .and_then(|c| c.cx(a, b))
         .expect("the qubits were checked above and the angle is finite");
+    session.apply(&circuit)?;
+    Ok(())
+}
+
+/// A turn about one axis, as `RX`, `RY`, `RZ` and `P` name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    X,
+    Y,
+    Z,
+    /// The phase gate `P`: `diag(1, e^{iθ})`.
+    Phase,
+}
+
+impl Rotation {
+    /// The rotation `"RX"`, `"RY"`, `"RZ"` or `"P"` names, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "RX" => Some(Rotation::X),
+            "RY" => Some(Rotation::Y),
+            "RZ" => Some(Rotation::Z),
+            "P" => Some(Rotation::Phase),
+            _ => None,
+        }
+    }
+}
+
+/// Turns `target` by `angle` about `rotation`'s axis only where every qubit in
+/// `controls` is `1`; elsewhere nothing changes. One control gives `CRX`, `CRY`, `CRZ` or
+/// `CP`; `Phase` by `π` on two controls is `CCZ`, and between two `H` on the target a
+/// Toffoli.
+///
+/// The circuit is exact. A controlled `RZ` is a multi-controlled phase on the controls
+/// and the target with the half angle taken back on the controls, so that no relative
+/// phase appears between the cases; `RX` and `RY` are that turn in another basis of
+/// the target. No qubit needs to be in `|0⟩` and nothing is read, so a refused call
+/// leaves the session as it was.
+pub fn rotate_if(
+    session: &mut Session,
+    rotation: Rotation,
+    controls: &[usize],
+    target: usize,
+    angle: f64,
+) -> Result<(), RegisterError> {
+    if controls.is_empty() {
+        return Err(RegisterError::NoQubits);
+    }
+    let mut qubits = controls.to_vec();
+    qubits.push(target);
+    check(session, &qubits)?;
+    if !angle.is_finite() {
+        return Err(RegisterError::InvalidAngle { value: angle });
+    }
+    let mut circuit = Circuit::new(session.num_qubits(), 0);
+    let built = (|| -> Result<(), qcore_ir::IrError> {
+        let phase_on =
+            |c: &mut Circuit, theta: f64, on: &[usize]| -> Result<(), qcore_ir::IrError> {
+                match on {
+                    [q] => c.p(theta, *q).map(|_| ()),
+                    _ => c.mcp(theta, on).map(|_| ()),
+                }
+            };
+        match rotation {
+            Rotation::Phase => phase_on(&mut circuit, angle, &qubits)?,
+            Rotation::X | Rotation::Y | Rotation::Z => {
+                // RX = H·RZ·H and RY = (S·H)·RZ·(S·H)†: the same turn in another basis.
+                match rotation {
+                    Rotation::X => {
+                        circuit.h(target)?;
+                    }
+                    Rotation::Y => {
+                        circuit.gate(qcore_ir::Gate::Sdg, target)?;
+                        circuit.h(target)?;
+                    }
+                    _ => {}
+                }
+                phase_on(&mut circuit, angle, &qubits)?;
+                phase_on(&mut circuit, -angle / 2.0, controls)?;
+                match rotation {
+                    Rotation::X => {
+                        circuit.h(target)?;
+                    }
+                    Rotation::Y => {
+                        circuit.h(target)?;
+                        circuit.s(target)?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })();
+    built.expect("the qubits and the angle were checked above");
     session.apply(&circuit)?;
     Ok(())
 }

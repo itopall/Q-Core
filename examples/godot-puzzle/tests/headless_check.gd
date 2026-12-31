@@ -39,6 +39,7 @@ func _run_all() -> void:
 	_check_session_hadamard()
 	_check_session_odds_and_fork()
 	_check_session_wave_and_link()
+	_check_session_rotate_if()
 	_check_session_save()
 	_check_session_fade()
 	_check_guide_examples()
@@ -306,6 +307,26 @@ func _check_session_wave_and_link() -> void:
 		"a call was accepted"
 	)
 
+
+
+## A rotation that acts only where the controls are 1.
+func _check_session_rotate_if() -> void:
+	var session := QCoreSession.create(2, 3)
+	session.apply_gate("H", PackedInt64Array([0]))
+	var turned: Dictionary = session.rotate_if("RY", PackedInt64Array([0]), 1, PI)
+	var odds: PackedFloat64Array = session.odds(PackedInt64Array([0, 1]))
+	_assert_cond(
+		turned.is_empty() and absf(odds[0] - 0.5) < PROB_TOL and absf(odds[3] - 0.5) < PROB_TOL,
+		"QCoreSession.rotate_if turns the second qubit only where the first is 1",
+		"got %s, %s" % [turned, odds]
+	)
+	print("Expected engine errors follow: a rotation with no control and one on its own control.")
+	_assert_cond(
+		session.rotate_if("RY", PackedInt64Array(), 1, 1.0).has("error")
+		and session.rotate_if("RY", PackedInt64Array([1]), 1, 1.0).has("error"),
+		"QCoreSession refuses bad controlled rotations",
+		"a call was accepted"
+	)
 
 ## A save goes through a file and continues; a damaged one gives null.
 func _check_session_save() -> void:

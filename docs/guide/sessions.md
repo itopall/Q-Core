@@ -96,6 +96,8 @@ the Godot extension ([Making a game with QCoreSession](godot-games.md) explains 
 - `fork(seed)` copies the session with draws of its own; `save()` returns bytes, and
   `Session.restore(data)` continues from them with the same outcomes. A session with noise,
   shared state, or the MPS or stabilizer method cannot be saved.
+- `rotate_if(rotation, controls, qubit, angle)` turns `qubit` with `"RX"`, `"RY"`, `"RZ"` or
+  `"P"` only where every qubit in `controls` is 1.
 - `fade(qubit, amount)` makes a qubit forget, on `method="density_matrix"`.
 
 A refused call raises `ValueError` and keeps the odds. Checking that a qubit is unused reads

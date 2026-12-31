@@ -486,6 +486,23 @@ int32_t qcore_session_rotate(QcoreSession *session,
                              uint32_t qubit,
                              double angle);
 
+// Turns `qubit` by `angle` radians with a rotation, a `QCORE_ROTATION_` code, only where
+// every one of the `num_controls` qubits in `controls` is 1; elsewhere nothing changes.
+// One control gives CRX, CRY, CRZ or CP. `QCORE_ROTATION_P` by pi on two controls is CCZ,
+// and between two `QCORE_GATE_H` on `qubit` a Toffoli. A refused call leaves the session
+// as it was.
+//
+// # Safety
+//
+// `session` must be NULL or a live handle no other thread is using; `controls` must be
+// valid for `num_controls` reads.
+int32_t qcore_session_rotate_if(QcoreSession *session,
+                                int32_t rotation,
+                                const uint32_t *controls,
+                                size_t num_controls,
+                                uint32_t qubit,
+                                double angle);
+
 // Gives `qubits`, which must be in state 0, the odds `weights[i] / sum` for outcome `i`,
 // where bit `j` of `i` is `qubits[j]`. Takes 1 to 16 weights; weights left out are zero.
 //

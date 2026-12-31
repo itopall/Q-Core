@@ -26,6 +26,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `fade`, `fork`, `save` and `Session.restore`, with a section and an example in the sessions
   guide. A save from Python loads in the other bindings and back
   ([#536](https://github.com/itopall/Q-Core/issues/536))
+- Turns under a condition in every game binding: `rotate_if` in Godot, `qcore_session_rotate_if` in
+  C, `rotateIf` in JavaScript and `Session.rotate_if` in Python turn a qubit with `RX`, `RY`, `RZ`
+  or `P` only where every chosen control qubit is 1, exact for any number of controls, over
+  `qcore_director::register::rotate_if` ([#540](https://github.com/itopall/Q-Core/issues/540))
 
 ## [0.23.0] — 2026-12-27
 

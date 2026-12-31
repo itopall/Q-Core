@@ -284,6 +284,11 @@ other bindings.
 - The parity script covers pure and mixed sessions, and a native save goes through the module and back
   bit for bit.
 
+## After M33: turns under a condition (#540)
+
+`Session.rotateIf(rotation, controls, qubit, angle)` is `qcore_director::register::rotate_if`, as
+in the other bindings (`docs/game-session.md`).
+
 ## Owner decisions (2026-12-25)
 
 The owner took the proposed answer to the first five points. The sixth followed the check in
