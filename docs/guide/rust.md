@@ -887,9 +887,8 @@ iterative:               101 x200 -> 0.625
 control qubit that it measures and resets, so it needs `⌈log₂ n⌉ + 1` qubits, 7 for
 `n = 35`. Its classical register has the probabilities of `order_finding`'s evaluation
 register, value for value, and `order_from_bits` decodes both. The circuit measures as
-it goes, so a backend runs it shot by shot. Python has no such function yet; there the
-same circuit is `iterative_phase_estimation_from` with the multipliers of
-[Algorithms](algorithms.md#order-finding-and-shors-algorithm).
+it goes, so a backend runs it shot by shot. Python has it as `qcore.iterative_order_finding`
+([Algorithms](algorithms.md#order-finding-and-shors-algorithm)).
 
 <!-- example: crates/qcore-rt/examples/shor_one_control.rs -->
 ```rust

@@ -3758,6 +3758,21 @@ fn order_finding(a: u64, n: u64, num_evaluation: usize) -> PyResult<PyCircuit> {
         .map_err(value_error)
 }
 
+/// Order finding for `a` modulo `n` with one control qubit, read `num_evaluation` times.
+///
+/// Qubit 0 is the control, measured and reset after each bit; the next `ceil(log2(n))`
+/// hold the target register (starting in `|1>`), so 35 needs 7 qubits where
+/// `order_finding` needs 18. The measurements are part of the circuit, and classical bit
+/// `j` has the probabilities of evaluation qubit `j` of `order_finding`, so
+/// `order_from_bits` reads an outcome of either. Raises `ValueError` as `order_finding`
+/// does.
+#[pyfunction]
+fn iterative_order_finding(a: u64, n: u64, num_evaluation: usize) -> PyResult<PyCircuit> {
+    qcore_algo::iterative_order_finding(a, n, num_evaluation)
+        .map(|inner| PyCircuit { inner })
+        .map_err(value_error)
+}
+
 /// The order `r` (`a**r % n == 1`) suggested by one measurement `bits` of the evaluation
 /// register, or `None` when the continued fractions give no valid order.
 ///
@@ -4137,6 +4152,7 @@ fn qcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(default_evaluation_qubits, m)?)?;
     m.add_function(wrap_pyfunction!(modular_multiplier, m)?)?;
     m.add_function(wrap_pyfunction!(order_finding, m)?)?;
+    m.add_function(wrap_pyfunction!(iterative_order_finding, m)?)?;
     m.add_function(wrap_pyfunction!(order_from_bits, m)?)?;
     m.add_function(wrap_pyfunction!(factors_from_order, m)?)?;
     m.add_function(wrap_pyfunction!(qaoa_maxcut, m)?)?;
