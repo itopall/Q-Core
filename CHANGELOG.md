@@ -15,6 +15,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   cases, without destroying more of the first one's interference than that share needs. The guide
   shows both on a second example (`docs/guide/godot-games.md`)
   ([#528](https://github.com/itopall/Q-Core/issues/528))
+- `qcore_algo::iterative_order_finding`: order finding with one control qubit, measured and
+  reset after each bit, so Shor's circuit needs `⌈log₂ n⌉ + 1` qubits: 7 for 35 and 9 for
+  143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register. Rust
+  only for now ([#532](https://github.com/itopall/Q-Core/issues/532))
 
 ## [0.23.0] — 2026-12-27
 
