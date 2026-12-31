@@ -13,7 +13,8 @@ For independent dice, Godot's `RandomNumberGenerator` is enough.
 ## Add the extension
 
 Releases after 0.22.0 carry `qcore-godot-<version>.zip`, with ready libraries for Linux and
-Windows. It needs Godot 4.6 or newer and no Rust.
+Windows. It needs Godot 4.6 or newer and no Rust. Its `guide` folder holds this page, the
+[Godot page](godot.md) and the [director's](director.md), from the next release on.
 
 1. Download it from the [releases page](https://github.com/itopall/Q-Core/releases) and
    copy its `addons/qcore` folder into the project, so that

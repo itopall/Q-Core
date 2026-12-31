@@ -142,6 +142,12 @@ block: the permutation `y -> c*y mod n`.
 One measurement can fail, so the retry loop is yours: try another base, with a seed
 per attempt.
 
+`iterative_order_finding(a, n, m)` builds the same order finding with a single control
+qubit, measured and reset after each bit: 7 qubits for `n = 35` instead of 18. Its
+measurements are part of the circuit, so pass it to `run` as it is; `order_from_bits` reads
+its outcomes as it reads those of `order_finding`
+([Rust](rust.md#shors-algorithm-with-one-control-qubit) has an example).
+
 <!-- example: bindings/python/examples/shor.py -->
 ```python
 """Factor 15 with Shor's algorithm; the retry loop over bases lives here."""

@@ -34,7 +34,7 @@ its header says how to rewrite them.
 ## Ready libraries
 
 Each release has `qcore-godot-<version>.zip`: an `addons/qcore` folder with the release libraries
-for Linux (glibc 2.28 or newer) and Windows, both x86-64, and the licences. Copy it into a
+for Linux (glibc 2.28 or newer) and Windows, both x86-64, the guide's Godot pages and the licences. Copy it into a
 project; no Rust is needed. The release workflow builds it. To build it by hand, set
 `RUSTFLAGS="-C target-feature=+crt-static"` on Windows, so that players need no Visual C++
 runtime, build on Linux in the `manylinux_2_28` image, then:

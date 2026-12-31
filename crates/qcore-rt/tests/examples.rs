@@ -8,6 +8,8 @@ mod bell;
 mod natural_gradient;
 #[path = "../examples/session.rs"]
 mod session;
+#[path = "../examples/shor_one_control.rs"]
+mod shor_one_control;
 #[path = "../examples/shot_aware.rs"]
 mod shot_aware;
 #[path = "../examples/trotter_phase.rs"]
@@ -90,6 +92,11 @@ fn natural_gradient_example_needs_fewer_steps() {
 #[test]
 fn trotter_phase_example_runs() {
     trotter_phase::main().unwrap();
+}
+
+#[test]
+fn shor_one_control_example_runs() {
+    shor_one_control::main().unwrap();
 }
 
 #[test]

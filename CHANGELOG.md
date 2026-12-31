@@ -26,6 +26,11 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `fade`, `fork`, `save` and `Session.restore`, with a section and an example in the sessions
   guide. A save from Python loads in the other bindings and back
   ([#536](https://github.com/itopall/Q-Core/issues/536))
+- `qcore_algo::iterative_order_finding`: order finding with one control qubit, measured and
+  reset after each bit, so Shor's circuit needs `⌈log₂ n⌉ + 1` qubits: 7 for 35 and 9 for
+  143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register
+  ([#532](https://github.com/itopall/Q-Core/issues/532)); in Python as
+  `qcore.iterative_order_finding` ([#538](https://github.com/itopall/Q-Core/issues/538))
 - Turns under a condition in every game binding: `rotate_if` in Godot, `qcore_session_rotate_if` in
   C, `rotateIf` in JavaScript and `Session.rotate_if` in Python turn a qubit with `RX`, `RY`, `RZ`
   or `P` only where every chosen control qubit is 1, exact for any number of controls, over
@@ -35,6 +40,17 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `entanglement_with_rest(qubit)` how tied one qubit is to all the others; C
   `qcore_session_entanglement` and `_with_rest`, JavaScript `entanglement` and
   `entanglementWithRest`, over `qcore_director::register` ([#542](https://github.com/itopall/Q-Core/issues/542))
+
+### Changed
+
+- `qcore-godot-<version>.zip` holds the guide's Godot pages in `addons/qcore/guide`, and its
+  readme points there, since the repository is private. Links to pages outside the archive
+  become plain text ([#534](https://github.com/itopall/Q-Core/issues/534))
+
+### Fixed
+
+- The example projects' `qcore.gdextension` files ask for Godot 4.6, as the extension needs
+  since 0.23.0, not 4.1 ([#534](https://github.com/itopall/Q-Core/issues/534))
 
 ## [0.23.0] — 2026-12-27
 

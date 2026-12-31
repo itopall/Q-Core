@@ -1493,6 +1493,16 @@ def modular_multiplier(c: int, n: int) -> Circuit:
 
     Raises `ValueError` unless `3 <= n < 2**32`, `1 <= c < n` and `gcd(c, n) == 1`."""
 
+def iterative_order_finding(a: int, n: int, num_evaluation: int) -> Circuit:
+    """Order finding for `a` modulo `n` with one control qubit, read `num_evaluation` times.
+
+    Qubit 0 is the control, measured and reset after each bit; the next `ceil(log2(n))`
+    hold the target register (starting in `|1>`), so 35 needs 7 qubits where
+    `order_finding` needs 18. The measurements are part of the circuit, and classical bit
+    `j` has the probabilities of evaluation qubit `j` of `order_finding`, so
+    `order_from_bits` reads an outcome of either. Raises `ValueError` as `order_finding`
+    does."""
+
 def order_finding(a: int, n: int, num_evaluation: int) -> Circuit:
     """Order finding for `a` modulo `n` with `num_evaluation` evaluation qubits.
 
