@@ -24,8 +24,9 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   ([#530](https://github.com/itopall/Q-Core/issues/530))
 - `qcore_algo::iterative_order_finding`: order finding with one control qubit, measured and
   reset after each bit, so Shor's circuit needs `⌈log₂ n⌉ + 1` qubits: 7 for 35 and 9 for
-  143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register. Rust
-  only for now ([#532](https://github.com/itopall/Q-Core/issues/532))
+  143, where `order_finding` needs 18 and 24. `order_from_bits` decodes its register
+  ([#532](https://github.com/itopall/Q-Core/issues/532)); in Python as
+  `qcore.iterative_order_finding` ([#538](https://github.com/itopall/Q-Core/issues/538))
 
 ### Changed
 

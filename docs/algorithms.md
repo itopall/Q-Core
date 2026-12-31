@@ -245,8 +245,7 @@ needs 12, 18 and 24. The classical register has D3's distribution key for key, s
 - **Tests.** Exact distributions for every base of 15 and two of 21, against D3's circuit
   and the analytic mixture; the Aer fixture of D3 holds for the new circuit too; 35 and 143
   factor in a few shots; the circuit is built from the same multipliers as D3's.
-- **Python** does not get the function yet: its binding needs building, which was not
-  done here.
+- **Python** has it as `qcore.iterative_order_finding` since #538.
 
 ## Delivery
 
