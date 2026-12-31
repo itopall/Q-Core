@@ -3,8 +3,8 @@
 # - Tag push `v*`: manylinux_2_28 x86_64 wheels for CPython 3.9-3.14 and the sdist,
 #   a smoke test per wheel, the full Python suite on 3.12, then the files and their
 #   SHA-256 sums are attached to the GitHub release of that tag (create it first).
-#   With them goes `qcore-godot-<version>.zip`, the Godot addon with the Linux and
-#   Windows libraries, after Godot has loaded it on both.
+#   With them goes `qcore-godot-<version>.zip`, the Godot addon with the Linux, Windows
+#   and Android libraries, after Godot has loaded it on the first two.
 # - Manual run on a tag with `publish: true`: the same build and tests, then upload
 #   to PyPI through trusted publishing (no token secret). The `pypi` environment
 #   has no required reviewers set up, so this manual run is the human gate.
@@ -204,9 +204,32 @@ jobs:
           path: bindings/godot/target/release/qcore_godot.dll
           if-no-files-found: error
 
+  godot-android:
+    name: Godot library (Android)
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+      # With the runner's own NDK.
+      - name: Build
+        run: python3 tools/build_godot_android.py --ndk "$ANDROID_NDK_LATEST_HOME" --out libraries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: godot-lib-android
+          path: libraries/*.so
+          if-no-files-found: error
+
   godot-addon:
     name: Godot addon
-    needs: [godot-linux, godot-windows]
+    needs: [godot-linux, godot-windows, godot-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -223,7 +246,11 @@ jobs:
           path: libraries
           merge-multiple: true
       - name: Pack
-        run: python3 tools/package_godot_addon.py --linux libraries/libqcore_godot.so --windows libraries/qcore_godot.dll
+        run: >
+          python3 tools/package_godot_addon.py
+          --linux libraries/libqcore_godot.so --windows libraries/qcore_godot.dll
+          --android-arm64 libraries/libqcore_godot.android.arm64.so
+          --android-x86-64 libraries/libqcore_godot.android.x86_64.so
       # Not named dist-*: those files also go to PyPI.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

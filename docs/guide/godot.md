@@ -13,8 +13,8 @@ quantum mechanics gains nothing from it.
 
 ## Build and open the project
 
-Releases after 0.22.0 carry ready libraries for Linux and Windows
-([how to add them](godot-games.md#add-the-extension)); the example projects here build
+Releases after 0.22.0 carry ready libraries for Linux and Windows,
+and later ones for Android too ([how to add them](godot-games.md#add-the-extension)); the example projects here build
 their own. The extension is a Rust crate with its own manifest, outside the Cargo workspace. It
 needs Rust 1.94 or newer and Godot 4.6 or newer (it is compiled against the 4.6 API, and an
 older Godot refuses it; CI runs it in 4.8).
@@ -180,7 +180,7 @@ play-test skipped it, so whether the Noise chapter reads to a player is unchecke
 - Unplayed by a person; the headless check is the only evidence for the window.
 - No Unity binding. Other engines can use the [C library](c.md), which has
   no circuit puzzle.
-- Linux and Windows only, both x86-64. On Windows only CI has run it: no person has played
-  there yet.
+- Linux and Windows (x86-64) and Android (arm64, x86-64) only. On Windows only CI has run it, and
+  on Android only automated checks: no person has played on either yet.
 
 Next: [Making a game with QCoreSession](godot-games.md).

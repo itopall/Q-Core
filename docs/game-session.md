@@ -219,6 +219,22 @@ to work around:
 - `docs/guide/godot-games.md` shows one rule file, `examples/godot-puzzle/guide/two_guards.gd`.
   The puzzle's headless check runs it and compares the lines the guide shows.
 
+## After M33: Android (#552)
+
+**Why.** The owner wants the game prototypes on a phone. gdext builds for Android as it is, and none of
+Q-Core's code depends on the platform: nothing in `crates/` or `bindings/godot/src` changed.
+
+**What.** `tools/build_godot_android.py` builds the extension with the NDK for arm64 (phones) and x86-64
+(emulators), API 24 and newer, the oldest Godot 4.8 exports to. The release workflow does so with the
+runner's NDK, and `qcore.gdextension` names both libraries, so an export takes the right one along. No
+32-bit library: such phones are rare, and nothing here has been checked on 32 bits.
+
+**Checked.** The arm64 build of the binding's tests runs on Android's C library in a processor emulator
+(`--test`), the x86-64 one ran in an Android 11 emulator. The parity script gave the committed outcomes,
+logs and saves on both. `tools/package_godot_addon.py` refuses a library for another processor, one linked
+against glibc, or one not aligned for the 16 KiB memory pages of newer phones. No check runs Godot on
+Android in CI: that needs an emulator with a graphics card of its own.
+
 ## After M33: a panel that shows the session (#546)
 
 **Why.** While a game runs, nothing showed what its session holds: designers printed numbers
