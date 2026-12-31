@@ -1,7 +1,8 @@
 """Pack the Godot extension's release libraries as an addon (docs/game-session.md D7).
 
 Writes bindings/godot/target/qcore-godot-<version>.zip with addons/qcore: the libraries, the
-.gdextension file, a readme and the licences. The release workflow builds the two libraries;
+.gdextension file, a readme, the Godot pages of the user guide and the licences. The release
+workflow builds the two libraries;
 tools/check_godot_addon.py loads the result in Godot.
 
     python3 tools/package_godot_addon.py --linux libqcore_godot.so --windows qcore_godot.dll
@@ -19,6 +20,9 @@ from export_dungeon_web import ROOT, fail, output_of
 CRATE = ROOT / "bindings" / "godot"
 TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
 MAX_GLIBC = (2, 28)  # The manylinux_2_28 image of the release workflow, as for the wheels.
+# The guide pages the addon carries, since the repository is private (#534).
+GUIDE_PAGES = ("godot.md", "godot-games.md", "director.md")
+LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]*)\)")
 GDEXT_LICENSE = """\
 godot-rust (gdext), the Rust bindings for Godot, is under the Mozilla Public License 2.0:
 https://www.mozilla.org/MPL/2.0/
@@ -41,6 +45,27 @@ def check_libraries(linux, windows):
     runtime = re.search(rb"(?i)(vcruntime|msvcp)\d+\w*\.dll", data)
     if runtime:
         fail(f"{windows} needs {runtime[0].decode()}: build it with -C target-feature=+crt-static")
+
+
+def guide_text(text, pages=GUIDE_PAGES):
+    """A guide page for the addon: links to the other carried pages and to https addresses stay,
+    any other link becomes its text, since its target is not in the archive."""
+
+    def keep_or_unlink(match):
+        words, target = match[1], match[2]
+        if target.startswith("https://") or target.split("#", 1)[0] in pages:
+            return match[0]
+        return words
+
+    return LINK.sub(keep_or_unlink, text)
+
+
+def write_guide(folder):
+    """The Godot pages of the user guide."""
+    folder.mkdir()
+    for page in GUIDE_PAGES:
+        text = (ROOT / "docs" / "guide" / page).read_text(encoding="utf-8")
+        (folder / page).write_text(guide_text(text), encoding="utf-8", newline="\n")
 
 
 def write_licenses(folder):
@@ -93,6 +118,7 @@ def main():
     (addon / "bin").mkdir()
     shutil.copyfile(args.linux, addon / "bin" / "libqcore_godot.so")
     shutil.copyfile(args.windows, addon / "bin" / "qcore_godot.dll")
+    write_guide(addon / "guide")
     write_licenses(addon / "licenses")
 
     archive = root.with_name(f"{name}.zip")

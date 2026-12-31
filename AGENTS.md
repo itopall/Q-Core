@@ -30,7 +30,7 @@ quantum advantage.
 | `bindings/godot-web` | WebAssembly build of `bindings/godot` for Godot web exports (own manifest, pinned nightly and gdext commit); no code of its own. `tools/export_dungeon_web.py` exports `examples/dungeon` with it and writes the release archive |
 | `examples/c-director` | C program over `qcore.h`, run by `bindings/c/tests/c_program.rs` and shown in `docs/guide/c.md`; its output is in `director.expected.txt` |
 | `bindings/wasm/examples` | JavaScript example, run by `bindings/wasm/tests/node.rs` and shown in `docs/guide/web.md`; its output is in `director.expected.txt` |
-| `bindings/godot/addon` | Readme and `.gdextension` file of the release archive `qcore-godot-<version>.zip`; `tools/package_godot_addon.py` packs it and `tools/check_godot_addon.py` loads it in Godot |
+| `bindings/godot/addon` | Readme and `.gdextension` file of the release archive `qcore-godot-<version>.zip`; `tools/package_godot_addon.py` packs it with the guide's Godot pages and `tools/check_godot_addon.py` loads it in Godot |
 | `tools/gen_aer_fixtures.py` | Writes `fixtures/aer/*.json` from Qiskit Aer |
 
 ## Invariants — do not change without an explicit decision in `docs/DESIGN.md`
