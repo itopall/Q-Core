@@ -139,7 +139,7 @@ runner is the check:
 
 The release gets an archive `qcore-godot-<version>.zip`: an `addons/qcore` folder with the release
 libraries for Linux and Windows, the `.gdextension` file and the licences, `gdext`'s MPL-2.0 notice
-included. A game copies the folder and needs no Rust.
+included. Since #534 it also holds the guide's Godot pages, because the repository is private. A game copies the folder and needs no Rust.
 
 No person will have played on Windows after M33. That needs a player with a Windows machine.
 

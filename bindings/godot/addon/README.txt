@@ -25,7 +25,8 @@ Use
     session.apply_gate("H", PackedInt64Array([0]))
     print(session.probability(0))
 
-Guide: https://github.com/itopall/Q-Core/blob/main/docs/guide/godot.md
+Guide: guide/godot.md in this folder, then guide/godot-games.md for a whole game and
+guide/director.md for the director.
 
 Licences
 --------

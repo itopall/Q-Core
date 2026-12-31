@@ -31,8 +31,8 @@ pub use phase::{
 pub use qaoa::{cut_value, maxcut_observable, qaoa_maxcut, Edge};
 pub use qft::{append_inverse_qft, append_qft, qft};
 pub use shor::{
-    default_evaluation_qubits, factors_from_order, modular_multiplier, order_finding,
-    order_from_bits,
+    default_evaluation_qubits, factors_from_order, iterative_order_finding, modular_multiplier,
+    order_finding, order_from_bits,
 };
 pub use simon::{simon, simon_recover};
 pub use trotter::{append_trotter, trotter, TrotterOrder, MAX_SUZUKI_ORDER};
