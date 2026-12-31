@@ -9,10 +9,13 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [0.25.0] — 2027-01-01
 
-A panel that shows a game session while the game runs. `QCoreSessionPanel`, a script in the
-Godot addon, lists each qubit's odds of 1, its wave and how tied it is to the rest, and every
-pair's entanglement and correlation, in a corner of the screen; it only reads, so a game plays
-the same with it or without it. `QCoreSession.is_mixed()` tells a density-matrix session apart.
+A panel that shows a game session while the game runs, and expectation values on far more
+qubits. `QCoreSessionPanel`, a script in the Godot addon, lists each qubit's odds of 1, its
+wave and how tied it is to the rest, and every pair's entanglement and correlation, in a corner
+of the screen; it only reads, so a game plays the same with it or without it.
+`QCoreSession.is_mixed()` tells a density-matrix session apart. Pauli propagation computes
+expectation values on up to 10 000 qubits for shallow or near-Clifford circuits, in Rust and
+Python, with a guaranteed error bound on each value.
 Counts per seed of existing circuits and the save format are unchanged. The prebuilt wheels,
 the sdist and the Godot addon are attached to the GitHub release; nothing is published to
 crates.io, PyPI or npm.
