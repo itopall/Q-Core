@@ -806,6 +806,45 @@ class Session:
         |ψ⟩⟨ψ| otherwise. At most 14 qubits."""
     def probability(self, qubit: int) -> float:
         """Probability that measuring `qubit` gives 1."""
+    def prepare(self, qubits: Sequence[int], weights: Sequence[float]) -> None:
+        """Gives `qubits`, which must be in |0⟩, the odds `weights[i] / sum(weights)` for
+        outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero.
+        `ValueError` for a qubit in use (as for every refusal here, the odds stay as they
+        were, but checking a qubit reads the state, which runs the queued gates), for too
+        few qubits for the weights, and for weights that are negative, not finite or all
+        zero."""
+    def odds(self, qubits: Sequence[int]) -> NDArray[np.float64]:
+        """Exact probabilities of the `2**len(qubits)` outcomes on `qubits`, numbered as in
+        `prepare`, shape `(2**len(qubits),)`."""
+    def correlation(self, a: int, b: int) -> float:
+        """Correlation of the outcomes of measuring `a` and `b`: 1 if they always agree, -1
+        if they always differ, 0 if one tells nothing about the other or either is
+        certain."""
+    def wave(self, qubits: Sequence[int]) -> tuple[float, float]:
+        """`(x, y) = (⟨X…X⟩, ⟨YX…X⟩)` on `qubits`: how the way in which `qubits[0]` is 1
+        stands to the way in which it is 0. `hypot(x, y)` is how strongly the two ways
+        interfere, from 0 to 1, and the angle is the phase of the 1 way ahead of the 0
+        way. For one qubit, `(1 + x) / 2` is the probability of 0 after an `h`."""
+    def link(self, a: int, b: int, agreement: float) -> None:
+        """Links `b`, which must be in |0⟩, to `a`: measuring both gives the same outcome
+        with probability `agreement` in [0, 1], whatever the odds of `a`, which stay. 1
+        links them fully, 0 makes them always differ, 0.5 leaves them unlinked."""
+    def fade(self, qubit: int, amount: float) -> None:
+        """Depolarizes `qubit` by `amount` in [0, 1]: its odds move towards 50 % and its
+        links weaken, and 1 forgets it. Takes no draw. Needs `method="density_matrix"`."""
+    def fork(self, seed: int) -> Session:
+        """A copy whose later draws come from a generator of its own, started at `seed`, to
+        look ahead with; nothing done to one affects the other."""
+    def save(self) -> bytes:
+        """The state and the generator as bytes, for `Session.restore`: from this call on,
+        both give the same outcomes for the same calls. The bytes also load in the C,
+        WebAssembly and Godot bindings. `ValueError` for a session with noise, shared
+        state, or the MPS or stabilizer method."""
+    @staticmethod
+    def restore(data: bytes) -> Session:
+        """A session continued from the bytes of `save`, on the state-vector or
+        density-matrix method that wrote them, without noise. `ValueError` for bytes that
+        are not a save or are damaged."""
     def expectation(self, terms: _PauliTerms) -> float:
         """Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli`, the
         terms dense `(label, coeff)` or sparse `(letters, qubits, coeff)`: `("ZZ", [1, 2],

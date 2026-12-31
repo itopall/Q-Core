@@ -22,6 +22,10 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
   `qcore_director::register` holds the shared logic, and `Session::save_len` in `qcore-rt` gives the
   size of a save without running the queued gates
   ([#530](https://github.com/itopall/Q-Core/issues/530))
+- `qcore.Session` in Python does the same: `prepare`, `odds`, `correlation`, `wave`, `link`,
+  `fade`, `fork`, `save` and `Session.restore`, with a section and an example in the sessions
+  guide. A save from Python loads in the other bindings and back
+  ([#536](https://github.com/itopall/Q-Core/issues/536))
 
 ## [0.23.0] — 2026-12-27
 

@@ -715,7 +715,7 @@ Known follow-ups:
 - After M33 (`docs/game-session.md`): the prototypes still compared amplitudes by hand for the
   phase between two ways, so `QCoreSession` gained `wave` and `link` (#528, last section of the
   record). The C and WebAssembly bindings offer the same surface since #530, through one copy of the
-  logic in `qcore_director::register`; the Python binding does not. A general Pauli expectation in
+  logic in `qcore_director::register`, and the Python `Session` since #536 (without the director). A general Pauli expectation in
   the game bindings stays out.
 - Density matrix: with fusion on, noisy gates fold into superoperator passes (#139,
   decision 6, `docs/benchmarks/density-matrix-fold.md`), after the batched 16×16
