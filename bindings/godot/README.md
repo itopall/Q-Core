@@ -74,6 +74,7 @@ Thin wrapper around `qcore_rt::Session`.
 | `apply_gate(name: String, qubits: PackedInt64Array)` | `Dictionary` | Applies one of `H`, `X`, `Y`, `Z`, `S`, `SDG`, `T`, `TDG`, `CX`, `CZ`, `SWAP`. Returns `{}` or `{"error": ...}`. |
 | `rotate(name: String, qubit: int, angle: float)` | `Dictionary` | Applies `RX`, `RY`, `RZ` or `P` with `angle` in radians. Returns `{}` or `{"error": ...}`. |
 | `prepare(qubits: PackedInt64Array, weights: PackedFloat64Array)` | `Dictionary` | Gives `qubits` the odds `weights[i] / sum` for outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero. The qubits must be in `\|0⟩`: `reset` them first. Returns `{}` or `{"error": ...}`. |
+| `link(a: int, b: int, agreement: float)` | `Dictionary` | Links `b`, which must be in `\|0⟩`, to `a`: measuring both gives the same outcome in the share `agreement` of cases, whatever the odds of `a`, which stay. `1` links them fully, `0` makes them always differ, `0.5` leaves them unlinked. Returns `{}` or `{"error": ...}`. |
 | `measure(qubit: int)` | `bool` | Measures `qubit` in the Z basis, collapsing the state. Returns `false` on error. |
 | `reset(qubit: int)` | `Dictionary` | Resets `qubit` to `\|0⟩`. Returns `{}` or `{"error": ...}`. |
 | `fade(qubit: int, amount: float)` | `Dictionary` | Makes `qubit` less certain by `amount` in `[0, 1]`: its odds move towards 50 % and its links weaken; `1` forgets it. The odds of the other qubits stay, and no random draw is used. Needs `create_mixed`. Returns `{}` or `{"error": ...}`. |
@@ -81,6 +82,7 @@ Thin wrapper around `qcore_rt::Session`.
 | `probability(qubit: int)` | `float` | Exact probability that measuring `qubit` gives `1` without collapsing; `-1.0` on error. |
 | `odds(qubits: PackedInt64Array)` | `PackedFloat64Array` | Exact probabilities of the `2^k` outcomes on `qubits` without collapsing: entry `i` has bit `j` on `qubits[j]` (same order as `prepare`); empty array on error. |
 | `correlation(a: int, b: int)` | `float` | Correlation of the outcomes of `a` and `b` without collapsing: `1` if they always agree, `-1` if they always differ, `0` if one tells nothing about the other or either is certain. Entangled qubits can show `0` too, for example after `CZ` on two qubits that got `H`. `NAN` on error. |
+| `wave(qubits: PackedInt64Array)` | `Vector2` | How the way in which `qubits[0]` is `1` stands to the way in which it is `0`, without collapsing. `length()` is how strongly the two interfere, from `0` to `1`; `angle()` is how far the `1` way is ahead, in radians: `0` adds up, `PI` cancels. Several qubits are read as one linked thing whose two ways differ on every one of them. `(1 + x) / 2` is the probability of `0` once the ways meet: `H` on a single qubit, or on `qubits[0]` between the `CX` gates that unlink and link the others. A `Vector2` holds about seven digits. `Vector2(NAN, NAN)` on error. |
 | `amplitudes()` | `PackedFloat64Array` | State amplitudes as `2 * 2^n` interleaved `(re, im)` pairs without collapsing; empty array on error. |
 
 ### `QCorePuzzle`

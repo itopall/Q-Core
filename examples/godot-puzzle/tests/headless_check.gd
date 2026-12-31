@@ -38,9 +38,10 @@ func _run_all() -> void:
 	_check_interference_trap()
 	_check_session_hadamard()
 	_check_session_odds_and_fork()
+	_check_session_wave_and_link()
 	_check_session_save()
 	_check_session_fade()
-	_check_guide_example()
+	_check_guide_examples()
 	_check_linux_saves()
 	_check_measure_determinism()
 	_check_chapters_and_level_info()
@@ -275,6 +276,37 @@ func _check_session_odds_and_fork() -> void:
 	)
 
 
+## Waves and links of a chosen strength reach GDScript with the right types.
+func _check_session_wave_and_link() -> void:
+	var session := QCoreSession.create(3, 7)
+	session.apply_gate("H", PackedInt64Array([0]))
+	session.rotate("P", 0, 1.0)
+	var wave: Vector2 = session.wave(PackedInt64Array([0]))
+	# A Vector2 is single precision.
+	_assert_cond(
+		absf(wave.length() - 1.0) < 1e-6 and absf(wave.angle() - 1.0) < 1e-6,
+		"QCoreSession.wave gives the strength and the phase",
+		"got %s" % wave
+	)
+	var linked: Dictionary = session.link(0, 2, 0.85)
+	var odds: PackedFloat64Array = session.odds(PackedInt64Array([0, 2]))
+	_assert_cond(
+		linked.is_empty()
+		and absf(odds[0] + odds[3] - 0.85) < PROB_TOL
+		and absf(session.probability(0) - 0.5) < PROB_TOL,
+		"QCoreSession.link agrees in 85 of 100 cases",
+		"got %s, %s" % [linked, odds]
+	)
+	print("Expected engine errors follow: a used qubit, an agreement of 2 and a wave of no qubit.")
+	_assert_cond(
+		session.link(1, 2, 0.5).has("error")
+		and session.link(0, 1, 2.0).has("error")
+		and is_nan(session.wave(PackedInt64Array()).x),
+		"QCoreSession refuses bad links and waves",
+		"a call was accepted"
+	)
+
+
 ## A save goes through a file and continues; a damaged one gives null.
 func _check_session_save() -> void:
 	var session := QCoreSession.create(2, 7)
@@ -347,15 +379,16 @@ func _check_session_fade() -> void:
 	)
 
 
-## The example of docs/guide/godot-games.md prints what the guide shows.
-func _check_guide_example() -> void:
-	var played: String = "\n".join(load("res://guide/two_guards.gd").play(7)) + "\n"
-	var expected := FileAccess.get_file_as_string("res://guide/two_guards.expected.txt")
-	_assert_cond(
-		played == expected.replace("\r\n", "\n") and not expected.is_empty(),
-		"the guide's two guards print the expected lines",
-		"got\n%s" % played
-	)
+## The examples of docs/guide/godot-games.md print what the guide shows.
+func _check_guide_examples() -> void:
+	for example in ["two_guards", "two_ways"]:
+		var played: String = "\n".join(load("res://guide/%s.gd" % example).play(7)) + "\n"
+		var expected := FileAccess.get_file_as_string("res://guide/%s.expected.txt" % example)
+		_assert_cond(
+			played == expected.replace("\r\n", "\n") and not expected.is_empty(),
+			"the guide's %s prints the expected lines" % example,
+			"got\n%s" % played
+		)
 	var session := QCoreSession.create(3, 7)
 	session.prepare(PackedInt64Array([2, 0]), PackedFloat64Array([5, 3, 2]))
 	var odds := session.odds(PackedInt64Array([2, 0]))
