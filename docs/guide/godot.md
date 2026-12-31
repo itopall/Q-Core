@@ -129,7 +129,9 @@ print(guards.probability(1), guards.correlation(0, 1))  # still 0.3; the link is
   `reset` them first), `odds(qubits)` (read them back in the same order), `link(a, b, agreement)`, `correlation(a, b)`, `entanglement(a, b)` and
   `entanglement_with_rest(qubit)` (from 0 to 1, in any basis), `wave(qubits)`, `fork(seed)`, `save()` and
   `QCoreSession.restore(bytes)`, `measure(qubit)`, `reset(qubit)`, `probabilities()`, `probability(qubit)` and
-  `amplitudes()` (real and imaginary parts in pairs).
+  `amplitudes()` (real and imaginary parts in pairs), `is_mixed()`.
+- `QCoreSessionPanel` (a script in the addon): `watch(session, names)` shows a session while the
+  game runs, in a corner (`corner`) and at full or `compact` size.
 - The puzzle's gates are `H`, `X`, `Z`, `S`, `T`, `CX` and `CZ`. A session also takes `Y`,
   `SDG`, `TDG` and `SWAP`, and the rotations `RX`, `RY`, `RZ` and `P` in radians.
 - `fade` moves a qubit's odds towards 50 % and weakens its links; an `amount` of 1 forgets

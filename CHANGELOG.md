@@ -7,6 +7,14 @@ behind them are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## [Unreleased]
 
+### Added
+
+- `QCoreSessionPanel` in the Godot addon shows a session while the game runs: each qubit's odds,
+  wave and tie to the rest, and the entanglement and correlation of every pair. It only reads,
+  keeps to a corner of the screen (`corner`), has a smaller `compact` size, and F3 shows and
+  hides it. `QCoreSession.is_mixed()` and `Session::is_mixed` in `qcore-rt`
+  tell a density-matrix session apart ([#546](https://github.com/itopall/Q-Core/issues/546))
+
 ## [0.24.0] — 2026-12-31
 
 What the game prototypes asked for after M33, in every binding. A game session in Godot,

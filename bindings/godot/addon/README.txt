@@ -25,6 +25,10 @@ Use
     session.apply_gate("H", PackedInt64Array([0]))
     print(session.probability(0))
 
+To see a session on the screen while you play, add a QCoreSessionPanel (session_panel.gd in
+this folder) and call panel.watch(session); it keeps to the top right corner (set corner to move it, or
+compact for a smaller panel), and F3 shows and hides it.
+
 Guide: guide/godot.md in this folder, then guide/godot-games.md for a whole game and
 guide/director.md for the director.
 

@@ -222,6 +222,13 @@ impl QCoreSession {
         i64::try_from(self.core.num_qubits()).expect("session qubit count fits in i64")
     }
 
+    /// Whether the session was made with `create_mixed`. Such a session can `fade`, and has
+    /// no `amplitudes` or `entanglement_with_rest`.
+    #[func]
+    pub fn is_mixed(&self) -> bool {
+        self.core.is_mixed()
+    }
+
     /// A copy of the session to look ahead with: acting on it changes nothing here.
     ///
     /// The copy draws from a generator of its own, started at `seed`, so measuring it

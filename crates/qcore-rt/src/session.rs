@@ -249,6 +249,13 @@ impl Session {
         }
     }
 
+    /// Whether this is a density-matrix session ([`Session::with_density_matrix`]), whose
+    /// state can be mixed. A session with a noise model on another engine samples errors
+    /// along one trajectory and stays pure.
+    pub fn is_mixed(&self) -> bool {
+        matches!(self.state, Engine::DensityMatrix(_))
+    }
+
     pub fn num_qubits(&self) -> usize {
         match &self.state {
             Engine::StateVector(sv) => sv.num_qubits(),
