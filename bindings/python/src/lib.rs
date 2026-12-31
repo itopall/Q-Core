@@ -13,7 +13,8 @@ use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyList};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList};
+use qcore_director::register;
 use qcore_ir::{
     Angle, BinaryOp, Case, Circuit, ClassicalType, Condition, Expr, Gate, IrError, LoopRange,
     Observable, Op, Target, TimeUnit, UnaryOp, Value, Var, VarDecl,
@@ -4057,6 +4058,81 @@ impl PySession {
     /// Probability that measuring `qubit` gives 1.
     fn probability(&mut self, qubit: usize) -> PyResult<f64> {
         self.inner.probability(qubit).map_err(value_error)
+    }
+
+    /// Gives `qubits`, which must be in |0⟩, the odds `weights[i] / sum(weights)` for
+    /// outcome `i`, where bit `j` of `i` is `qubits[j]`; weights left out are zero.
+    /// `ValueError` for a qubit in use (as for every refusal here, the odds stay as they
+    /// were, but checking a qubit reads the state, which runs the queued gates), for too
+    /// few qubits for the weights, and for weights that are negative, not finite or all
+    /// zero.
+    fn prepare(&mut self, qubits: Vec<usize>, weights: Vec<f64>) -> PyResult<()> {
+        register::prepare(&mut self.inner, &qubits, &weights).map_err(value_error)
+    }
+
+    /// Exact probabilities of the `2**len(qubits)` outcomes on `qubits`, numbered as in
+    /// `prepare`, shape `(2**len(qubits),)`.
+    fn odds<'py>(
+        &mut self,
+        py: Python<'py>,
+        qubits: Vec<usize>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let p = register::odds(&mut self.inner, &qubits).map_err(value_error)?;
+        Ok(p.into_pyarray(py))
+    }
+
+    /// Correlation of the outcomes of measuring `a` and `b`: 1 if they always agree, -1
+    /// if they always differ, 0 if one tells nothing about the other or either is
+    /// certain.
+    fn correlation(&mut self, a: usize, b: usize) -> PyResult<f64> {
+        register::correlation(&mut self.inner, a, b).map_err(value_error)
+    }
+
+    /// `(x, y) = (⟨X…X⟩, ⟨YX…X⟩)` on `qubits`: how the way in which `qubits[0]` is 1
+    /// stands to the way in which it is 0. `hypot(x, y)` is how strongly the two ways
+    /// interfere, from 0 to 1, and the angle is the phase of the 1 way ahead of the 0
+    /// way. For one qubit, `(1 + x) / 2` is the probability of 0 after an `h`.
+    fn wave(&mut self, qubits: Vec<usize>) -> PyResult<(f64, f64)> {
+        register::wave(&mut self.inner, &qubits).map_err(value_error)
+    }
+
+    /// Links `b`, which must be in |0⟩, to `a`: measuring both gives the same outcome
+    /// with probability `agreement` in [0, 1], whatever the odds of `a`, which stay. 1
+    /// links them fully, 0 makes them always differ, 0.5 leaves them unlinked.
+    fn link(&mut self, a: usize, b: usize, agreement: f64) -> PyResult<()> {
+        register::link(&mut self.inner, a, b, agreement).map_err(value_error)
+    }
+
+    /// Depolarizes `qubit` by `amount` in [0, 1]: its odds move towards 50 % and its
+    /// links weaken, and 1 forgets it. Takes no draw. Needs `method="density_matrix"`.
+    fn fade(&mut self, qubit: usize, amount: f64) -> PyResult<()> {
+        self.inner.depolarize(qubit, amount).map_err(value_error)
+    }
+
+    /// A copy whose later draws come from a generator of its own, started at `seed`, to
+    /// look ahead with; nothing done to one affects the other.
+    fn fork(&self, seed: u64) -> PySession {
+        PySession {
+            inner: self.inner.fork(seed),
+        }
+    }
+
+    /// The state and the generator as bytes, for `Session.restore`: from this call on,
+    /// both give the same outcomes for the same calls. The bytes also load in the C,
+    /// WebAssembly and Godot bindings. `ValueError` for a session with noise, shared
+    /// state, or the MPS or stabilizer method.
+    fn save<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = self.inner.save().map_err(value_error)?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// A session continued from the bytes of `save`, on the state-vector or
+    /// density-matrix method that wrote them, without noise. `ValueError` for bytes that
+    /// are not a save or are damaged.
+    #[staticmethod]
+    fn restore(data: &[u8]) -> PyResult<PySession> {
+        let inner = qcore_rt::Session::restore(data).map_err(value_error)?;
+        Ok(PySession { inner })
     }
 
     /// Exact `⟨ψ|O|ψ⟩` (`Tr(ρO)` on a density matrix) with `O = Σ coeff · Pauli`, the

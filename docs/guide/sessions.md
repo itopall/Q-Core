@@ -81,6 +81,72 @@ and `expectation_values` take dense or sparse terms at any width, `probabilities
 the truncation so far), `"density_matrix"` (at most 14
 qubits; exact noise, `statevector()` raises `ValueError`) or `"stabilizer"`.
 
+## Odds, links and saves
+
+A game rarely wants amplitudes. It wants odds it can set and read, two things that agree
+in a chosen share of cases, a look ahead, and a save. The session has the same calls as
+the Godot extension ([Making a game with QCoreSession](godot-games.md) explains them):
+
+- `prepare(qubits, weights)` gives unused qubits the odds `weights[i] / sum(weights)`, and
+  `odds(qubits)` reads them back, outcome `i` having bit `j` for `qubits[j]`.
+- `link(a, b, agreement)` ties an unused qubit `b` to `a`, so that both agree in that
+  share of measurements; `correlation(a, b)` reads how strongly two qubits are tied.
+- `wave(qubits)` returns `(x, y)`: whether two ways of reaching an outcome will add up or
+  cancel when they meet. For one qubit, `(1 + x) / 2` is the probability of 0 after an `h`.
+- `fork(seed)` copies the session with draws of its own; `save()` returns bytes, and
+  `Session.restore(data)` continues from them with the same outcomes. A session with noise,
+  shared state, or the MPS or stabilizer method cannot be saved.
+- `fade(qubit, amount)` makes a qubit forget, on `method="density_matrix"`.
+
+A refused call raises `ValueError` and keeps the odds. Checking that a qubit is unused reads
+the state, which runs the queued gates, so later amplitudes may differ in the last bits.
+
+<!-- example: bindings/python/examples/session_odds.py -->
+```python
+"""Odds, a link, a wave and a save: what a game asks of a session.
+
+A thief takes two corridors at once and a camera notes which one; three rooms hold
+treasure at 50, 30 and 20 %.
+"""
+
+import qcore
+
+CORRIDOR, CAMERA = 0, 1
+for right in (0.5, 0.8, 1.0):  # how often the camera is right: 0.5 is a guess
+    s = qcore.Session(2, seed=7)
+    corridors = qcore.Circuit(2)
+    corridors.h(CORRIDOR)
+    s.apply(corridors)
+    s.link(CORRIDOR, CAMERA, right)
+
+    # When the corridors meet, the odds of the left one are known in advance...
+    x, y = s.wave([CORRIDOR])
+    # ...and a copy can try it without touching the session.
+    ahead = s.fork(1)
+    ahead.apply(corridors)
+    print(f"camera {right:.0%}: left {(1 + x) / 2:.0%}, tried on a copy {ahead.odds([CORRIDOR])[0]:.0%}")
+
+rooms = qcore.Session(2, seed=7)
+rooms.prepare([0, 1], [5, 3, 2])
+print("rooms:", " ".join(f"{p:.0%}" for p in rooms.odds([0, 1])))
+
+# A save holds the generator, so a loaded game opens the same room.
+loaded = qcore.Session.restore(rooms.save())
+look = lambda s: int(s.measure(0)) + 2 * int(s.measure(1))
+print("the same room after a load:", look(rooms) == look(loaded))
+```
+
+prints
+
+<!-- output: bindings/python/examples/session_odds.py -->
+```text
+camera 50%: left 100%, tried on a copy 100%
+camera 80%: left 90%, tried on a copy 90%
+camera 100%: left 50%, tried on a copy 50%
+rooms: 50% 30% 20% 0%
+the same room after a load: True
+```
+
 ## Keeping a score: classical state across calls
 
 By default every `apply` gets its own classical register, which starts all `False`,

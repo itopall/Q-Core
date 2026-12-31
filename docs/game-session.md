@@ -242,7 +242,8 @@ one fixed strength.
   have to know which letters to ask for.
 
 **Other bindings.** The C and WebAssembly bindings offer the surface of M33 and these two calls since
-#530 (`docs/c-abi.md`, `docs/webassembly.md`).
+#530 (`docs/c-abi.md`, `docs/webassembly.md`), and the Python `Session` since #536 (gates and rotations
+through `apply`; no director).
 
 **`link(a, b, agreement)`** turns a fresh `b` by `RY` and then applies `CX(a, b)`.
 
